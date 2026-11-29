@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://olympiad.local/schemas/log_event.schema.json",
+  "title": "Log Port Event Record (JSONL)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "ts",
+    "event_id",
+    "actor",
+    "action",
+    "target",
+    "status"
+  ],
+  "properties": {
+    "ts": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "event_id": {
+      "type": "string"
+    },
+    "correlation_id": {
+      "type": "string"
+    },
+    "actor": {
+      "type": "string",
+      "description": "user:<id> | module:<id> | driver:<name> | system"
+    },
+    "action": {
+      "type": "string",
+      "description": "e.g., auth.login, cohort.query, pii.export, file.view"
+    },
+    "target": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "ALLOW",
+        "DENY",
+        "ERROR"
+      ]
+    },
+    "meta": {
+      "type": "object",
+      "description": "Sanitized metadata — strictly NO raw PII values."
+    }
+  }
+}

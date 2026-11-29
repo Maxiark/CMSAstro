@@ -1,0 +1,42 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Run python3 scripts/init_env.py to generate .env}
+      POSTGRES_USER: ${POSTGRES_USER:?Run python3 scripts/init_env.py to generate .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run python3 scripts/init_env.py to generate .env}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./db/migrations:/docker-entrypoint-initdb.d:ro
+    networks:
+      - core_net
+
+  core:
+    image: python:3.12-slim
+    working_dir: /app
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Run python3 scripts/init_env.py to generate .env}
+      PII_MASTER_KEY_V1: ${PII_MASTER_KEY_V1:?Run python3 scripts/init_env.py to generate .env}
+    depends_on:
+      - postgres
+    volumes:
+      - ./:/app:ro
+    command: ["uvicorn", "src.core.app:app", "--host", "0.0.0.0", "--port", "8000"]
+    networks:
+      - core_net
+      - edge_net
+
+  # Wave 2: Driver Notifier, Driver File Vault, Driver Blanks, Log Collector
+  # Attach each driver to core_net (and edge_net only for notifier/file-vault).
+
+volumes:
+  pg_data:
+
+networks:
+  core_net:
+    internal: true
+  edge_net:
+    driver: bridge

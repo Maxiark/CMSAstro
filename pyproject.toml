@@ -1,0 +1,51 @@
+[project]
+name = "olympiad-contingent-core"
+version = "0.1.0"
+description = "Minimal Core, PII Drivers Shell, and Event Modules for Olympiad Contingent Management"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pydantic>=2.9.0",
+    "asyncpg>=0.30.0",
+    "cryptography>=43.0.0",
+    "pyyaml>=6.0.2",
+    "jsonschema>=4.23.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "mypy>=1.13.0",
+    "ruff>=0.7.0",
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "import-linter>=2.1.0",
+]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unused_ignores = true
+disallow_any_explicit = false
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "S"]
+
+[tool.importlinter]
+root_package = "src"
+
+[[tool.importlinter.contracts]]
+name = "Core must never import Drivers or Modules"
+type = "forbidden"
+source_modules = ["src.core"]
+forbidden_modules = ["src.drivers", "src.modules"]
+
+[[tool.importlinter.contracts]]
+name = "Modules must never import Core internals or Drivers"
+type = "forbidden"
+source_modules = ["src.modules"]
+forbidden_modules = ["src.core.db", "src.core.pii_vault", "src.drivers"]

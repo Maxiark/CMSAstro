@@ -1,0 +1,53 @@
+openapi: 3.1.0
+info:
+  title: Olympiad Minimal Core API
+  version: 0.1.0
+  description: Narrow 9-endpoint contract between Minimal Core, Shell Drivers, and Event Modules.
+paths:
+  /core/auth/login:
+    post:
+      summary: Human authentication (sets HttpOnly session cookie)
+      responses:
+        "200": { description: Authenticated session }
+  /core/catalog/fields:
+    get:
+      summary: List all registered fields/metrics from field_registry (Data Catalog)
+      responses:
+        "200": { description: Field catalog entries with owner_module and visibility }
+  /core/cohort/query:
+    post:
+      summary: Module requests blind local_id list by manifest-allowed filters
+      responses:
+        "200": { description: List of {local_id, allowed_fields} without gid or PII }
+        "403": { description: Filter or field not declared in manifest.yaml }
+  /core/facts/write:
+    post:
+      summary: Module writes append-only facts/statuses for its local_id list
+      responses:
+        "200": { description: Facts recorded (or staged if event is frozen) }
+        "403": { description: Metric outside module namespace }
+  /core/facts/query:
+    post:
+      summary: Read allowed facts (e.g., for Rating module)
+      responses:
+        "200": { description: Metric values keyed by local_id }
+  /core/notify:
+    post:
+      summary: Enqueue template notification via one-time delivery_ticket_id for Notifier Driver
+      responses:
+        "202": { description: Queued in core.delivery_tickets }
+  /core/files/slot:
+    post:
+      summary: Issue direct upload slot in File Vault Driver (pii_vault or event_ttl)
+      responses:
+        "200": { description: Upload URL + blind file_id }
+  /core/files/view:
+    post:
+      summary: Issue short-lived signed view URL (60s) for authorized moderator/admin
+      responses:
+        "200": { description: Signed URL (logged to Log Port) }
+  /core/blanks/render:
+    post:
+      summary: Request Blanks/Export Driver to render named PDF/XLSX (requires pii:export or blank role + reason)
+      responses:
+        "200": { description: One-time download stream (logged to Log Port) }

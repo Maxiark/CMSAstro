@@ -1,0 +1,203 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://olympiad.local/schemas/manifest.schema.json",
+  "title": "Module Manifest (Deny-by-Default)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "module_id",
+    "version",
+    "display_name",
+    "cohort_read",
+    "facts_write"
+  ],
+  "properties": {
+    "module_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{2,48}$",
+      "description": "Unique lowercase snake_case module identifier."
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "display_name": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 120
+    },
+    "cohort_read": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "allowed_filters",
+        "returned_fields"
+      ],
+      "properties": {
+        "allowed_filters": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(core|mod\\.[a-z0-9_]+)\\.[a-z0-9_]+$"
+          }
+        },
+        "returned_fields": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(core|mod\\.[a-z0-9_]+)\\.[a-z0-9_]+$"
+          }
+        }
+      }
+    },
+    "facts_write": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "metrics"
+      ],
+      "properties": {
+        "metrics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "key",
+              "data_type",
+              "visibility",
+              "description"
+            ],
+            "properties": {
+              "key": {
+                "type": "string",
+                "pattern": "^mod\\.[a-z0-9_]+\\.[a-z0-9_]+$"
+              },
+              "data_type": {
+                "type": "string",
+                "enum": [
+                  "int",
+                  "decimal",
+                  "string",
+                  "bool",
+                  "enum",
+                  "file_id",
+                  "json"
+                ]
+              },
+              "visibility": {
+                "type": "string",
+                "enum": [
+                  "public_to_modules",
+                  "private_to_owner"
+                ]
+              },
+              "description": {
+                "type": "string",
+                "minLength": 3,
+                "maxLength": 200
+              }
+            }
+          }
+        }
+      }
+    },
+    "drivers": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "notifications": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "allowed_templates"
+          ],
+          "properties": {
+            "allowed_templates": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z0-9_]{3,64}$"
+              }
+            }
+          }
+        },
+        "files": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "allow_classes"
+          ],
+          "properties": {
+            "allow_classes": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "pii_vault",
+                  "event_ttl"
+                ]
+              }
+            },
+            "ttl_days": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 365
+            }
+          }
+        },
+        "blanks": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "allow_render"
+          ],
+          "properties": {
+            "allow_render": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "events": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "subscribe": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "publish": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "forms": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "form_id",
+          "schema_file"
+        ],
+        "properties": {
+          "form_id": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]{3,64}$"
+          },
+          "schema_file": {
+            "type": "string",
+            "pattern": "^forms/[a-z0-9_]+\\.json$"
+          }
+        }
+      }
+    }
+  }
+}
