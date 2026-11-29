@@ -35,8 +35,23 @@ services:
       - core_net
       - edge_net
 
+  log-collector:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file: .env
+    depends_on:
+      - core
+    command: ["python3", "-m", "src.drivers.log_collector", "--host", "core", "--port", "9100", "--dir", "/var/log/olympiad"]
+    volumes:
+      - log_data:/var/log/olympiad
+    networks:
+      - core_net
+
 volumes:
   pg_data:
+  log_data:
 
 networks:
   core_net:

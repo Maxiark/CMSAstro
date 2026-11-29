@@ -15,6 +15,12 @@ FastAPI entrypoint for Minimal Core (9 narrow endpoints + Log Port).
 
 - **`create_app(store: CoreStore | None, log_port: LogPortEmitter | None, start_tcp_log_port: bool, cookie_secure: bool) -> FastAPI`** — Assemble Minimal Core FastAPI app with explicit dependencies (testable without Postgres).
 
+## `src/core/cli.py`
+SSH-only Admin CLI for bootstrapping ADMIN user, registering modules, and offline DB export.
+
+- **`build_parser() -> argparse.ArgumentParser`** — Build argument parser for Core Admin CLI commands.
+- **`main(argv: list[str] | None) -> int`** — Execute requested Admin CLI subcommand.
+
 ## `src/core/config.py`
 Fail-closed runtime configuration loader for Minimal Core.
 
@@ -127,6 +133,43 @@ Deny-by-default manifest authorization gate for every module API call.
 ## `src/drivers/__init__.py`
 Layer 2: Privileged Shell Drivers (Notifier, File Vault, Blanks/Export).
 
+
+## `src/drivers/blanks.py`
+Privileged Blanks & Export Driver: anti-injection CSV export and escaped printable HTML blanks.
+
+- **`sanitize_csv_cell(value: Any) -> str`** — Neutralize CSV/Excel Formula Injection by prefixing dangerous leading characters with '.
+- **`export_safe_csv(columns: list[str], rows: list[dict[str, Any]]) -> bytes`** — Export tabular rows to UTF-8-BOM CSV with every cell protected against Formula Injection.
+- **`render_named_html_blanks(event_title: str, template_title: str, records: list[dict[str, Any]]) -> str`** — Render strictly HTML-escaped printable named blanks (zero SSTI / XSS risk).
+
+## `src/drivers/file_vault.py`
+Two-class centralized File Vault Driver (Class 1: AEAD PII Vault, Class 2: Event TTL cache).
+
+- **class `FileExpiredError`** — Raised when an event_ttl file has passed its expiration timestamp.
+- **class `FileVaultDriver`** — Stores Class 1 PII files encrypted at-rest (AES-256-GCM) and manages Class 2 TTL expiry.
+  - `store_file(self, file_id: str, file_class: Literal['pii_vault', 'event_ttl'], content: bytes, expires_at: datetime | None) -> Path` — Save file bytes under opaque file_id (no original filename); encrypt if pii_vault.
+  - `read_file(self, file_id: str, file_class: Literal['pii_vault', 'event_ttl'], now: datetime | None) -> bytes` — Decrypt and return a Class 1 file, or return a non-expired Class 2 file.
+  - `purge_expired(self, now: datetime | None) -> int` — Delete expired Class 2 (event_ttl) files; Class 1 (pii_vault) files are never purged.
+
+## `src/drivers/log_collector.py`
+Local rotating log collector subscribing to Core Log Port with optional external auditor.
+
+- **class `RotatingLogSink`** — Append-only JSONL file writer with strict byte-size rotation to cap disk usage.
+  - `write_line(self, jsonl_line: str) -> None` — Append one JSONL line and rotate files whenever active_file exceeds max_bytes.
+- **class `LogCollectorClient`** — Async TCP subscriber to Core Log Port with automatic reconnect and external auditor relay.
+  - `handle_line(self, line: str, http_client: httpx.AsyncClient | None) -> None` — Persist line locally and forward to external auditor if configured.
+  - `run_forever(self, retry_delay_sec: float) -> None` — Connect to Core Log Port and stream lines indefinitely with auto-reconnect.
+- **`main() -> int`** — CLI entrypoint for the log-collector Docker service.
+
+## `src/drivers/notifier.py`
+Privileged Notifier Driver: flat {{var}} templates, channel fallback (TG/MAX/Email), backoff.
+
+- **class `TemplateSecurityError`** — Raised if a notification template contains disallowed logic or expressions.
+- **`render_flat_template(template_body: str, flat_vars: dict[str, Any]) -> str`** — Render strictly logicless {{var}} placeholders without eval or attribute access.
+- **class `ChannelTransport`** — Minimal transport interface for Telegram, MAX, or Email delivery adapters.
+  - `send(self, recipient_address: str, text: str) -> None` — Deliver rendered text to recipient_address or raise an exception on failure.
+- **class `DeliveryOutcome`** — Result of one notification delivery attempt across prioritized channels.
+- **class `NotifierDriver`** — Dispatches one-time delivery tickets across prioritized channels with exponential backoff.
+  - `dispatch_ticket(self, contact_map: dict[str, str], channel_priority: list[str], template_id: str, flat_vars: dict[str, Any], attempt: int) -> DeliveryOutcome` — Render flat template and try available channels in order without logging raw contacts.
 
 ## `src/modules/__init__.py`
 Layer 3: Independent Event Modules (zero direct DB or PII access).

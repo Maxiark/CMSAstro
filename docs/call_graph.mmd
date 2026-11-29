@@ -4,6 +4,8 @@ graph LR
   src_core_app["src.core.app"] --> src_core_db["src.core.db"]
   src_core_app["src.core.app"] --> src_core_log_port["src.core.log_port"]
   src_core_app["src.core.app"] --> src_core_manifest_gate["src.core.manifest_gate"]
+  src_core_cli["src.core.cli"] --> src_core_config["src.core.config"]
+  src_core_cli["src.core.cli"] --> src_core_crypto["src.core.crypto"]
   src_core_db["src.core.db"] --> src_core_contracts["src.core.contracts"]
   src_core_db["src.core.db"] --> src_core_crypto["src.core.crypto"]
   src_core_db["src.core.db"] --> src_core_manifest_gate["src.core.manifest_gate"]

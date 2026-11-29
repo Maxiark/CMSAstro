@@ -1,6 +1,6 @@
 [project]
 name = "olympiad-contingent-core"
-version = "0.1.0"
+version = "0.2.0"
 description = "Minimal Core, PII Drivers Shell, and Event Modules for Olympiad Contingent Management"
 requires-python = ">=3.12"
 dependencies = [
@@ -11,6 +11,7 @@ dependencies = [
     "cryptography>=43.0.0",
     "pyyaml>=6.0.2",
     "jsonschema>=4.23.0",
+    "httpx>=0.27.0",
 ]
 
 [project.optional-dependencies]
