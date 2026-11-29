@@ -42,7 +42,7 @@ jobs:
           key: ${{ secrets.SERVER_SSH_KEY }}
           script: |
             set -e
-            cd /srv/app
+            cd ${{ secrets.APP_DIR }}
             git fetch origin main
             git reset --hard origin/main
             docker compose up -d --build --remove-orphans
