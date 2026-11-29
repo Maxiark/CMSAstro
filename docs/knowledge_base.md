@@ -10,13 +10,119 @@ Root package for the Olympiad Contingent System.
 Layer 1: Minimal Core (Auth, Manifest Gate, gid<->local_id, SQL Gate, Log Port).
 
 
+## `src/core/app.py`
+FastAPI entrypoint for Minimal Core (9 narrow endpoints + Log Port).
+
+- **`create_app(store: CoreStore | None, log_port: LogPortEmitter | None, start_tcp_log_port: bool, cookie_secure: bool) -> FastAPI`** — Assemble Minimal Core FastAPI app with explicit dependencies (testable without Postgres).
+
+## `src/core/config.py`
+Fail-closed runtime configuration loader for Minimal Core.
+
+- **class `CoreSettings`** — Validated Core environment settings loaded at startup.
+  - `from_env(cls) -> CoreSettings` — Load settings from environment variables and fail closed if secrets are missing.
+
 ## `src/core/contracts.py`
 Typed boundary DTOs shared across Core endpoints and validated by Pydantic v2.
 
+- **class `StrictModel`** — Base DTO forbidding unknown fields across both Pydantic v1 and v2.
+- **class `LoginRequest`** — Human login credentials.
+- **class `LoginResponse`** — Authenticated human session summary.
+- **class `FieldCatalogItem`** — Single entry from core.field_registry describing data lineage and visibility.
 - **class `CohortQueryRequest`** — Module request to fetch blind local_id records matching manifest-approved filters.
 - **class `BlindSubjectRecord`** — Event-scoped subject view returned to a module without gid or PII.
 - **class `FactWriteItem`** — Single append-only fact or status submitted by a module for a local_id.
+- **class `FactWriteRequest`** — Batch write of facts submitted by a module for its event.
+- **class `FactWriteResponse`** — Summary of recorded facts.
+- **class `FactQueryRequest`** — Read allowed facts for a list of local_id values within an event.
+- **class `NotifyRequest`** — Module request to enqueue template notifications via Notifier Driver.
+- **class `NotifyResponse`** — Confirmation of enqueued one-time delivery tickets.
+- **class `FileSlotRequest`** — Module request to allocate a direct upload slot in File Vault Driver.
+- **class `FileSlotResponse`** — Opaque file_id and signed upload token for the File Vault Driver.
+- **class `FileViewRequest`** — Authorized human request for a short-lived signed view URL.
+- **class `FileViewResponse`** — Short-lived signed view URL (60 seconds) audited to Log Port.
+- **class `BlankRenderRequest`** — Request Blanks/Export Driver to assemble named PDF/XLSX (requires explicit reason).
+- **class `BlankRenderResponse`** — One-time render job token handed off to Blanks Driver.
 - **class `LogPortEvent`** — Sanitized event record streamed to the Core Log Port for rotation and external audit.
+
+## `src/core/crypto.py`
+AEAD encryption for pii_vault, password scrypt hashing, and API key digests.
+
+- **class `PiiCipher`** — AES-256-GCM cipher and HMAC identity hasher for isolated pii_vault storage.
+  - `encrypt_pii(self, payload: dict[str, Any], aad_gid: str) -> tuple[bytes, bytes]` — Encrypt a PII dictionary bound to its subject gid via AAD; return (ciphertext, nonce).
+  - `decrypt_pii(self, ciphertext: bytes, nonce: bytes, aad_gid: str) -> dict[str, Any]` — Decrypt a pii_vault record and verify integrity against its subject gid AAD.
+  - `identity_hash(self, normalized_identity: str) -> bytes` — Compute deterministic HMAC-SHA256 for deduplication without exposing raw PII.
+- **`hash_api_key(raw_key: str) -> str`** — Return hex SHA-256 digest of a high-entropy module API key.
+- **`verify_api_key(raw_key: str, expected_hash: str) -> bool`** — Constant-time verification of a module API key against its stored SHA-256 hash.
+- **`hash_password(password: str) -> str`** — Hash a human user password using stdlib scrypt with a random 16-byte salt.
+- **`verify_password(password: str, stored_hash: str) -> bool`** — Verify a human password against a stored scrypt hash in constant time.
+
+## `src/core/db.py`
+Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for testing.
+
+- **class `HumanPrincipal`** — Authenticated human user identity resolved from session or credentials.
+- **class `CoreStore`** — Minimal data-access interface separating Core HTTP routes from storage details.
+  - `authenticate_human(self, login: str, password: str) -> tuple[HumanPrincipal, UUID, datetime] | None` — Verify credentials and create a new session.
+  - `resolve_session(self, session_id: UUID) -> HumanPrincipal | None` — Look up an active, non-expired human session.
+  - `authenticate_module(self, module_id: str, api_key: str) -> ModulePrincipal | None` — Verify module API key and return its registered manifest.
+  - `list_field_catalog(self) -> list[FieldCatalogItem]` — Return all registered fields from core.field_registry.
+  - `event_belongs_to_module(self, event_id: UUID, module_id: str) -> bool` — Confirm that event_id is owned by module_id.
+  - `is_event_frozen(self, event_id: UUID) -> bool` — Return True if event_id has frozen_at set.
+  - `query_cohort_blind(self, event_id: UUID, filters: dict[str, Any], fields: list[str], limit: int) -> list[BlindSubjectRecord]` — Filter subjects, allocate pairwise local_id per event, and return non-PII fields.
+  - `resolve_gid(self, event_id: UUID, local_id: str) -> UUID | None` — Translate event-scoped local_id back to internal gid (stays inside Core).
+  - `write_fact(self, gid: UUID, event_id: UUID, field_key: str, value: Any, idempotency_key: str, created_by: str) -> bool` — Append a fact row idempotently with grade_at_event snapshot.
+  - `query_facts(self, event_id: UUID, local_ids: list[str], field_keys: list[str], requester_module: str) -> dict[str, dict[str, Any]]` — Return visible facts keyed by local_id for requester_module.
+  - `enqueue_delivery_ticket(self, gid: UUID, event_id: UUID, template_id: str, flat_vars: dict[str, Any], idempotency_key: str) -> UUID` — Insert a one-time delivery ticket for Notifier Driver.
+  - `register_file_slot(self, file_class: str, owner_gid: UUID, event_id: UUID, mime_type: str, size_bytes: int, ttl_days: int | None) -> UUID` — Register a pending file slot in core.file_registry and return opaque file_id.
+- **class `PostgresCoreStore`** — PostgreSQL 16 implementation using pure parameterized asyncpg SQL (no ORM).
+  - `connect(self) -> None` — Open the asyncpg connection pool.
+  - `close(self) -> None` — Close the asyncpg connection pool.
+  - `authenticate_human(self, login: str, password: str) -> tuple[HumanPrincipal, UUID, datetime] | None` — Check scrypt password hash and insert a session row.
+  - `resolve_session(self, session_id: UUID) -> HumanPrincipal | None` — Fetch active human principal for an HttpOnly session cookie.
+  - `authenticate_module(self, module_id: str, api_key: str) -> ModulePrincipal | None` — Verify module API key against active core.module_registry entry.
+  - `list_field_catalog(self) -> list[FieldCatalogItem]` — List all registered fields ordered by field_key.
+  - `event_belongs_to_module(self, event_id: UUID, module_id: str) -> bool` — Check event ownership in core.events.
+  - `is_event_frozen(self, event_id: UUID) -> bool` — Check frozen_at timestamp on core.events.
+  - `query_cohort_blind(self, event_id: UUID, filters: dict[str, Any], fields: list[str], limit: int) -> list[BlindSubjectRecord]` — Select matching core.subjects, mint/reuse pairwise local_id, and return allowed fields.
+  - `resolve_gid(self, event_id: UUID, local_id: str) -> UUID | None` — Resolve local_id to internal gid within event_id.
+  - `write_fact(self, gid: UUID, event_id: UUID, field_key: str, value: Any, idempotency_key: str, created_by: str) -> bool` — Append fact row with grade_at_event snapshot; ignore duplicate idempotency_key.
+  - `query_facts(self, event_id: UUID, local_ids: list[str], field_keys: list[str], requester_module: str) -> dict[str, dict[str, Any]]` — Read latest non-superseded facts permitted for requester_module.
+  - `enqueue_delivery_ticket(self, gid: UUID, event_id: UUID, template_id: str, flat_vars: dict[str, Any], idempotency_key: str) -> UUID` — Create a one-time delivery ticket idempotently.
+  - `register_file_slot(self, file_class: str, owner_gid: UUID, event_id: UUID, mime_type: str, size_bytes: int, ttl_days: int | None) -> UUID` — Register file metadata in core.file_registry and return opaque file_id.
+- **class `InMemoryCoreStore`** — Deterministic in-memory CoreStore for fast security & API unit testing without Postgres.
+  - `authenticate_human(self, login: str, password: str) -> tuple[HumanPrincipal, UUID, datetime] | None` — Verify scrypt password against in-memory users table.
+  - `resolve_session(self, session_id: UUID) -> HumanPrincipal | None` — Return principal if session exists and has not expired.
+  - `authenticate_module(self, module_id: str, api_key: str) -> ModulePrincipal | None` — Verify module API key against in-memory module_registry.
+  - `list_field_catalog(self) -> list[FieldCatalogItem]` — Return sorted field catalog entries.
+  - `event_belongs_to_module(self, event_id: UUID, module_id: str) -> bool` — Check whether event_id is registered under module_id.
+  - `is_event_frozen(self, event_id: UUID) -> bool` — Check whether event_id has frozen_at set.
+  - `query_cohort_blind(self, event_id: UUID, filters: dict[str, Any], fields: list[str], limit: int) -> list[BlindSubjectRecord]` — Filter in-memory subjects and mint deterministic pairwise local_id per event.
+  - `resolve_gid(self, event_id: UUID, local_id: str) -> UUID | None` — Translate event-scoped local_id back to internal gid.
+  - `write_fact(self, gid: UUID, event_id: UUID, field_key: str, value: Any, idempotency_key: str, created_by: str) -> bool` — Record fact idempotently with grade_at_event snapshot.
+  - `query_facts(self, event_id: UUID, local_ids: list[str], field_keys: list[str], requester_module: str) -> dict[str, dict[str, Any]]` — Return facts visible to requester_module keyed by local_id.
+  - `enqueue_delivery_ticket(self, gid: UUID, event_id: UUID, template_id: str, flat_vars: dict[str, Any], idempotency_key: str) -> UUID` — Store one-time delivery ticket idempotently.
+  - `register_file_slot(self, file_class: str, owner_gid: UUID, event_id: UUID, mime_type: str, size_bytes: int, ttl_days: int | None) -> UUID` — Register opaque file_id in memory.
+
+## `src/core/log_port.py`
+Sanitized Log Port stream for local rotation collectors and optional external auditors.
+
+- **`sanitize_meta(value: Any) -> Any`** — Recursively mask sensitive keys, emails, and phone numbers before emitting log events.
+- **class `LogPortEmitter`** — Non-blocking JSONL event broadcaster exposing a local TCP stream for external collectors.
+  - `emit(self, actor: str, action: str, target: str, status: Literal['ALLOW', 'DENY', 'ERROR'], meta: dict[str, Any] | None) -> LogPortEvent` — Sanitize metadata, build a LogPortEvent, and push JSONL to all connected subscribers.
+  - `recent_events(self) -> list[LogPortEvent]` — Return a snapshot copy of recent sanitized events (primarily for diagnostics/tests).
+  - `start_tcp_server(self) -> None` — Start local TCP broadcast server so log-collector or auditor can subscribe to JSONL.
+  - `stop_tcp_server(self) -> None` — Gracefully close the Log Port TCP server.
+
+## `src/core/manifest_gate.py`
+Deny-by-default manifest authorization gate for every module API call.
+
+- **class `ManifestDeniedError`** — Raised whenever a module attempts an action not explicitly permitted by its manifest.
+- **class `ModulePrincipal`** — Authenticated module identity with its immutable registered manifest.
+- **class `ManifestGate`** — Enforces deny-by-default rules from manifest.yaml and logs every decision to Log Port.
+  - `assert_cohort_query(self, principal: ModulePrincipal, filters: dict[str, Any], fields: list[str]) -> None` — Verify that every filter key and requested field is explicitly allowed and non-PII.
+  - `assert_fact_write(self, principal: ModulePrincipal, field_key: str) -> None` — Verify that field_key belongs to mod.<module_id>.* and is declared in manifest.
+  - `assert_notify_template(self, principal: ModulePrincipal, template_id: str) -> None` — Verify that template_id is in drivers.notifications.allowed_templates.
+  - `assert_file_class(self, principal: ModulePrincipal, file_class: str) -> None` — Verify that file_class (pii_vault or event_ttl) is allowed in manifest.
+  - `assert_blanks_render(self, principal: ModulePrincipal) -> None` — Verify that module is allowed to request blank rendering via Blanks Driver.
 
 ## `src/drivers/__init__.py`
 Layer 2: Privileged Shell Drivers (Notifier, File Vault, Blanks/Export).

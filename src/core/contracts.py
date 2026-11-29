@@ -6,43 +6,158 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 
 
-class CohortQueryRequest(BaseModel):
+class StrictModel(BaseModel):
+    """Base DTO forbidding unknown fields across both Pydantic v1 and v2."""
+
+    class Config:
+        extra = "forbid"
+
+
+class LoginRequest(StrictModel):
+    """Human login credentials."""
+
+    login: str = Field(min_length=2, max_length=120)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class LoginResponse(StrictModel):
+    """Authenticated human session summary."""
+
+    user_id: UUID
+    role: str
+    expires_at: datetime
+
+
+class FieldCatalogItem(StrictModel):
+    """Single entry from core.field_registry describing data lineage and visibility."""
+
+    field_key: str
+    namespace: str
+    owner_module: str
+    data_type: str
+    visibility: Literal["public_to_modules", "private_to_owner", "pii_only"]
+    description: str
+
+
+class CohortQueryRequest(StrictModel):
     """Module request to fetch blind local_id records matching manifest-approved filters."""
-
-    model_config = ConfigDict(extra="forbid")
 
     event_id: UUID
     filters: dict[str, Any] = Field(default_factory=dict)
+    fields: list[str] = Field(default_factory=list)
     limit: int = Field(default=100, ge=1, le=500)
 
 
-class BlindSubjectRecord(BaseModel):
+class BlindSubjectRecord(StrictModel):
     """Event-scoped subject view returned to a module without gid or PII."""
-
-    model_config = ConfigDict(extra="forbid")
 
     local_id: str
     fields: dict[str, Any]
 
 
-class FactWriteItem(BaseModel):
+class FactWriteItem(StrictModel):
     """Single append-only fact or status submitted by a module for a local_id."""
-
-    model_config = ConfigDict(extra="forbid")
 
     local_id: str
     field_key: str
     value: Any
-    idempotency_key: str
+    idempotency_key: str = Field(min_length=4, max_length=128)
 
 
-class LogPortEvent(BaseModel):
+class FactWriteRequest(StrictModel):
+    """Batch write of facts submitted by a module for its event."""
+
+    event_id: UUID
+    items: list[FactWriteItem]
+
+
+class FactWriteResponse(StrictModel):
+    """Summary of recorded facts."""
+
+    recorded: int
+    frozen_alert: bool = False
+
+
+class FactQueryRequest(StrictModel):
+    """Read allowed facts for a list of local_id values within an event."""
+
+    event_id: UUID
+    local_ids: list[str]
+    field_keys: list[str]
+
+
+class NotifyRequest(StrictModel):
+    """Module request to enqueue template notifications via Notifier Driver."""
+
+    event_id: UUID
+    local_ids: list[str]
+    template_id: str = Field(min_length=3, max_length=64)
+    flat_vars: dict[str, str | int | float | bool] = Field(default_factory=dict)
+    idempotency_prefix: str = Field(min_length=4, max_length=96)
+
+
+class NotifyResponse(StrictModel):
+    """Confirmation of enqueued one-time delivery tickets."""
+
+    queued_tickets: int
+
+
+class FileSlotRequest(StrictModel):
+    """Module request to allocate a direct upload slot in File Vault Driver."""
+
+    event_id: UUID
+    local_id: str
+    file_class: Literal["pii_vault", "event_ttl"]
+    mime_type: str = Field(min_length=3, max_length=120)
+    max_size_bytes: int = Field(default=10_485_760, ge=1, le=52_428_800)
+
+
+class FileSlotResponse(StrictModel):
+    """Opaque file_id and signed upload token for the File Vault Driver."""
+
+    file_id: UUID
+    upload_token: str
+    file_class: Literal["pii_vault", "event_ttl"]
+
+
+class FileViewRequest(StrictModel):
+    """Authorized human request for a short-lived signed view URL."""
+
+    file_id: UUID
+    reason: str = Field(min_length=3, max_length=200)
+
+
+class FileViewResponse(StrictModel):
+    """Short-lived signed view URL (60 seconds) audited to Log Port."""
+
+    file_id: UUID
+    signed_url: str
+    expires_in_sec: int = 60
+
+
+class BlankRenderRequest(StrictModel):
+    """Request Blanks/Export Driver to assemble named PDF/XLSX (requires explicit reason)."""
+
+    event_id: UUID
+    local_ids: list[str]
+    template_id: str = Field(min_length=3, max_length=64)
+    output_format: Literal["PDF", "XLSX"] = "PDF"
+    reason: str = Field(min_length=4, max_length=240)
+
+
+class BlankRenderResponse(StrictModel):
+    """One-time render job token handed off to Blanks Driver."""
+
+    render_job_id: UUID
+    subject_count: int
+    output_format: Literal["PDF", "XLSX"]
+
+
+class LogPortEvent(StrictModel):
     """Sanitized event record streamed to the Core Log Port for rotation and external audit."""
-
-    model_config = ConfigDict(extra="forbid")
 
     ts: datetime
     event_id: str

@@ -1,11 +1,37 @@
-name: Sync and Deploy
+name: CI and Deploy
 
 on:
   push:
     branches: [main]
 
 jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install ".[dev]" httpx
+
+      - name: Validate module manifests & form schemas
+        run: python3 scripts/check_manifests.py
+
+      - name: Verify Knowledge Base & Call Graph are up to date
+        run: python3 scripts/build_kb.py --check
+
+      - name: Run Core security & API tests
+        run: python3 -m unittest discover -s tests -v
+
   deploy:
+    needs: ci
     runs-on: ubuntu-latest
     steps:
       - name: Deploy via SSH
@@ -19,4 +45,4 @@ jobs:
             cd /srv/app
             git fetch origin main
             git reset --hard origin/main
-            docker compose docker-compose.yml up -d --build --remove-orphans
+            docker compose up -d --build --remove-orphans
