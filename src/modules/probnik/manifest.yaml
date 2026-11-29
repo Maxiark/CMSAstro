@@ -1,0 +1,35 @@
+module_id: "probnik_autumn_2026"
+version: "1.0.0"
+display_name: "Осенний пробник 2026"
+
+cohort_read:
+  allowed_filters: ["core.grade", "core.region"]
+  returned_fields: ["core.grade", "core.region"]
+
+facts_write:
+  metrics:
+    - key: "mod.probnik_autumn_2026.score"
+      data_type: "decimal"
+      visibility: "public_to_modules"
+      description: "Итоговый балл за осенний пробник 2026"
+    - key: "mod.probnik_autumn_2026.attendance"
+      data_type: "enum"
+      visibility: "public_to_modules"
+      description: "Явка на пробник (PRESENT / ABSENT)"
+
+drivers:
+  notifications:
+    allowed_templates: ["probnik_invite", "probnik_rsvp", "probnik_result"]
+  files:
+    allow_classes: ["event_ttl"]
+    ttl_days: 30
+  blanks:
+    allow_render: true
+
+events:
+  subscribe: []
+  publish: ["module.probnik_autumn_2026.graded"]
+
+forms:
+  - form_id: "probnik_reg"
+    schema_file: "forms/probnik_reg.json"

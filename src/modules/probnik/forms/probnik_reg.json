@@ -1,0 +1,31 @@
+{
+  "form_id": "probnik_reg",
+  "version": "1.0",
+  "title": "Запись на осенний пробник 2026",
+  "fields": [
+    {
+      "key": "slot_time",
+      "label": "Удобное время написания",
+      "type": "select",
+      "target": "module",
+      "required": true,
+      "options": ["10:00", "14:00"]
+    },
+    {
+      "key": "pii.parent_phone",
+      "label": "Телефон родителя для экстренной связи",
+      "type": "phone",
+      "target": "core_pii",
+      "required": true
+    },
+    {
+      "key": "work_scan",
+      "label": "Скан черновика (опционально)",
+      "type": "file",
+      "target": "file_vault_ttl",
+      "required": false,
+      "accept": ["pdf", "jpg"],
+      "max_size_mb": 10
+    }
+  ]
+}

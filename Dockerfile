@@ -16,7 +16,8 @@ COPY db ./db
 COPY examples ./examples
 
 RUN useradd --create-home --shell /usr/sbin/nologin appuser && \
-    chown -R appuser:appuser /app
+    mkdir -p /var/log/olympiad /var/lib/olympiad_vault && \
+    chown -R appuser:appuser /app /var/log/olympiad /var/lib/olympiad_vault
 USER appuser
 
 EXPOSE 8000 9100

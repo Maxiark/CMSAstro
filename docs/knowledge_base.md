@@ -173,3 +173,35 @@ Privileged Notifier Driver: flat {{var}} templates, channel fallback (TG/MAX/Ema
 
 ## `src/modules/__init__.py`
 Layer 3: Independent Event Modules (zero direct DB or PII access).
+
+
+## `src/modules/probnik/__init__.py`
+Reference Event Module #1: Written Practice Exam (Probnik) using blind local_id only.
+
+
+## `src/modules/probnik/client.py`
+HTTP API client for independent event modules — zero direct imports of Core DB or Drivers.
+
+- **class `CoreApiClient`** — Thin async HTTP client communicating strictly with the 9 narrow Core API endpoints.
+  - `query_cohort(self, event_id: UUID, filters: dict[str, Any], fields: list[str], limit: int) -> list[dict[str, Any]]` — Fetch blind local_id records matching manifest-permitted filters.
+  - `write_facts(self, event_id: UUID, items: list[dict[str, Any]]) -> dict[str, Any]` — Submit batch of append-only facts for local_id values.
+  - `notify(self, event_id: UUID, local_ids: list[str], template_id: str, flat_vars: dict[str, Any], idempotency_prefix: str) -> dict[str, Any]` — Request Core to enqueue template notifications via Notifier Driver.
+
+## `src/modules/probnik/service.py`
+Reference 4-step workflow for Probnik module: invite -> register -> RSVP -> grade.
+
+- **class `LocalParticipation`** — Module-local participation state keyed strictly by blind local_id.
+- **class `ProbnikModuleService`** — Self-contained event logic for Probnik operating solely on local_id via CoreApiClient.
+  - `invite_cohort(self, event_id: UUID, grade: int, region: str | None) -> list[str]` — Step 1: Pull blind local_id cohort from Core and enqueue invitation pings.
+  - `register_slot(self, local_id: str, slot_time: str) -> LocalParticipation` — Step 2: Record participant's chosen time slot from the declarative registration form.
+  - `confirm_rsvp(self, local_id: str, going: bool) -> LocalParticipation` — Step 3: Record RSVP confirmation or decline before the exam day.
+  - `grade_and_publish(self, event_id: UUID, scores: dict[str, float]) -> dict[str, object]` — Step 4: Push final scores and attendance facts to Core and notify graded participants.
+
+## `src/ui/__init__.py`
+Thin Unified Web UI (SSR form renderer from declarative JSON schemas).
+
+
+## `src/ui/form_renderer.py`
+Universal strictly-escaped HTML form renderer for declarative form.schema.json files.
+
+- **`render_form_html(form_schema: dict[str, Any], submit_url: str) -> str`** — Render any valid form.schema.json into a clean, XSS-safe HTML5 form.
