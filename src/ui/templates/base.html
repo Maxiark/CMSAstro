@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Олимпиадная система{% endblock %}</title>
+  <script src="https://unpkg.com/htmx.org@1.9.12"></script>
+  <style>
+    :root {
+      --bg: #f4f6fa;
+      --card: #ffffff;
+      --soft: #f8fafc;
+      --border: #e2e8f0;
+      --ink: #0f172a;
+      --muted: #475569;
+      --accent: #2563eb;
+      --accent-bg: #eff6ff;
+      --core: #0f766e;
+      --core-bg: #f0fdfa;
+      --amber: #b45309;
+      --amber-bg: #fffbeb;
+      --red: #b91c1c;
+      --red-bg: #fef2f2;
+      --green: #15803d;
+      --green-bg: #f0fdf4;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      line-height: 1.45;
+    }
+    .nav {
+      background: var(--card);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .nav-brand { font-weight: 700; font-size: 16px; color: var(--ink); text-decoration: none; }
+    .nav-links { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .nav-link { color: var(--muted); text-decoration: none; font-size: 13.5px; font-weight: 600; padding: 6px 10px; border-radius: 8px; }
+    .nav-link:hover, .nav-link.is-active { background: var(--accent-bg); color: var(--accent); }
+    .container { max-width: 1080px; margin: 20px auto; padding: 0 16px; display: flex; flex-direction: column; gap: 16px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px 20px;
+      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.03);
+    }
+    .card h2 { margin: 0 0 12px; font-size: 16.5px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+    @media (max-width: 760px) { .grid-2 { grid-template-columns: 1fr; } }
+    .btn {
+      display: inline-block;
+      border: 1px solid #cbd5e1;
+      background: var(--card);
+      color: var(--ink);
+      padding: 7px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+    }
+    .btn:hover { border-color: var(--accent); color: var(--accent); }
+    .btn--primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn--primary:hover { background: #1d4ed8; color: #fff; }
+    .btn--danger { background: var(--red-bg); border-color: #fecaca; color: var(--red); }
+    .btn--sm { padding: 4px 9px; font-size: 12px; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 700; }
+    .b-ok { background: var(--green-bg); color: var(--green); }
+    .b-warn { background: var(--amber-bg); color: var(--amber); }
+    .b-red { background: var(--red-bg); color: var(--red); }
+    .b-core { background: var(--core-bg); color: var(--core); }
+    .b-muted { background: #f1f5f9; color: var(--muted); }
+    input[type="text"], input[type="password"], select {
+      padding: 8px 10px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      font-size: 13.5px;
+      background: var(--soft);
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th { text-align: left; padding: 8px 10px; background: var(--soft); border-bottom: 1px solid var(--border); color: var(--muted); font-size: 12px; }
+    td { padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    tr:last-child td { border-bottom: none; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; background: #f1f5f9; padding: 2px 5px; border-radius: 5px; }
+    pre.yaml-out { background: #0f172a; color: #e2e8f0; padding: 14px; border-radius: 10px; font-size: 12px; overflow-x: auto; margin: 10px 0 0; }
+    .alert-err { background: var(--red-bg); color: var(--red); border: 1px solid #fecaca; padding: 10px 12px; border-radius: 8px; font-size: 13px; margin-bottom: 12px; }
+  </style>
+</head>
+<body>
+  <nav class="nav">
+    <a class="nav-brand" href="/">Олимпиадная сборная · Портал</a>
+    <div class="nav-links">
+      {% if human %}
+        <a class="nav-link {% if active_nav == 'me' %}is-active{% endif %}" href="/me">Личный кабинет</a>
+        {% if is_admin or is_support %}
+          <a class="nav-link {% if active_nav == 'admin' %}is-active{% endif %}" href="/admin">Управление</a>
+        {% endif %}
+        <span class="badge b-muted">{{ human.role }}</span>
+        <form method="post" action="/logout" style="margin:0">
+          <button type="submit" class="btn btn--sm">Выйти</button>
+        </form>
+      {% else %}
+        <a class="nav-link is-active" href="/login">Вход</a>
+      {% endif %}
+    </div>
+  </nav>
+  <main class="container">
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

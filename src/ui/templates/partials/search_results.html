@@ -1,0 +1,28 @@
+{% if hits %}
+<table>
+  <thead><tr><th>Временный pick_uid</th><th>Участник</th><th>Класс / Регион</th>{% if is_admin and events %}<th>Добавить вне рейтинга</th>{% endif %}</tr></thead>
+  <tbody>
+    {% for h in hits %}
+      <tr>
+        <td><code>{{ h.pick_uid }}</code></td>
+        <td><strong>{{ h.display_label }}</strong></td>
+        <td>{{ h.grade or "—" }} кл. · {{ h.region or "—" }}</td>
+        {% if is_admin and events %}
+          <td>
+            <form hx-post="/admin/manual-add" hx-target="#manual-add-status" style="display:flex;gap:4px;flex-wrap:wrap;margin:0;">
+              <input type="hidden" name="pick_uid" value="{{ h.pick_uid }}">
+              <select name="event_id" style="padding:4px 6px;font-size:12px;">
+                {% for ev in events %}<option value="{{ ev.event_id }}">{{ ev.title }}</option>{% endfor %}
+              </select>
+              <input type="text" name="reason" placeholder="Причина квоты" required style="padding:4px 6px;font-size:12px;width:130px;">
+              <button type="submit" class="btn btn--sm btn--primary">+</button>
+            </form>
+          </td>
+        {% endif %}
+      </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+  <p style="margin:8px 0 0;color:var(--muted);font-size:13px;">Ничего не найдено.</p>
+{% endif %}

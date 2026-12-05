@@ -80,6 +80,20 @@ class CoreStore(Protocol):
     async def merge_subjects(self, loser_gid: UUID, winner_gid: UUID) -> int:
         """Non-destructively merge loser_gid into winner_gid and return moved fact count."""
 
+    async def list_events(self) -> list[dict[str, Any]]:
+        """List all events ordered by creation time descending."""
+
+    async def create_event(
+        self, module_id: str, module_version: str, title: str, config_json: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Create a new event instance under a registered module."""
+
+    async def list_modules(self) -> list[dict[str, Any]]:
+        """List active registered modules with their display_name and manifest."""
+
+    async def list_my_events(self, gid: UUID) -> list[dict[str, Any]]:
+        """List events where gid is registered in core.id_map."""
+
     async def query_cohort_blind(
         self, event_id: UUID, filters: dict[str, Any], fields: list[str], limit: int
     ) -> list[BlindSubjectRecord]:
@@ -379,6 +393,54 @@ class PostgresCoreStore:
                     winner_gid,
                 )
                 return int(res.split()[-1])
+
+    async def list_events(self) -> list[dict[str, Any]]:
+        """Fetch all events for the Admin console."""
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT event_id, module_id, module_version, title, status, audit_level, "
+                "(frozen_at IS NOT NULL) AS frozen FROM core.events ORDER BY created_at DESC"
+            )
+            return [dict(r) for r in rows]
+
+    async def create_event(
+        self, module_id: str, module_version: str, title: str, config_json: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Insert a new event instance in core.events."""
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "INSERT INTO core.events (module_id, module_version, title, config_json) "
+                "VALUES ($1, $2, $3, $4::jsonb) "
+                "RETURNING event_id, module_id, module_version, title, status, audit_level, (frozen_at IS NOT NULL) AS frozen",
+                module_id,
+                module_version,
+                title,
+                json.dumps(config_json, ensure_ascii=False),
+            )
+            return dict(row)
+
+    async def list_modules(self) -> list[dict[str, Any]]:
+        """Fetch active registered modules."""
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT module_id, version, display_name, manifest_json FROM core.module_registry "
+                "WHERE is_active = TRUE ORDER BY module_id"
+            )
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                m = json.loads(r["manifest_json"]) if isinstance(r["manifest_json"], str) else dict(r["manifest_json"])
+                out.append({"module_id": r["module_id"], "version": r["version"], "display_name": r["display_name"], "manifest": m})
+            return out
+
+    async def list_my_events(self, gid: UUID) -> list[dict[str, Any]]:
+        """Fetch events linked to gid via core.id_map."""
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT e.event_id, e.module_id, e.title, e.status FROM core.id_map m "
+                "JOIN core.events e ON e.event_id = m.event_id WHERE m.gid = $1 ORDER BY e.created_at DESC",
+                gid,
+            )
+            return [dict(r) for r in rows]
 
     async def query_cohort_blind(
         self, event_id: UUID, filters: dict[str, Any], fields: list[str], limit: int
@@ -746,6 +808,74 @@ class InMemoryCoreStore:
             self.subjects[loser_gid]["status"] = "MERGED"
             self.subjects[loser_gid]["merged_into_gid"] = winner_gid
         return moved
+
+    async def list_events(self) -> list[dict[str, Any]]:
+        """Return all in-memory events formatted for Admin UI."""
+        out: list[dict[str, Any]] = []
+        for eid, ev in self.events.items():
+            out.append(
+                {
+                    "event_id": eid,
+                    "module_id": ev["module_id"],
+                    "module_version": ev.get("module_version", "1.0.0"),
+                    "title": ev.get("title", ev["module_id"]),
+                    "status": ev.get("status", "OPEN"),
+                    "audit_level": ev.get("audit_level", "STANDARD"),
+                    "frozen": ev.get("frozen_at") is not None,
+                }
+            )
+        return out
+
+    async def create_event(
+        self, module_id: str, module_version: str, title: str, config_json: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Insert a new in-memory event."""
+        eid = uuid4()
+        self.events[eid] = {
+            "event_id": eid,
+            "module_id": module_id,
+            "module_version": module_version,
+            "title": title,
+            "status": "OPEN",
+            "audit_level": "STANDARD",
+            "frozen_at": None,
+            "config_json": config_json,
+        }
+        return {
+            "event_id": eid,
+            "module_id": module_id,
+            "module_version": module_version,
+            "title": title,
+            "status": "OPEN",
+            "audit_level": "STANDARD",
+            "frozen": False,
+        }
+
+    async def list_modules(self) -> list[dict[str, Any]]:
+        """Return registered in-memory modules."""
+        return [
+            {
+                "module_id": mid,
+                "version": ver,
+                "display_name": manifest.get("display_name", mid),
+                "manifest": manifest,
+            }
+            for mid, (ver, manifest, _h) in self.modules.items()
+        ]
+
+    async def list_my_events(self, gid: UUID) -> list[dict[str, Any]]:
+        """Return events where gid has an id_map entry."""
+        eids = {eid for (eid, g) in self.rev_id_map if g == gid}
+        return [
+            {
+                "event_id": eid,
+                "module_id": self.events[eid]["module_id"],
+                "title": self.events[eid].get("title", self.events[eid]["module_id"]),
+                "status": self.events[eid].get("status", "OPEN"),
+            }
+            for eid in eids
+            if eid in self.events
+        ]
 
     async def query_cohort_blind(
         self, event_id: UUID, filters: dict[str, Any], fields: list[str], limit: int

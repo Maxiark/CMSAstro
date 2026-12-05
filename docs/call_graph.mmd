@@ -12,3 +12,6 @@ graph LR
   src_core_log_port["src.core.log_port"] --> src_core_contracts["src.core.contracts"]
   src_core_manifest_gate["src.core.manifest_gate"] --> src_core_log_port["src.core.log_port"]
   src_modules_probnik_service["src.modules.probnik.service"] --> src_modules_probnik_client["src.modules.probnik.client"]
+  src_ui_router["src.ui.router"] --> src_core_db["src.core.db"]
+  src_ui_router["src.ui.router"] --> src_core_log_port["src.core.log_port"]
+  src_ui_router["src.ui.router"] --> src_ui_form_renderer["src.ui.form_renderer"]

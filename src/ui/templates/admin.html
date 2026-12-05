@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}Управление — Олимпиадная система{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>Мероприятия ({{ events|length }})</h2>
+  {% if is_admin and modules %}
+    <form method="post" action="/admin/events/create" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+      <select name="module_ref" required>
+        {% for m in modules %}
+          <option value="{{ m.module_id }}|{{ m.version }}">{{ m.display_name }} ({{ m.module_id }} v{{ m.version }})</option>
+        {% endfor %}
+      </select>
+      <input type="text" name="title" placeholder="Название нового мероприятия" required style="min-width:240px;">
+      <button type="submit" class="btn btn--primary">Создать мероприятие</button>
+    </form>
+  {% endif %}
+  <table>
+    <thead><tr><th>Мероприятие</th><th>Статус</th><th>Аудит</th><th>Действия</th></tr></thead>
+    <tbody>
+      {% for ev in events %}
+        {% include "partials/event_row.html" %}
+      {% else %}
+        <tr><td colspan="4" style="color:var(--muted);">Мероприятий пока нет.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>Поиск учеников (через временный pick_uid, без утечки gid)</h2>
+  <input type="text" name="q" placeholder="Начните вводить фамилию или оставьте пустым..."
+    style="width:100%;max-width:420px;"
+    hx-get="/admin/search"
+    hx-trigger="keyup changed delay:250ms, load"
+    hx-target="#search-results">
+  <div id="manual-add-status" style="margin-top:8px;font-size:13px;color:var(--green);font-weight:600;"></div>
+  <div id="search-results" style="margin-top:10px;"></div>
+</div>
+
+<div class="card">
+  <h2>Каталог полей (field_registry) и Мастер manifest.yaml</h2>
+  <form hx-post="/admin/manifest-preview" hx-target="#manifest-preview-box">
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+      <input type="text" name="module_id" value="new_event_2027" placeholder="module_id (snake_case)" required>
+      <input type="text" name="display_name" value="Новое мероприятие 2027" placeholder="Название модуля" required>
+      <button type="submit" class="btn btn--primary">Сгенерировать manifest.yaml</button>
+    </div>
+    <table>
+      <thead><tr><th>Взять в манифест</th><th>Ключ поля</th><th>Владелец</th><th>Тип</th><th>Видимость</th><th>Описание</th></tr></thead>
+      <tbody>
+        {% for f in catalog %}
+          <tr>
+            <td>
+              {% if f.visibility == 'public_to_modules' %}
+                <input type="checkbox" name="selected_fields" value="{{ f.field_key }}" {% if f.field_key in ['core.grade', 'core.region'] %}checked{% endif %}>
+              {% else %}
+                <span class="badge b-red">Закрыто</span>
+              {% endif %}
+            </td>
+            <td><code>{{ f.field_key }}</code></td>
+            <td><code>{{ f.owner_module }}</code></td>
+            <td>{{ f.data_type }}</td>
+            <td><span class="badge {% if f.visibility == 'pii_only' %}b-red{% else %}b-core{% endif %}">{{ f.visibility }}</span></td>
+            <td>{{ f.description }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </form>
+  <div id="manifest-preview-box"></div>
+</div>
+{% endblock %}

@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Вход — Олимпиадная система{% endblock %}
+{% block content %}
+<div class="card" style="max-width:420px;margin:32px auto;width:100%;">
+  <h2>Вход в систему</h2>
+  {% if error %}
+    <div class="alert-err">{{ error }}</div>
+  {% endif %}
+  <form method="post" action="/login" style="display:flex;flex-direction:column;gap:12px;">
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+      Логин
+      <input type="text" name="login" required autocomplete="username" placeholder="admin или логин ученика">
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+      Пароль
+      <input type="password" name="password" required autocomplete="current-password">
+    </label>
+    <button type="submit" class="btn btn--primary">Войти</button>
+  </form>
+</div>
+{% endblock %}

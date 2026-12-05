@@ -524,6 +524,9 @@ def create_app(
         )
         return SubjectMergeResponse(moved_facts=moved)
 
+    from src.ui.router import build_ui_router
+
+    app.include_router(build_ui_router(active_store, emitter, cookie_secure=cookie_secure))
     return app
 
 

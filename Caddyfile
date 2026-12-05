@@ -1,0 +1,14 @@
+# Automatic HTTPS reverse proxy for Olympiad Portal & Minimal Core.
+# Set DOMAIN=your-domain.org in .env (or leave :80 for local/IP testing).
+
+{$DOMAIN::80} {
+    encode gzip zstd
+
+    header {
+        X-Content-Type-Options nosniff
+        X-Frame-Options DENY
+        Referrer-Policy strict-origin-when-cross-origin
+    }
+
+    reverse_proxy core:8000
+}

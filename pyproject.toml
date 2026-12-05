@@ -1,7 +1,7 @@
 [project]
 name = "olympiad-contingent-core"
-version = "0.2.0"
-description = "Minimal Core, PII Drivers Shell, and Event Modules for Olympiad Contingent Management"
+version = "0.5.0"
+description = "Minimal Core, PII Drivers Shell, Unified SSR Portal, and Event Modules"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115.0",
@@ -12,6 +12,8 @@ dependencies = [
     "pyyaml>=6.0.2",
     "jsonschema>=4.23.0",
     "httpx>=0.27.0",
+    "jinja2>=3.1.4",
+    "python-multipart>=0.0.12",
 ]
 
 [project.optional-dependencies]

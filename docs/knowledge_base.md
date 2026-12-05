@@ -94,6 +94,10 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `resolve_pick_uid(self, session_id: UUID, pick_uid: str) -> UUID | None` — Translate a session-scoped pick_uid back to internal gid inside Core.
   - `manual_add_subject(self, event_id: UUID, gid: UUID) -> str` — Bind gid to event_id in core.id_map and return its local_id.
   - `merge_subjects(self, loser_gid: UUID, winner_gid: UUID) -> int` — Non-destructively merge loser_gid into winner_gid and return moved fact count.
+  - `list_events(self) -> list[dict[str, Any]]` — List all events ordered by creation time descending.
+  - `create_event(self, module_id: str, module_version: str, title: str, config_json: dict[str, Any]) -> dict[str, Any]` — Create a new event instance under a registered module.
+  - `list_modules(self) -> list[dict[str, Any]]` — List active registered modules with their display_name and manifest.
+  - `list_my_events(self, gid: UUID) -> list[dict[str, Any]]` — List events where gid is registered in core.id_map.
   - `query_cohort_blind(self, event_id: UUID, filters: dict[str, Any], fields: list[str], limit: int) -> list[BlindSubjectRecord]` — Filter subjects, allocate pairwise local_id per event, and return non-PII fields.
   - `resolve_gid(self, event_id: UUID, local_id: str) -> UUID | None` — Translate event-scoped local_id back to internal gid (stays inside Core).
   - `write_fact(self, gid: UUID, event_id: UUID, field_key: str, value: Any, idempotency_key: str, created_by: str) -> bool` — Append a fact row idempotently with grade_at_event snapshot.
@@ -119,6 +123,10 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `resolve_pick_uid(self, session_id: UUID, pick_uid: str) -> UUID | None` — Resolve session-bound pick_uid back to internal gid.
   - `manual_add_subject(self, event_id: UUID, gid: UUID) -> str` — Allocate or reuse local_id in core.id_map for manual cohort addition.
   - `merge_subjects(self, loser_gid: UUID, winner_gid: UUID) -> int` — Re-link facts, files, and relations from loser_gid to winner_gid in one ACID transaction.
+  - `list_events(self) -> list[dict[str, Any]]` — Fetch all events for the Admin console.
+  - `create_event(self, module_id: str, module_version: str, title: str, config_json: dict[str, Any]) -> dict[str, Any]` — Insert a new event instance in core.events.
+  - `list_modules(self) -> list[dict[str, Any]]` — Fetch active registered modules.
+  - `list_my_events(self, gid: UUID) -> list[dict[str, Any]]` — Fetch events linked to gid via core.id_map.
   - `query_cohort_blind(self, event_id: UUID, filters: dict[str, Any], fields: list[str], limit: int) -> list[BlindSubjectRecord]` — Select matching core.subjects, mint/reuse pairwise local_id, and return allowed fields.
   - `resolve_gid(self, event_id: UUID, local_id: str) -> UUID | None` — Resolve local_id to internal gid within event_id.
   - `write_fact(self, gid: UUID, event_id: UUID, field_key: str, value: Any, idempotency_key: str, created_by: str) -> bool` — Append fact row with grade_at_event snapshot; ignore duplicate idempotency_key.
@@ -142,6 +150,10 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `resolve_pick_uid(self, session_id: UUID, pick_uid: str) -> UUID | None` — Resolve session-bound pick_uid to internal gid.
   - `manual_add_subject(self, event_id: UUID, gid: UUID) -> str` — Allocate or reuse local_id for manual override.
   - `merge_subjects(self, loser_gid: UUID, winner_gid: UUID) -> int` — Re-link in-memory facts from loser_gid to winner_gid and mark loser MERGED.
+  - `list_events(self) -> list[dict[str, Any]]` — Return all in-memory events formatted for Admin UI.
+  - `create_event(self, module_id: str, module_version: str, title: str, config_json: dict[str, Any]) -> dict[str, Any]` — Insert a new in-memory event.
+  - `list_modules(self) -> list[dict[str, Any]]` — Return registered in-memory modules.
+  - `list_my_events(self, gid: UUID) -> list[dict[str, Any]]` — Return events where gid has an id_map entry.
   - `query_cohort_blind(self, event_id: UUID, filters: dict[str, Any], fields: list[str], limit: int) -> list[BlindSubjectRecord]` — Filter in-memory subjects and mint deterministic pairwise local_id per event.
   - `resolve_gid(self, event_id: UUID, local_id: str) -> UUID | None` — Translate event-scoped local_id back to internal gid.
   - `write_fact(self, gid: UUID, event_id: UUID, field_key: str, value: Any, idempotency_key: str, created_by: str) -> bool` — Record fact idempotently with grade_at_event snapshot.
@@ -248,3 +260,8 @@ Thin Unified Web UI (SSR form renderer from declarative JSON schemas).
 Universal strictly-escaped HTML form renderer for declarative form.schema.json files.
 
 - **`render_form_html(form_schema: dict[str, Any], submit_url: str) -> str`** — Render any valid form.schema.json into a clean, XSS-safe HTML5 form.
+
+## `src/ui/router.py`
+Thin Unified Web Portal router (Jinja2 SSR + HTMX) over Minimal Core.
+
+- **`build_ui_router(store: CoreStore, log_port: LogPortEmitter, cookie_secure: bool) -> APIRouter`** — Create SSR/HTMX portal router bound to CoreStore and LogPortEmitter.

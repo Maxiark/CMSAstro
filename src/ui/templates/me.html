@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block title %}Личный кабинет{% endblock %}
+{% block content %}
+<div class="grid-2">
+  <div class="card">
+    <h2>Мой профиль</h2>
+    <p style="margin:0 0 8px;font-size:13.5px;"><strong>Роль:</strong> <span class="badge b-core">{{ profile.role }}</span></p>
+    <p style="margin:0 0 8px;font-size:13.5px;"><strong>Класс:</strong> {{ profile.grade or "не указан" }} · <strong>Регион:</strong> {{ profile.region or "не указан" }}</p>
+    <p style="margin:0;font-size:12.5px;color:var(--muted);">Показаны только ваши открытые поля (внутренние заметки и глобальный gid скрыты).</p>
+  </div>
+
+  <div class="card">
+    <h2>Доступные анкеты модулей</h2>
+    {% if forms %}
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        {% for f in forms %}
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <span><strong>{{ f.display_name }}</strong> — <code>{{ f.form_id }}</code></span>
+            <a class="btn btn--sm btn--primary" href="/me/forms/{{ f.form_id }}">Открыть форму</a>
+          </div>
+        {% endfor %}
+      </div>
+    {% else %}
+      <p style="margin:0;color:var(--muted);font-size:13px;">Активных анкет пока нет.</p>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card">
+  <h2>Мои мероприятия</h2>
+  {% if my_events %}
+    <table>
+      <thead><tr><th>Мероприятие</th><th>Модуль</th><th>Статус</th></tr></thead>
+      <tbody>
+        {% for ev in my_events %}
+          <tr>
+            <td><strong>{{ ev.title }}</strong></td>
+            <td><code>{{ ev.module_id }}</code></td>
+            <td><span class="badge {% if ev.status == 'FROZEN' %}b-red{% else %}b-ok{% endif %}">{{ ev.status }}</span></td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p style="margin:0;color:var(--muted);font-size:13px;">Вы пока не записаны ни на одно мероприятие.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>Мои видимые результаты и статусы</h2>
+  {% if profile.visible_facts %}
+    <table>
+      <thead><tr><th>Показатель</th><th>Значение</th></tr></thead>
+      <tbody>
+        {% for k, v in profile.visible_facts.items() %}
+          <tr><td><code>{{ k }}</code></td><td><strong>{{ v }}</strong></td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p style="margin:0;color:var(--muted);font-size:13px;">Записанных результатов пока нет.</p>
+  {% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,30 @@
+<tr id="ev-{{ ev.event_id }}">
+  <td><strong>{{ ev.title }}</strong><br><code style="font-size:11px;">{{ ev.module_id }} v{{ ev.module_version }}</code></td>
+  <td>
+    <span class="badge {% if ev.frozen %}b-red{% else %}b-ok{% endif %}">{{ ev.status }}</span>
+  </td>
+  <td>
+    <span class="badge {% if ev.audit_level == 'PROTOCOL' %}b-warn{% else %}b-muted{% endif %}">{{ ev.audit_level }}</span>
+  </td>
+  <td style="display:flex;gap:6px;flex-wrap:wrap;">
+    {% if is_admin %}
+      <button type="button" class="btn btn--sm"
+        hx-post="/admin/events/{{ ev.event_id }}/audit-level"
+        hx-vals='{"audit_level": "{{ "STANDARD" if ev.audit_level == "PROTOCOL" else "PROTOCOL" }}"}'
+        hx-target="#ev-{{ ev.event_id }}"
+        hx-swap="outerHTML">
+        {{ "→ STANDARD" if ev.audit_level == "PROTOCOL" else "→ PROTOCOL" }}
+      </button>
+      {% if not ev.frozen %}
+        <button type="button" class="btn btn--sm btn--danger"
+          hx-post="/admin/events/{{ ev.event_id }}/freeze"
+          hx-target="#ev-{{ ev.event_id }}"
+          hx-swap="outerHTML">
+          Freeze
+        </button>
+      {% endif %}
+    {% else %}
+      <span style="color:var(--muted);font-size:12px;">Только просмотр</span>
+    {% endif %}
+  </td>
+</tr>
