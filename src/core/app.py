@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import secrets
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
@@ -532,7 +533,8 @@ def create_app(
 
 def _lazy_app() -> FastAPI:
     """Create production app when uvicorn imports src.core.app:app."""
-    return create_app()
+    secure = os.environ.get("COOKIE_SECURE", "true").lower() == "true"
+    return create_app(cookie_secure=secure)
 
 
 try:
