@@ -55,6 +55,15 @@ def build_ui_router(
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Login required")
         return human
 
+    def _render(
+        template_name: str,
+        context: dict[str, Any],
+        status_code: int = 200,
+    ) -> HTMLResponse:
+        """Render Jinja2 template directly to HTMLResponse (immune to Starlette TemplateResponse signature changes)."""
+        rendered = templates.get_template(template_name).render(context)
+        return HTMLResponse(content=rendered, status_code=status_code)
+
     def _ctx(request: Request, human: HumanPrincipal | None, active_nav: str = "", **extra: Any) -> dict[str, Any]:
         return {
             "request": request,
@@ -77,7 +86,7 @@ def build_ui_router(
     @router.get("/login", response_class=HTMLResponse)
     async def login_page(request: Request) -> HTMLResponse:
         """Render portal login page."""
-        return templates.TemplateResponse("login.html", _ctx(request, None, error=None))
+        return _render("login.html", _ctx(request, None, error=None))
 
     @router.post("/login")
     async def login_submit(
@@ -89,7 +98,7 @@ def build_ui_router(
         res = await store.authenticate_human(login, password)
         if res is None:
             log_port.emit(f"login:{login}", "auth.login_ui", "core.users", "DENY")
-            return templates.TemplateResponse(
+            return _render(
                 "login.html",
                 _ctx(request, None, error="Неверный логин или пароль."),
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -133,7 +142,7 @@ def build_ui_router(
         for m in modules:
             for f in m.get("manifest", {}).get("forms", []):
                 forms.append({"display_name": m["display_name"], "form_id": f["form_id"]})
-        return templates.TemplateResponse(
+        return _render(
             "me.html",
             _ctx(request, human, active_nav="me", profile=profile, my_events=my_events, forms=forms),
         )
@@ -162,7 +171,7 @@ def build_ui_router(
         events = await store.list_events()
         modules = await store.list_modules()
         catalog = await store.list_field_catalog()
-        return templates.TemplateResponse(
+        return _render(
             "admin.html",
             _ctx(request, human, active_nav="admin", events=events, modules=modules, catalog=catalog),
         )
@@ -194,7 +203,7 @@ def build_ui_router(
         log_port.emit(f"user:{human.user_id}", "events.freeze", str(event_id), "ALLOW", {"via": "ui"})
         full_events = [e for e in await store.list_events() if e["event_id"] == event_id]
         row_ev = full_events[0] if full_events else ev
-        return templates.TemplateResponse("partials/event_row.html", _ctx(request, human, ev=row_ev))
+        return _render("partials/event_row.html", _ctx(request, human, ev=row_ev))
 
     @router.post("/admin/events/{event_id}/audit-level", response_class=HTMLResponse)
     async def admin_audit_level(
@@ -216,7 +225,7 @@ def build_ui_router(
         )
         full_events = [e for e in await store.list_events() if e["event_id"] == event_id]
         row_ev = full_events[0] if full_events else ev
-        return templates.TemplateResponse("partials/event_row.html", _ctx(request, human, ev=row_ev))
+        return _render("partials/event_row.html", _ctx(request, human, ev=row_ev))
 
     @router.get("/admin/search", response_class=HTMLResponse)
     async def admin_search_partial(
@@ -227,7 +236,7 @@ def build_ui_router(
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN or SUPPORT required")
         hits = await store.search_subjects_pick(human.session_id, q, masked=(not _is_admin(human)))
         events = await store.list_events()
-        return templates.TemplateResponse(
+        return _render(
             "partials/search_results.html",
             _ctx(request, human, hits=hits, events=events),
         )
@@ -293,7 +302,7 @@ def build_ui_router(
             },
         }
         yaml_text = yaml.safe_dump(manifest, allow_unicode=True, sort_keys=False)
-        return templates.TemplateResponse(
+        return _render(
             "partials/manifest_preview.html", _ctx(request, human, yaml_text=yaml_text)
         )
 

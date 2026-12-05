@@ -75,7 +75,7 @@ class TestAuditProtocolAndFreeze(unittest.TestCase):
         self.assertTrue(verify_log_chain(events))
 
         # Tampering with any event breaks hash chain verification
-        tampered = events[0].copy(update={"status": "ALLOW"}) if hasattr(events[0], "copy") else events[0].model_copy(update={"status": "ALLOW"})
+        tampered = events[0].model_copy(update={"status": "ALLOW"}) if hasattr(events[0], "model_copy") else events[0].copy(update={"status": "ALLOW"})
         self.assertFalse(verify_log_chain([tampered] + events[1:]))
 
     def test_protocol_audit_logs_score_and_acted_by_without_gid(self) -> None:
