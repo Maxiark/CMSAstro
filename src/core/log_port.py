@@ -1,8 +1,10 @@
-"""Sanitized Log Port stream for local rotation collectors and optional external auditors."""
+"""Sanitized, hash-chained Log Port stream for local collectors and external auditors."""
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import re
 from datetime import datetime, timezone
 from typing import Any, Literal
@@ -28,6 +30,7 @@ _SENSITIVE_KEYS = frozenset(
 )
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _PHONE_RE = re.compile(r"(?:\+?\d[\s\-()]*){10,15}")
+_GENESIS_HASH = "0" * 64
 
 
 def sanitize_meta(value: Any) -> Any:
@@ -50,15 +53,67 @@ def sanitize_meta(value: Any) -> Any:
     return value
 
 
+def compute_entry_hash(
+    ts_iso: str,
+    event_id: str,
+    actor: str,
+    action: str,
+    target: str,
+    status: str,
+    meta: dict[str, Any],
+    prev_hash: str,
+) -> str:
+    """Compute deterministic SHA-256 hash linking a log event to its predecessor."""
+    canonical = json.dumps(
+        {
+            "ts": ts_iso,
+            "event_id": event_id,
+            "actor": actor,
+            "action": action,
+            "target": target,
+            "status": status,
+            "meta": meta,
+            "prev_hash": prev_hash,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def verify_log_chain(events: list[LogPortEvent]) -> bool:
+    """Verify SHA-256 integrity chain across an ordered sequence of LogPortEvent records."""
+    expected_prev = _GENESIS_HASH
+    for ev in events:
+        if ev.prev_hash != expected_prev:
+            return False
+        recomputed = compute_entry_hash(
+            ts_iso=ev.ts.isoformat(),
+            event_id=ev.event_id,
+            actor=ev.actor,
+            action=ev.action,
+            target=ev.target,
+            status=ev.status,
+            meta=ev.meta,
+            prev_hash=ev.prev_hash,
+        )
+        if ev.entry_hash != recomputed:
+            return False
+        expected_prev = ev.entry_hash
+    return True
+
+
 class LogPortEmitter:
-    """Non-blocking JSONL event broadcaster exposing a local TCP stream for external collectors."""
+    """Non-blocking hash-chained JSONL broadcaster exposing a local TCP stream."""
 
     def __init__(self, host: str = "127.0.0.1", port: int = 9100, keep_recent: int = 200) -> None:
-        """Create a Log Port emitter with bounded in-memory ring buffer and subscriber queues."""
+        """Create a Log Port emitter with bounded ring buffer, hash chain, and subscriber queues."""
         self.host = host
         self.port = port
         self._recent: list[LogPortEvent] = []
         self._keep_recent = keep_recent
+        self._last_hash = _GENESIS_HASH
         self._subscribers: set[asyncio.Queue[str]] = set()
         self._server: asyncio.AbstractServer | None = None
 
@@ -70,15 +125,34 @@ class LogPortEmitter:
         status: Literal["ALLOW", "DENY", "ERROR"],
         meta: dict[str, Any] | None = None,
     ) -> LogPortEvent:
-        """Sanitize metadata, build a LogPortEvent, and push JSONL to all connected subscribers."""
-        event = LogPortEvent(
-            ts=datetime.now(timezone.utc),
-            event_id=str(uuid4()),
-            actor=actor,
+        """Sanitize actor and meta, link SHA-256 hash chain, and broadcast JSONL to subscribers."""
+        now = datetime.now(timezone.utc)
+        ev_id = str(uuid4())
+        safe_actor = str(sanitize_meta(actor))
+        safe_meta = sanitize_meta(meta or {})
+        prev_h = self._last_hash
+        entry_h = compute_entry_hash(
+            ts_iso=now.isoformat(),
+            event_id=ev_id,
+            actor=safe_actor,
             action=action,
             target=target,
             status=status,
-            meta=sanitize_meta(meta or {}),
+            meta=safe_meta,
+            prev_hash=prev_h,
+        )
+        self._last_hash = entry_h
+
+        event = LogPortEvent(
+            ts=now,
+            event_id=ev_id,
+            actor=safe_actor,
+            action=action,
+            target=target,
+            status=status,
+            meta=safe_meta,
+            prev_hash=prev_h,
+            entry_hash=entry_h,
         )
         self._recent.append(event)
         if len(self._recent) > self._keep_recent:
@@ -99,7 +173,7 @@ class LogPortEmitter:
         return event
 
     def recent_events(self) -> list[LogPortEvent]:
-        """Return a snapshot copy of recent sanitized events (primarily for diagnostics/tests)."""
+        """Return a snapshot copy of recent sanitized, hash-chained events."""
         return list(self._recent)
 
     async def start_tcp_server(self) -> None:

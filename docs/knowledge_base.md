@@ -37,9 +37,12 @@ Typed boundary DTOs shared across Core endpoints and validated by Pydantic v2.
 - **class `CohortQueryRequest`** — Module request to fetch blind local_id records matching manifest-approved filters.
 - **class `BlindSubjectRecord`** — Event-scoped subject view returned to a module without gid or PII.
 - **class `FactWriteItem`** — Single append-only fact or status submitted by a module for a local_id.
-- **class `FactWriteRequest`** — Batch write of facts submitted by a module for its event.
+- **class `FactWriteRequest`** — Batch write of facts submitted by a module for its event, with optional jury acted_by.
 - **class `FactWriteResponse`** — Summary of recorded facts.
 - **class `FactQueryRequest`** — Read allowed facts for a list of local_id values within an event.
+- **class `EventFreezeRequest`** — Admin request to freeze an event against silent module mutations.
+- **class `EventAuditLevelRequest`** — Admin request to switch an event between STANDARD and PROTOCOL audit logging.
+- **class `EventStateResponse`** — Updated event state summary after freeze or audit-level change.
 - **class `NotifyRequest`** — Module request to enqueue template notifications via Notifier Driver.
 - **class `NotifyResponse`** — Confirmation of enqueued one-time delivery tickets.
 - **class `FileSlotRequest`** — Module request to allocate a direct upload slot in File Vault Driver.
@@ -48,7 +51,7 @@ Typed boundary DTOs shared across Core endpoints and validated by Pydantic v2.
 - **class `FileViewResponse`** — Short-lived signed view URL (60 seconds) audited to Log Port.
 - **class `BlankRenderRequest`** — Request Blanks/Export Driver to assemble named PDF/XLSX (requires explicit reason).
 - **class `BlankRenderResponse`** — One-time render job token handed off to Blanks Driver.
-- **class `LogPortEvent`** — Sanitized event record streamed to the Core Log Port for rotation and external audit.
+- **class `LogPortEvent`** — Tamper-evident sanitized event record streamed to the Core Log Port.
 
 ## `src/core/crypto.py`
 AEAD encryption for pii_vault, password scrypt hashing, and API key digests.
@@ -73,6 +76,9 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `list_field_catalog(self) -> list[FieldCatalogItem]` — Return all registered fields from core.field_registry.
   - `event_belongs_to_module(self, event_id: UUID, module_id: str) -> bool` — Confirm that event_id is owned by module_id.
   - `is_event_frozen(self, event_id: UUID) -> bool` — Return True if event_id has frozen_at set.
+  - `get_event_audit_level(self, event_id: UUID) -> str` — Return 'STANDARD' or 'PROTOCOL' audit level for event_id.
+  - `freeze_event(self, event_id: UUID) -> dict[str, Any] | None` — Set frozen_at = NOW() and status = 'FROZEN' on event_id.
+  - `set_event_audit_level(self, event_id: UUID, level: str) -> dict[str, Any] | None` — Update audit_level ('STANDARD' or 'PROTOCOL') on event_id.
   - `query_cohort_blind(self, event_id: UUID, filters: dict[str, Any], fields: list[str], limit: int) -> list[BlindSubjectRecord]` — Filter subjects, allocate pairwise local_id per event, and return non-PII fields.
   - `resolve_gid(self, event_id: UUID, local_id: str) -> UUID | None` — Translate event-scoped local_id back to internal gid (stays inside Core).
   - `write_fact(self, gid: UUID, event_id: UUID, field_key: str, value: Any, idempotency_key: str, created_by: str) -> bool` — Append a fact row idempotently with grade_at_event snapshot.
@@ -88,6 +94,9 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `list_field_catalog(self) -> list[FieldCatalogItem]` — List all registered fields ordered by field_key.
   - `event_belongs_to_module(self, event_id: UUID, module_id: str) -> bool` — Check event ownership in core.events.
   - `is_event_frozen(self, event_id: UUID) -> bool` — Check frozen_at timestamp on core.events.
+  - `get_event_audit_level(self, event_id: UUID) -> str` — Fetch audit_level column from core.events (defaults to STANDARD).
+  - `freeze_event(self, event_id: UUID) -> dict[str, Any] | None` — Atomically mark event as FROZEN and stamp frozen_at.
+  - `set_event_audit_level(self, event_id: UUID, level: str) -> dict[str, Any] | None` — Update audit_level on core.events.
   - `query_cohort_blind(self, event_id: UUID, filters: dict[str, Any], fields: list[str], limit: int) -> list[BlindSubjectRecord]` — Select matching core.subjects, mint/reuse pairwise local_id, and return allowed fields.
   - `resolve_gid(self, event_id: UUID, local_id: str) -> UUID | None` — Resolve local_id to internal gid within event_id.
   - `write_fact(self, gid: UUID, event_id: UUID, field_key: str, value: Any, idempotency_key: str, created_by: str) -> bool` — Append fact row with grade_at_event snapshot; ignore duplicate idempotency_key.
@@ -101,6 +110,9 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `list_field_catalog(self) -> list[FieldCatalogItem]` — Return sorted field catalog entries.
   - `event_belongs_to_module(self, event_id: UUID, module_id: str) -> bool` — Check whether event_id is registered under module_id.
   - `is_event_frozen(self, event_id: UUID) -> bool` — Check whether event_id has frozen_at set.
+  - `get_event_audit_level(self, event_id: UUID) -> str` — Return configured audit_level for in-memory event.
+  - `freeze_event(self, event_id: UUID) -> dict[str, Any] | None` — Mark in-memory event as FROZEN.
+  - `set_event_audit_level(self, event_id: UUID, level: str) -> dict[str, Any] | None` — Update audit_level for in-memory event.
   - `query_cohort_blind(self, event_id: UUID, filters: dict[str, Any], fields: list[str], limit: int) -> list[BlindSubjectRecord]` — Filter in-memory subjects and mint deterministic pairwise local_id per event.
   - `resolve_gid(self, event_id: UUID, local_id: str) -> UUID | None` — Translate event-scoped local_id back to internal gid.
   - `write_fact(self, gid: UUID, event_id: UUID, field_key: str, value: Any, idempotency_key: str, created_by: str) -> bool` — Record fact idempotently with grade_at_event snapshot.
@@ -109,12 +121,14 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `register_file_slot(self, file_class: str, owner_gid: UUID, event_id: UUID, mime_type: str, size_bytes: int, ttl_days: int | None) -> UUID` — Register opaque file_id in memory.
 
 ## `src/core/log_port.py`
-Sanitized Log Port stream for local rotation collectors and optional external auditors.
+Sanitized, hash-chained Log Port stream for local collectors and external auditors.
 
 - **`sanitize_meta(value: Any) -> Any`** — Recursively mask sensitive keys, emails, and phone numbers before emitting log events.
-- **class `LogPortEmitter`** — Non-blocking JSONL event broadcaster exposing a local TCP stream for external collectors.
-  - `emit(self, actor: str, action: str, target: str, status: Literal['ALLOW', 'DENY', 'ERROR'], meta: dict[str, Any] | None) -> LogPortEvent` — Sanitize metadata, build a LogPortEvent, and push JSONL to all connected subscribers.
-  - `recent_events(self) -> list[LogPortEvent]` — Return a snapshot copy of recent sanitized events (primarily for diagnostics/tests).
+- **`compute_entry_hash(ts_iso: str, event_id: str, actor: str, action: str, target: str, status: str, meta: dict[str, Any], prev_hash: str) -> str`** — Compute deterministic SHA-256 hash linking a log event to its predecessor.
+- **`verify_log_chain(events: list[LogPortEvent]) -> bool`** — Verify SHA-256 integrity chain across an ordered sequence of LogPortEvent records.
+- **class `LogPortEmitter`** — Non-blocking hash-chained JSONL broadcaster exposing a local TCP stream.
+  - `emit(self, actor: str, action: str, target: str, status: Literal['ALLOW', 'DENY', 'ERROR'], meta: dict[str, Any] | None) -> LogPortEvent` — Sanitize actor and meta, link SHA-256 hash chain, and broadcast JSONL to subscribers.
+  - `recent_events(self) -> list[LogPortEvent]` — Return a snapshot copy of recent sanitized, hash-chained events.
   - `start_tcp_server(self) -> None` — Start local TCP broadcast server so log-collector or auditor can subscribe to JSONL.
   - `stop_tcp_server(self) -> None` — Gracefully close the Log Port TCP server.
 

@@ -15,6 +15,9 @@ from src.core.contracts import (
     BlankRenderResponse,
     BlindSubjectRecord,
     CohortQueryRequest,
+    EventAuditLevelRequest,
+    EventFreezeRequest,
+    EventStateResponse,
     FactQueryRequest,
     FactWriteRequest,
     FactWriteResponse,
@@ -160,6 +163,7 @@ def create_app(
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Event not owned by module")
 
         frozen = await active_store.is_event_frozen(body.event_id)
+        audit_level = await active_store.get_event_audit_level(body.event_id)
         recorded = 0
         for item in body.items:
             try:
@@ -180,19 +184,76 @@ def create_app(
                     field_key=item.field_key,
                     value=item.value,
                     idempotency_key=item.idempotency_key,
-                    created_by=f"module:{module.module_id}",
+                    created_by=body.acted_by or f"module:{module.module_id}",
                 )
                 if ok:
                     recorded += 1
+                    if audit_level == "PROTOCOL":
+                        emitter.emit(
+                            f"module:{module.module_id}",
+                            "fact.recorded",
+                            str(body.event_id),
+                            "ALLOW",
+                            {
+                                "local_id": item.local_id,
+                                "field_key": item.field_key,
+                                "value": item.value,
+                                "acted_by": body.acted_by or f"module:{module.module_id}",
+                            },
+                        )
 
         emitter.emit(
             f"module:{module.module_id}",
             "facts.write",
             str(body.event_id),
             "ALLOW",
-            {"recorded": recorded, "frozen_alert": frozen},
+            {
+                "recorded": recorded,
+                "frozen_alert": frozen,
+                "acted_by": body.acted_by or f"module:{module.module_id}",
+            },
         )
         return FactWriteResponse(recorded=recorded, frozen_alert=frozen)
+
+    @app.post("/core/events/{event_id}/freeze", response_model=EventStateResponse)
+    async def freeze_event(
+        event_id: UUID, body: EventFreezeRequest, human: HumanPrincipal = Depends(require_human)
+    ) -> EventStateResponse:
+        """Freeze an event so modules cannot silently mutate results after sign-off (ADMIN only)."""
+        if human.role != "ADMIN":
+            emitter.emit(f"user:{human.user_id}", "events.freeze", str(event_id), "DENY")
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN role required")
+        state = await active_store.freeze_event(event_id)
+        if state is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found")
+        emitter.emit(
+            f"user:{human.user_id}",
+            "events.freeze",
+            str(event_id),
+            "ALLOW",
+            {"reason": body.reason},
+        )
+        return EventStateResponse(**state)
+
+    @app.post("/core/events/{event_id}/audit-level", response_model=EventStateResponse)
+    async def set_audit_level(
+        event_id: UUID, body: EventAuditLevelRequest, human: HumanPrincipal = Depends(require_human)
+    ) -> EventStateResponse:
+        """Switch event logging between STANDARD (aggregates) and PROTOCOL (per-score audit)."""
+        if human.role != "ADMIN":
+            emitter.emit(f"user:{human.user_id}", "events.audit_level", str(event_id), "DENY")
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN role required")
+        state = await active_store.set_event_audit_level(event_id, body.audit_level)
+        if state is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found")
+        emitter.emit(
+            f"user:{human.user_id}",
+            "events.audit_level",
+            str(event_id),
+            "ALLOW",
+            {"audit_level": body.audit_level, "reason": body.reason},
+        )
+        return EventStateResponse(**state)
 
     @app.post("/core/facts/query")
     async def facts_query(

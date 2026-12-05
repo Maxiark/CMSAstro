@@ -68,10 +68,11 @@ class FactWriteItem(StrictModel):
 
 
 class FactWriteRequest(StrictModel):
-    """Batch write of facts submitted by a module for its event."""
+    """Batch write of facts submitted by a module for its event, with optional jury acted_by."""
 
     event_id: UUID
     items: list[FactWriteItem]
+    acted_by: str | None = Field(default=None, max_length=120)
 
 
 class FactWriteResponse(StrictModel):
@@ -87,6 +88,28 @@ class FactQueryRequest(StrictModel):
     event_id: UUID
     local_ids: list[str]
     field_keys: list[str]
+
+
+class EventFreezeRequest(StrictModel):
+    """Admin request to freeze an event against silent module mutations."""
+
+    reason: str = Field(min_length=3, max_length=240)
+
+
+class EventAuditLevelRequest(StrictModel):
+    """Admin request to switch an event between STANDARD and PROTOCOL audit logging."""
+
+    audit_level: Literal["STANDARD", "PROTOCOL"]
+    reason: str = Field(min_length=3, max_length=240)
+
+
+class EventStateResponse(StrictModel):
+    """Updated event state summary after freeze or audit-level change."""
+
+    event_id: UUID
+    status: str
+    audit_level: Literal["STANDARD", "PROTOCOL"]
+    frozen: bool
 
 
 class NotifyRequest(StrictModel):
@@ -157,7 +180,7 @@ class BlankRenderResponse(StrictModel):
 
 
 class LogPortEvent(StrictModel):
-    """Sanitized event record streamed to the Core Log Port for rotation and external audit."""
+    """Tamper-evident sanitized event record streamed to the Core Log Port."""
 
     ts: datetime
     event_id: str
@@ -166,3 +189,5 @@ class LogPortEvent(StrictModel):
     target: str
     status: Literal["ALLOW", "DENY", "ERROR"]
     meta: dict[str, Any] = Field(default_factory=dict)
+    prev_hash: str = ""
+    entry_hash: str = ""

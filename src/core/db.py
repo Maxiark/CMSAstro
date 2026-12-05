@@ -44,6 +44,15 @@ class CoreStore(Protocol):
     async def is_event_frozen(self, event_id: UUID) -> bool:
         """Return True if event_id has frozen_at set."""
 
+    async def get_event_audit_level(self, event_id: UUID) -> str:
+        """Return 'STANDARD' or 'PROTOCOL' audit level for event_id."""
+
+    async def freeze_event(self, event_id: UUID) -> dict[str, Any] | None:
+        """Set frozen_at = NOW() and status = 'FROZEN' on event_id."""
+
+    async def set_event_audit_level(self, event_id: UUID, level: str) -> dict[str, Any] | None:
+        """Update audit_level ('STANDARD' or 'PROTOCOL') on event_id."""
+
     async def query_cohort_blind(
         self, event_id: UUID, filters: dict[str, Any], fields: list[str], limit: int
     ) -> list[BlindSubjectRecord]:
@@ -193,6 +202,36 @@ class PostgresCoreStore:
                 event_id,
             )
             return bool(val)
+
+    async def get_event_audit_level(self, event_id: UUID) -> str:
+        """Fetch audit_level column from core.events (defaults to STANDARD)."""
+        async with self._pool.acquire() as conn:
+            val = await conn.fetchval(
+                "SELECT audit_level FROM core.events WHERE event_id = $1",
+                event_id,
+            )
+            return str(val or "STANDARD")
+
+    async def freeze_event(self, event_id: UUID) -> dict[str, Any] | None:
+        """Atomically mark event as FROZEN and stamp frozen_at."""
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "UPDATE core.events SET status = 'FROZEN', frozen_at = COALESCE(frozen_at, NOW()) "
+                "WHERE event_id = $1 RETURNING event_id, status, audit_level, (frozen_at IS NOT NULL) AS frozen",
+                event_id,
+            )
+            return dict(row) if row else None
+
+    async def set_event_audit_level(self, event_id: UUID, level: str) -> dict[str, Any] | None:
+        """Update audit_level on core.events."""
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "UPDATE core.events SET audit_level = $2 WHERE event_id = $1 "
+                "RETURNING event_id, status, audit_level, (frozen_at IS NOT NULL) AS frozen",
+                event_id,
+                level,
+            )
+            return dict(row) if row else None
 
     async def query_cohort_blind(
         self, event_id: UUID, filters: dict[str, Any], fields: list[str], limit: int
@@ -444,6 +483,39 @@ class InMemoryCoreStore:
         """Check whether event_id has frozen_at set."""
         ev = self.events.get(event_id)
         return bool(ev and ev.get("frozen_at") is not None)
+
+    async def get_event_audit_level(self, event_id: UUID) -> str:
+        """Return configured audit_level for in-memory event."""
+        ev = self.events.get(event_id)
+        return str(ev.get("audit_level", "STANDARD")) if ev else "STANDARD"
+
+    async def freeze_event(self, event_id: UUID) -> dict[str, Any] | None:
+        """Mark in-memory event as FROZEN."""
+        ev = self.events.get(event_id)
+        if not ev:
+            return None
+        ev["status"] = "FROZEN"
+        if ev.get("frozen_at") is None:
+            ev["frozen_at"] = datetime.now(timezone.utc)
+        return {
+            "event_id": event_id,
+            "status": ev["status"],
+            "audit_level": ev.get("audit_level", "STANDARD"),
+            "frozen": True,
+        }
+
+    async def set_event_audit_level(self, event_id: UUID, level: str) -> dict[str, Any] | None:
+        """Update audit_level for in-memory event."""
+        ev = self.events.get(event_id)
+        if not ev:
+            return None
+        ev["audit_level"] = level
+        return {
+            "event_id": event_id,
+            "status": ev.get("status", "OPEN"),
+            "audit_level": level,
+            "frozen": ev.get("frozen_at") is not None,
+        }
 
     async def query_cohort_blind(
         self, event_id: UUID, filters: dict[str, Any], fields: list[str], limit: int
