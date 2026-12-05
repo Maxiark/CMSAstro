@@ -52,6 +52,14 @@ Typed boundary DTOs shared across Core endpoints and validated by Pydantic v2.
 - **class `BlankRenderRequest`** — Request Blanks/Export Driver to assemble named PDF/XLSX (requires explicit reason).
 - **class `BlankRenderResponse`** — One-time render job token handed off to Blanks Driver.
 - **class `LogPortEvent`** — Tamper-evident sanitized event record streamed to the Core Log Port.
+- **class `MyProfileResponse`** — Self-service profile for /core/me/profile (never exposes gid or hidden fields).
+- **class `EventRoleAssignRequest`** — Assign a manifest-declared local role to a user for a specific event.
+- **class `EventRoleEntry`** — Assigned local role entry for an event.
+- **class `SubjectPickItem`** — Session-scoped search hit returning temporary pick_uid instead of real gid.
+- **class `ManualAddRequest`** — Admin request to add a subject to an event outside rating using pick_uid + reason.
+- **class `ManualAddResponse`** — Result of manual cohort addition.
+- **class `SubjectMergeRequest`** — Support/Admin request to non-destructively merge duplicate subjects via pick_uid.
+- **class `SubjectMergeResponse`** — Result of duplicate account merge.
 
 ## `src/core/crypto.py`
 AEAD encryption for pii_vault, password scrypt hashing, and API key digests.
@@ -79,6 +87,13 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `get_event_audit_level(self, event_id: UUID) -> str` — Return 'STANDARD' or 'PROTOCOL' audit level for event_id.
   - `freeze_event(self, event_id: UUID) -> dict[str, Any] | None` — Set frozen_at = NOW() and status = 'FROZEN' on event_id.
   - `set_event_audit_level(self, event_id: UUID, level: str) -> dict[str, Any] | None` — Update audit_level ('STANDARD' or 'PROTOCOL') on event_id.
+  - `get_my_profile(self, gid: UUID) -> dict[str, Any]` — Return own grade/region and only visible_to_subject=True facts (never gid).
+  - `get_event_allowed_roles(self, event_id: UUID) -> list[str]` — Return role_code list declared in the event module's manifest.yaml.
+  - `assign_event_role(self, event_id: UUID, user_id: UUID, role_code: str, scope: dict[str, Any], granted_by: UUID) -> dict[str, Any]` — Grant a local role on event_id to user_id.
+  - `search_subjects_pick(self, session_id: UUID, query: str, masked: bool, limit: int) -> list[dict[str, Any]]` — Search subjects and return temporary session-bound pick_uid items (never gid).
+  - `resolve_pick_uid(self, session_id: UUID, pick_uid: str) -> UUID | None` — Translate a session-scoped pick_uid back to internal gid inside Core.
+  - `manual_add_subject(self, event_id: UUID, gid: UUID) -> str` — Bind gid to event_id in core.id_map and return its local_id.
+  - `merge_subjects(self, loser_gid: UUID, winner_gid: UUID) -> int` — Non-destructively merge loser_gid into winner_gid and return moved fact count.
   - `query_cohort_blind(self, event_id: UUID, filters: dict[str, Any], fields: list[str], limit: int) -> list[BlindSubjectRecord]` — Filter subjects, allocate pairwise local_id per event, and return non-PII fields.
   - `resolve_gid(self, event_id: UUID, local_id: str) -> UUID | None` — Translate event-scoped local_id back to internal gid (stays inside Core).
   - `write_fact(self, gid: UUID, event_id: UUID, field_key: str, value: Any, idempotency_key: str, created_by: str) -> bool` — Append a fact row idempotently with grade_at_event snapshot.
@@ -97,6 +112,13 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `get_event_audit_level(self, event_id: UUID) -> str` — Fetch audit_level column from core.events (defaults to STANDARD).
   - `freeze_event(self, event_id: UUID) -> dict[str, Any] | None` — Atomically mark event as FROZEN and stamp frozen_at.
   - `set_event_audit_level(self, event_id: UUID, level: str) -> dict[str, Any] | None` — Update audit_level on core.events.
+  - `get_my_profile(self, gid: UUID) -> dict[str, Any]` — Load own subject metadata and strictly visible_to_subject=TRUE facts.
+  - `get_event_allowed_roles(self, event_id: UUID) -> list[str]` — Read declared event_roles from the module manifest owning event_id.
+  - `assign_event_role(self, event_id: UUID, user_id: UUID, role_code: str, scope: dict[str, Any], granted_by: UUID) -> dict[str, Any]` — Upsert local role assignment in core.event_roles.
+  - `search_subjects_pick(self, session_id: UUID, query: str, masked: bool, limit: int) -> list[dict[str, Any]]` — Return active subjects bound to temporary session-scoped pick_uid tokens.
+  - `resolve_pick_uid(self, session_id: UUID, pick_uid: str) -> UUID | None` — Resolve session-bound pick_uid back to internal gid.
+  - `manual_add_subject(self, event_id: UUID, gid: UUID) -> str` — Allocate or reuse local_id in core.id_map for manual cohort addition.
+  - `merge_subjects(self, loser_gid: UUID, winner_gid: UUID) -> int` — Re-link facts, files, and relations from loser_gid to winner_gid in one ACID transaction.
   - `query_cohort_blind(self, event_id: UUID, filters: dict[str, Any], fields: list[str], limit: int) -> list[BlindSubjectRecord]` — Select matching core.subjects, mint/reuse pairwise local_id, and return allowed fields.
   - `resolve_gid(self, event_id: UUID, local_id: str) -> UUID | None` — Resolve local_id to internal gid within event_id.
   - `write_fact(self, gid: UUID, event_id: UUID, field_key: str, value: Any, idempotency_key: str, created_by: str) -> bool` — Append fact row with grade_at_event snapshot; ignore duplicate idempotency_key.
@@ -113,6 +135,13 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `get_event_audit_level(self, event_id: UUID) -> str` — Return configured audit_level for in-memory event.
   - `freeze_event(self, event_id: UUID) -> dict[str, Any] | None` — Mark in-memory event as FROZEN.
   - `set_event_audit_level(self, event_id: UUID, level: str) -> dict[str, Any] | None` — Update audit_level for in-memory event.
+  - `get_my_profile(self, gid: UUID) -> dict[str, Any]` — Return own metadata and strictly visible_to_subject=True facts.
+  - `get_event_allowed_roles(self, event_id: UUID) -> list[str]` — Read declared event_roles from module manifest in memory.
+  - `assign_event_role(self, event_id: UUID, user_id: UUID, role_code: str, scope: dict[str, Any], granted_by: UUID) -> dict[str, Any]` — Store local role assignment in memory.
+  - `search_subjects_pick(self, session_id: UUID, query: str, masked: bool, limit: int) -> list[dict[str, Any]]` — Filter in-memory subjects by query and mint session-bound pick_uid.
+  - `resolve_pick_uid(self, session_id: UUID, pick_uid: str) -> UUID | None` — Resolve session-bound pick_uid to internal gid.
+  - `manual_add_subject(self, event_id: UUID, gid: UUID) -> str` — Allocate or reuse local_id for manual override.
+  - `merge_subjects(self, loser_gid: UUID, winner_gid: UUID) -> int` — Re-link in-memory facts from loser_gid to winner_gid and mark loser MERGED.
   - `query_cohort_blind(self, event_id: UUID, filters: dict[str, Any], fields: list[str], limit: int) -> list[BlindSubjectRecord]` — Filter in-memory subjects and mint deterministic pairwise local_id per event.
   - `resolve_gid(self, event_id: UUID, local_id: str) -> UUID | None` — Translate event-scoped local_id back to internal gid.
   - `write_fact(self, gid: UUID, event_id: UUID, field_key: str, value: Any, idempotency_key: str, created_by: str) -> bool` — Record fact idempotently with grade_at_event snapshot.

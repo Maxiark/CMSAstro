@@ -14,8 +14,7 @@
   "properties": {
     "module_id": {
       "type": "string",
-      "pattern": "^[a-z][a-z0-9_]{2,48}$",
-      "description": "Unique lowercase snake_case module identifier."
+      "pattern": "^[a-z][a-z0-9_]{2,48}$"
     },
     "version": {
       "type": "string",
@@ -25,6 +24,48 @@
       "type": "string",
       "minLength": 2,
       "maxLength": 120
+    },
+    "event_roles": {
+      "type": "array",
+      "description": "Local roles valid inside events of this module (standard or custom).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "role_code",
+          "title"
+        ],
+        "properties": {
+          "role_code": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]{2,40}$"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 120
+          },
+          "inherits_from_global": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "SYSTEM_ADMIN",
+                "SUPPORT",
+                "STAFF_MODERATOR"
+              ]
+            }
+          },
+          "can_write_facts": {
+            "type": "boolean",
+            "default": false
+          },
+          "can_view_pii_files": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      }
     },
     "cohort_read": {
       "type": "object",
@@ -91,6 +132,10 @@
                   "public_to_modules",
                   "private_to_owner"
                 ]
+              },
+              "visible_to_subject": {
+                "type": "boolean",
+                "default": false
               },
               "description": {
                 "type": "string",

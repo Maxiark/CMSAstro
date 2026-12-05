@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://olympiad.local/schemas/form.schema.json",
-  "title": "Declarative Form Schema (Static PII/Vault Split)",
+  "title": "Declarative Form Schema (Static PII/Vault Split + Retention Policy)",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -67,6 +67,15 @@
               "core_pii",
               "file_vault_pii",
               "file_vault_ttl"
+            ]
+          },
+          "retention_policy": {
+            "type": "string",
+            "enum": [
+              "event_short",
+              "event_tactical",
+              "legal_archive",
+              "profile_permanent"
             ]
           },
           "required": {

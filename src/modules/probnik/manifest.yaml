@@ -2,6 +2,28 @@ module_id: "probnik_autumn_2026"
 version: "1.0.0"
 display_name: "Осенний пробник 2026"
 
+event_roles:
+  - role_code: "EVENT_ORGANIZER"
+    title: "Организатор пробника"
+    inherits_from_global: ["SYSTEM_ADMIN"]
+    can_write_facts: true
+    can_view_pii_files: false
+  - role_code: "JURY_CHAIR"
+    title: "Председатель жюри"
+    inherits_from_global: []
+    can_write_facts: true
+    can_view_pii_files: false
+  - role_code: "JURY_MEMBER"
+    title: "Член жюри"
+    inherits_from_global: []
+    can_write_facts: true
+    can_view_pii_files: false
+  - role_code: "VENUE_ADMIN"
+    title: "Администратор площадки"
+    inherits_from_global: []
+    can_write_facts: false
+    can_view_pii_files: false
+
 cohort_read:
   allowed_filters: ["core.grade", "core.region"]
   returned_fields: ["core.grade", "core.region"]
@@ -11,10 +33,12 @@ facts_write:
     - key: "mod.probnik_autumn_2026.score"
       data_type: "decimal"
       visibility: "public_to_modules"
+      visible_to_subject: true
       description: "Итоговый балл за осенний пробник 2026"
     - key: "mod.probnik_autumn_2026.attendance"
       data_type: "enum"
       visibility: "public_to_modules"
+      visible_to_subject: true
       description: "Явка на пробник (PRESENT / ABSENT)"
 
 drivers:

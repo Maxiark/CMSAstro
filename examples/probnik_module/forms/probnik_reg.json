@@ -26,6 +26,7 @@
       "label": "Скан черновика (опционально)",
       "type": "file",
       "target": "file_vault_ttl",
+      "retention_policy": "event_tactical",
       "required": false,
       "accept": [
         "pdf",

@@ -17,7 +17,15 @@ from src.core.contracts import (
     CohortQueryRequest,
     EventAuditLevelRequest,
     EventFreezeRequest,
+    EventRoleAssignRequest,
+    EventRoleEntry,
     EventStateResponse,
+    ManualAddRequest,
+    ManualAddResponse,
+    MyProfileResponse,
+    SubjectMergeRequest,
+    SubjectMergeResponse,
+    SubjectPickItem,
     FactQueryRequest,
     FactWriteRequest,
     FactWriteResponse,
@@ -401,6 +409,120 @@ def create_app(
             subject_count=valid_count,
             output_format=body.output_format,
         )
+
+    @app.get("/core/me/profile", response_model=MyProfileResponse)
+    async def my_profile(human: HumanPrincipal = Depends(require_human)) -> MyProfileResponse:
+        """Return own non-hidden profile fields derived strictly from server session (never gid)."""
+        if human.subject_gid is None:
+            return MyProfileResponse(role=human.role)
+        data = await active_store.get_my_profile(human.subject_gid)
+        return MyProfileResponse(
+            role=human.role,
+            grade=data["grade"],
+            region=data["region"],
+            visible_facts=data["visible_facts"],
+        )
+
+    @app.post("/core/events/{event_id}/roles", response_model=EventRoleEntry)
+    async def assign_event_role(
+        event_id: UUID,
+        body: EventRoleAssignRequest,
+        human: HumanPrincipal = Depends(require_human),
+    ) -> EventRoleEntry:
+        """Assign a local role declared in the event module's manifest.yaml (ADMIN only)."""
+        if "SYSTEM_ADMIN" not in human.global_roles and human.role != "ADMIN":
+            emitter.emit(f"user:{human.user_id}", "events.assign_role", str(event_id), "DENY")
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="SYSTEM_ADMIN required")
+        allowed_roles = await active_store.get_event_allowed_roles(event_id)
+        if body.role_code not in allowed_roles:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Role '{body.role_code}' is not declared in module manifest.",
+            )
+        entry = await active_store.assign_event_role(
+            event_id, body.user_id, body.role_code, body.scope, human.user_id
+        )
+        emitter.emit(
+            f"user:{human.user_id}",
+            "events.assign_role",
+            str(event_id),
+            "ALLOW",
+            {"target_user": str(body.user_id), "role_code": body.role_code},
+        )
+        return EventRoleEntry(**entry)
+
+    @app.get("/core/admin/subjects/search", response_model=list[SubjectPickItem])
+    async def search_subjects(
+        q: str = "", human: HumanPrincipal = Depends(require_human)
+    ) -> list[SubjectPickItem]:
+        """Search subjects and return temporary session-bound pick_uid (never raw gid)."""
+        is_admin = "SYSTEM_ADMIN" in human.global_roles or human.role == "ADMIN"
+        is_support = "SUPPORT" in human.global_roles or human.role == "SUPPORT"
+        if not (is_admin or is_support) or human.session_id is None:
+            emitter.emit(f"user:{human.user_id}", "subjects.search", "core.subjects", "DENY")
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN or SUPPORT required")
+        hits = await active_store.search_subjects_pick(
+            human.session_id, q, masked=(not is_admin)
+        )
+        emitter.emit(
+            f"user:{human.user_id}",
+            "subjects.search",
+            "core.subjects",
+            "ALLOW",
+            {"count": len(hits), "masked": not is_admin},
+        )
+        return [SubjectPickItem(**h) for h in hits]
+
+    @app.post("/core/events/{event_id}/manual-add", response_model=ManualAddResponse)
+    async def manual_add_to_event(
+        event_id: UUID,
+        body: ManualAddRequest,
+        human: HumanPrincipal = Depends(require_human),
+    ) -> ManualAddResponse:
+        """Add a subject outside rating using temporary pick_uid + mandatory audited reason."""
+        if "SYSTEM_ADMIN" not in human.global_roles and human.role != "ADMIN":
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="SYSTEM_ADMIN required")
+        if human.session_id is None:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing session")
+        gid = await active_store.resolve_pick_uid(human.session_id, body.pick_uid)
+        if gid is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown or expired pick_uid")
+        lid = await active_store.manual_add_subject(event_id, gid)
+        emitter.emit(
+            f"user:{human.user_id}",
+            "cohort.manual_add",
+            str(event_id),
+            "ALLOW",
+            {"local_id": lid, "reason": body.reason},
+        )
+        return ManualAddResponse(event_id=event_id, local_id=lid)
+
+    @app.post("/core/support/subjects/merge", response_model=SubjectMergeResponse)
+    async def merge_duplicate_subjects(
+        body: SubjectMergeRequest, human: HumanPrincipal = Depends(require_human)
+    ) -> SubjectMergeResponse:
+        """Non-destructively merge duplicate accounts via session-bound pick_uid (ADMIN or SUPPORT)."""
+        is_allowed = (
+            "SYSTEM_ADMIN" in human.global_roles
+            or "SUPPORT" in human.global_roles
+            or human.role in {"ADMIN", "SUPPORT"}
+        )
+        if not is_allowed or human.session_id is None:
+            emitter.emit(f"user:{human.user_id}", "subjects.merge", "core.subjects", "DENY")
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN or SUPPORT required")
+        loser_gid = await active_store.resolve_pick_uid(human.session_id, body.loser_pick_uid)
+        winner_gid = await active_store.resolve_pick_uid(human.session_id, body.winner_pick_uid)
+        if loser_gid is None or winner_gid is None or loser_gid == winner_gid:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid pick_uid pair")
+        moved = await active_store.merge_subjects(loser_gid, winner_gid)
+        emitter.emit(
+            f"user:{human.user_id}",
+            "subjects.merge",
+            "core.subjects",
+            "ALLOW",
+            {"moved_facts": moved, "reason": body.reason},
+        )
+        return SubjectMergeResponse(moved_facts=moved)
 
     return app
 

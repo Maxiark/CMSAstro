@@ -9,7 +9,10 @@
       "type": "select",
       "target": "module",
       "required": true,
-      "options": ["10:00", "14:00"]
+      "options": [
+        "10:00",
+        "14:00"
+      ]
     },
     {
       "key": "pii.parent_phone",
@@ -23,8 +26,12 @@
       "label": "Скан черновика (опционально)",
       "type": "file",
       "target": "file_vault_ttl",
+      "retention_policy": "event_tactical",
       "required": false,
-      "accept": ["pdf", "jpg"],
+      "accept": [
+        "pdf",
+        "jpg"
+      ],
       "max_size_mb": 10
     }
   ]

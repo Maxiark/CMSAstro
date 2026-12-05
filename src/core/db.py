@@ -21,6 +21,8 @@ class HumanPrincipal:
     user_id: UUID
     role: str
     subject_gid: UUID | None
+    global_roles: frozenset[str] = frozenset()
+    session_id: UUID | None = None
 
 
 class CoreStore(Protocol):
@@ -52,6 +54,31 @@ class CoreStore(Protocol):
 
     async def set_event_audit_level(self, event_id: UUID, level: str) -> dict[str, Any] | None:
         """Update audit_level ('STANDARD' or 'PROTOCOL') on event_id."""
+
+    async def get_my_profile(self, gid: UUID) -> dict[str, Any]:
+        """Return own grade/region and only visible_to_subject=True facts (never gid)."""
+
+    async def get_event_allowed_roles(self, event_id: UUID) -> list[str]:
+        """Return role_code list declared in the event module's manifest.yaml."""
+
+    async def assign_event_role(
+        self, event_id: UUID, user_id: UUID, role_code: str, scope: dict[str, Any], granted_by: UUID
+    ) -> dict[str, Any]:
+        """Grant a local role on event_id to user_id."""
+
+    async def search_subjects_pick(
+        self, session_id: UUID, query: str, masked: bool, limit: int = 10
+    ) -> list[dict[str, Any]]:
+        """Search subjects and return temporary session-bound pick_uid items (never gid)."""
+
+    async def resolve_pick_uid(self, session_id: UUID, pick_uid: str) -> UUID | None:
+        """Translate a session-scoped pick_uid back to internal gid inside Core."""
+
+    async def manual_add_subject(self, event_id: UUID, gid: UUID) -> str:
+        """Bind gid to event_id in core.id_map and return its local_id."""
+
+    async def merge_subjects(self, loser_gid: UUID, winner_gid: UUID) -> int:
+        """Non-destructively merge loser_gid into winner_gid and return moved fact count."""
 
     async def query_cohort_blind(
         self, event_id: UUID, filters: dict[str, Any], fields: list[str], limit: int
@@ -107,6 +134,7 @@ class PostgresCoreStore:
         self._dsn = database_url
         self._session_ttl_hours = session_ttl_hours
         self._pool: Any = None
+        self._pick_cache: dict[tuple[UUID, str], UUID] = {}
 
     async def connect(self) -> None:
         """Open the asyncpg connection pool."""
@@ -154,8 +182,19 @@ class PostgresCoreStore:
             )
             if not row:
                 return None
+            g_rows = await conn.fetch(
+                "SELECT role_code FROM core.user_global_roles WHERE user_id = $1",
+                row["user_id"],
+            )
+            g_roles = frozenset(r["role_code"] for r in g_rows) or (
+                frozenset({"SYSTEM_ADMIN"}) if row["role"] == "ADMIN" else frozenset({"USER"})
+            )
             return HumanPrincipal(
-                user_id=row["user_id"], role=row["role"], subject_gid=row["subject_gid"]
+                user_id=row["user_id"],
+                role=row["role"],
+                subject_gid=row["subject_gid"],
+                global_roles=g_roles,
+                session_id=session_id,
             )
 
     async def authenticate_module(self, module_id: str, api_key: str) -> ModulePrincipal | None:
@@ -232,6 +271,114 @@ class PostgresCoreStore:
                 level,
             )
             return dict(row) if row else None
+
+    async def get_my_profile(self, gid: UUID) -> dict[str, Any]:
+        """Load own subject metadata and strictly visible_to_subject=TRUE facts."""
+        async with self._pool.acquire() as conn:
+            subj = await conn.fetchrow("SELECT grade, region FROM core.subjects WHERE gid = $1", gid)
+            rows = await conn.fetch(
+                "SELECT f.field_key, f.value_json FROM core.facts f "
+                "JOIN core.field_registry r ON r.field_key = f.field_key "
+                "WHERE f.gid = $1 AND r.visible_to_subject = TRUE ORDER BY f.created_at ASC",
+                gid,
+            )
+            facts = {
+                r["field_key"]: (json.loads(r["value_json"]) if isinstance(r["value_json"], str) else r["value_json"])
+                for r in rows
+            }
+            return {
+                "grade": subj["grade"] if subj else None,
+                "region": subj["region"] if subj else None,
+                "visible_facts": facts,
+            }
+
+    async def get_event_allowed_roles(self, event_id: UUID) -> list[str]:
+        """Read declared event_roles from the module manifest owning event_id."""
+        async with self._pool.acquire() as conn:
+            m_json = await conn.fetchval(
+                "SELECT m.manifest_json FROM core.events e "
+                "JOIN core.module_registry m ON m.module_id = e.module_id AND m.version = e.module_version "
+                "WHERE e.event_id = $1",
+                event_id,
+            )
+            if not m_json:
+                return []
+            manifest = json.loads(m_json) if isinstance(m_json, str) else dict(m_json)
+            return [r["role_code"] for r in manifest.get("event_roles", [])]
+
+    async def assign_event_role(
+        self, event_id: UUID, user_id: UUID, role_code: str, scope: dict[str, Any], granted_by: UUID
+    ) -> dict[str, Any]:
+        """Upsert local role assignment in core.event_roles."""
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                "INSERT INTO core.event_roles (event_id, user_id, role_code, scope_json, granted_by) "
+                "VALUES ($1, $2, $3, $4::jsonb, $5) "
+                "ON CONFLICT (event_id, user_id, role_code) DO UPDATE SET scope_json = EXCLUDED.scope_json",
+                event_id,
+                user_id,
+                role_code,
+                json.dumps(scope, ensure_ascii=False),
+                granted_by,
+            )
+            return {"event_id": event_id, "user_id": user_id, "role_code": role_code, "scope": scope}
+
+    async def search_subjects_pick(
+        self, session_id: UUID, query: str, masked: bool, limit: int = 10
+    ) -> list[dict[str, Any]]:
+        """Return active subjects bound to temporary session-scoped pick_uid tokens."""
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT gid, grade, region FROM core.subjects WHERE merged_into_gid IS NULL ORDER BY created_at DESC LIMIT $1",
+                limit,
+            )
+            items: list[dict[str, Any]] = []
+            for r in rows:
+                pick_uid = "pick_" + secrets.token_hex(6)
+                self._pick_cache[(session_id, pick_uid)] = r["gid"]
+                label = f"Участник ({r['region'] or '—'}, {r['grade'] or '—'} кл.)"
+                items.append({"pick_uid": pick_uid, "display_label": label, "grade": r["grade"], "region": r["region"]})
+            return items
+
+    async def resolve_pick_uid(self, session_id: UUID, pick_uid: str) -> UUID | None:
+        """Resolve session-bound pick_uid back to internal gid."""
+        return self._pick_cache.get((session_id, pick_uid))
+
+    async def manual_add_subject(self, event_id: UUID, gid: UUID) -> str:
+        """Allocate or reuse local_id in core.id_map for manual cohort addition."""
+        async with self._pool.acquire() as conn:
+            existing = await conn.fetchval(
+                "SELECT local_id FROM core.id_map WHERE event_id = $1 AND gid = $2",
+                event_id,
+                gid,
+            )
+            if existing:
+                return str(existing)
+            lid = "loc_" + secrets.token_hex(6)
+            await conn.execute(
+                "INSERT INTO core.id_map (event_id, local_id, gid) VALUES ($1, $2, $3)",
+                event_id,
+                lid,
+                gid,
+            )
+            return lid
+
+    async def merge_subjects(self, loser_gid: UUID, winner_gid: UUID) -> int:
+        """Re-link facts, files, and relations from loser_gid to winner_gid in one ACID transaction."""
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                res = await conn.execute(
+                    "UPDATE core.facts SET gid = $2 WHERE gid = $1", loser_gid, winner_gid
+                )
+                await conn.execute(
+                    "UPDATE core.file_registry SET owner_gid = $2 WHERE owner_gid = $1", loser_gid, winner_gid
+                )
+                await conn.execute(
+                    "UPDATE core.subjects SET status = 'MERGED', merged_into_gid = $2 WHERE gid = $1",
+                    loser_gid,
+                    winner_gid,
+                )
+                return int(res.split()[-1])
 
     async def query_cohort_blind(
         self, event_id: UUID, filters: dict[str, Any], fields: list[str], limit: int
@@ -437,6 +584,8 @@ class InMemoryCoreStore:
         self.fact_keys: set[str] = set()
         self.tickets: dict[str, UUID] = {}
         self.files: dict[UUID, dict[str, Any]] = {}
+        self.event_roles: list[dict[str, Any]] = []
+        self.pick_cache: dict[tuple[UUID, str], UUID] = {}
 
     async def authenticate_human(
         self, login: str, password: str
@@ -447,8 +596,13 @@ class InMemoryCoreStore:
             return None
         sid = uuid4()
         exp = datetime.now(timezone.utc) + timedelta(hours=24)
+        g_roles = frozenset(user.get("global_roles") or ({"SYSTEM_ADMIN"} if user["role"] == "ADMIN" else {"USER"}))
         principal = HumanPrincipal(
-            user_id=user["user_id"], role=user["role"], subject_gid=user.get("subject_gid")
+            user_id=user["user_id"],
+            role=user["role"],
+            subject_gid=user.get("subject_gid"),
+            global_roles=g_roles,
+            session_id=sid,
         )
         self.sessions[sid] = (principal, exp)
         return principal, sid, exp
@@ -516,6 +670,82 @@ class InMemoryCoreStore:
             "audit_level": level,
             "frozen": ev.get("frozen_at") is not None,
         }
+
+    async def get_my_profile(self, gid: UUID) -> dict[str, Any]:
+        """Return own metadata and strictly visible_to_subject=True facts."""
+        subj = self.subjects.get(gid, {})
+        vis: dict[str, Any] = {}
+        for f in self.facts:
+            if f["gid"] != gid:
+                continue
+            reg = self.field_registry.get(f["field_key"])
+            if reg and reg.visible_to_subject:
+                vis[f["field_key"]] = f["value"]
+        return {"grade": subj.get("grade"), "region": subj.get("region"), "visible_facts": vis}
+
+    async def get_event_allowed_roles(self, event_id: UUID) -> list[str]:
+        """Read declared event_roles from module manifest in memory."""
+        ev = self.events.get(event_id)
+        if not ev:
+            return []
+        mod = self.modules.get(ev["module_id"])
+        if not mod:
+            return []
+        return [r["role_code"] for r in mod[1].get("event_roles", [])]
+
+    async def assign_event_role(
+        self, event_id: UUID, user_id: UUID, role_code: str, scope: dict[str, Any], granted_by: UUID
+    ) -> dict[str, Any]:
+        """Store local role assignment in memory."""
+        entry = {"event_id": event_id, "user_id": user_id, "role_code": role_code, "scope": scope}
+        self.event_roles.append(entry)
+        return entry
+
+    async def search_subjects_pick(
+        self, session_id: UUID, query: str, masked: bool, limit: int = 10
+    ) -> list[dict[str, Any]]:
+        """Filter in-memory subjects by query and mint session-bound pick_uid."""
+        q = query.strip().lower()
+        out: list[dict[str, Any]] = []
+        for gid, subj in self.subjects.items():
+            if subj.get("status") == "MERGED":
+                continue
+            name = str(subj.get("full_name", ""))
+            if q and q not in name.lower():
+                continue
+            pick_uid = "pick_" + secrets.token_hex(6)
+            self.pick_cache[(session_id, pick_uid)] = gid
+            display = (name[:1] + "***" + name[-1:]) if (masked and len(name) >= 2) else name
+            out.append({"pick_uid": pick_uid, "display_label": display, "grade": subj.get("grade"), "region": subj.get("region")})
+            if len(out) >= limit:
+                break
+        return out
+
+    async def resolve_pick_uid(self, session_id: UUID, pick_uid: str) -> UUID | None:
+        """Resolve session-bound pick_uid to internal gid."""
+        return self.pick_cache.get((session_id, pick_uid))
+
+    async def manual_add_subject(self, event_id: UUID, gid: UUID) -> str:
+        """Allocate or reuse local_id for manual override."""
+        existing = self.rev_id_map.get((event_id, gid))
+        if existing:
+            return existing
+        lid = "loc_" + secrets.token_hex(6)
+        self.rev_id_map[(event_id, gid)] = lid
+        self.id_map[(event_id, lid)] = gid
+        return lid
+
+    async def merge_subjects(self, loser_gid: UUID, winner_gid: UUID) -> int:
+        """Re-link in-memory facts from loser_gid to winner_gid and mark loser MERGED."""
+        moved = 0
+        for f in self.facts:
+            if f["gid"] == loser_gid:
+                f["gid"] = winner_gid
+                moved += 1
+        if loser_gid in self.subjects:
+            self.subjects[loser_gid]["status"] = "MERGED"
+            self.subjects[loser_gid]["merged_into_gid"] = winner_gid
+        return moved
 
     async def query_cohort_blind(
         self, event_id: UUID, filters: dict[str, Any], fields: list[str], limit: int

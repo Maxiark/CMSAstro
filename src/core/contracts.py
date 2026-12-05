@@ -39,6 +39,7 @@ class FieldCatalogItem(StrictModel):
     owner_module: str
     data_type: str
     visibility: Literal["public_to_modules", "private_to_owner", "pii_only"]
+    visible_to_subject: bool = False
     description: str
 
 
@@ -191,3 +192,68 @@ class LogPortEvent(StrictModel):
     meta: dict[str, Any] = Field(default_factory=dict)
     prev_hash: str = ""
     entry_hash: str = ""
+
+
+class MyProfileResponse(StrictModel):
+    """Self-service profile for /core/me/profile (never exposes gid or hidden fields)."""
+
+    role: str
+    grade: int | None = None
+    region: str | None = None
+    visible_facts: dict[str, Any] = Field(default_factory=dict)
+
+
+class EventRoleAssignRequest(StrictModel):
+    """Assign a manifest-declared local role to a user for a specific event."""
+
+    user_id: UUID
+    role_code: str = Field(min_length=3, max_length=40)
+    scope: dict[str, Any] = Field(default_factory=dict)
+
+
+class EventRoleEntry(StrictModel):
+    """Assigned local role entry for an event."""
+
+    event_id: UUID
+    user_id: UUID
+    role_code: str
+    scope: dict[str, Any] = Field(default_factory=dict)
+
+
+class SubjectPickItem(StrictModel):
+    """Session-scoped search hit returning temporary pick_uid instead of real gid."""
+
+    pick_uid: str
+    display_label: str
+    grade: int | None = None
+    region: str | None = None
+
+
+class ManualAddRequest(StrictModel):
+    """Admin request to add a subject to an event outside rating using pick_uid + reason."""
+
+    pick_uid: str = Field(min_length=6, max_length=64)
+    reason: str = Field(min_length=4, max_length=240)
+
+
+class ManualAddResponse(StrictModel):
+    """Result of manual cohort addition."""
+
+    event_id: UUID
+    local_id: str
+    source: Literal["manual_override"] = "manual_override"
+
+
+class SubjectMergeRequest(StrictModel):
+    """Support/Admin request to non-destructively merge duplicate subjects via pick_uid."""
+
+    loser_pick_uid: str = Field(min_length=6, max_length=64)
+    winner_pick_uid: str = Field(min_length=6, max_length=64)
+    reason: str = Field(min_length=4, max_length=240)
+
+
+class SubjectMergeResponse(StrictModel):
+    """Result of duplicate account merge."""
+
+    status: Literal["MERGED"] = "MERGED"
+    moved_facts: int
