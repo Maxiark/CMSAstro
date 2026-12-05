@@ -32,8 +32,10 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
     networks:
-      - core_net
-      - edge_net
+      core_net: {}
+      caddy_net:
+        aliases:
+          - cmsastro-core
 
   log-collector:
     build:
@@ -49,22 +51,6 @@ services:
     networks:
       - core_net
 
-  caddy:
-    image: caddy:2-alpine
-    restart: unless-stopped
-    depends_on:
-      - core
-    environment:
-      DOMAIN: ${DOMAIN:-:80}
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
-    networks:
-      - edge_net
 
 volumes:
   pg_data:
@@ -75,5 +61,5 @@ volumes:
 networks:
   core_net:
     internal: true
-  edge_net:
-    driver: bridge
+  caddy_net:
+    external: true
