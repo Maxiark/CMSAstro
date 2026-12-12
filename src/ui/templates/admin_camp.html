@@ -1,0 +1,120 @@
+{% extends "base.html" %}
+{% block title %}Сборы: {{ event.title }} — {{ site.site_title }}{% endblock %}
+{% block content %}
+{% if msg %}
+  <div class="alert-ok">{{ msg }}</div>
+{% endif %}
+
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+    <h2 style="margin:0;">Сборы: {{ event.title }}</h2>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <a class="btn btn--sm" href="/admin">← К мероприятиям</a>
+      <a class="btn btn--sm" href="/admin/camps/{{ event.event_id }}/attendance.html" target="_blank">Печатная ведомость явки</a>
+      <a class="btn btn--sm btn--primary" href="/admin/camps/{{ event.event_id }}/export.csv">Выгрузить список (CSV)</a>
+    </div>
+  </div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+    <span class="badge b-muted">Всего: {{ apps|length }}</span>
+    <span class="badge b-core">Отобраны (SELECTED): {{ counts.SELECTED }}</span>
+    <span class="badge b-warn">Приглашены (INVITED/REMINDED): {{ counts.INVITED + counts.REMINDED }}</span>
+    <span class="badge b-warn">Документы на проверке: {{ counts.DOCS_UPLOADED }}</span>
+    <span class="badge b-red">На доработке: {{ counts.DOCS_REJECTED }}</span>
+    <span class="badge b-ok">Подтверждены (CONFIRMED): {{ counts.CONFIRMED }}</span>
+    <span class="badge b-muted">Отказались: {{ counts.DECLINED }}</span>
+  </div>
+</div>
+
+<div class="grid-2">
+  <div class="card">
+    <h2>1. Авто-отбор по рейтингу / результатам</h2>
+    <form method="post" action="/admin/camps/{{ event.event_id }}/select-rating" style="display:flex;flex-direction:column;gap:10px;">
+      <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+        Метрика рейтинга (field_key)
+        <input type="text" name="metric_key" value="mod.probnik_autumn_2026.score" required>
+      </label>
+      <div class="grid-2">
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+          Минимальный балл (≥)
+          <input type="number" step="0.1" name="min_score" value="40" required>
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+          Класс (пусто = все)
+          <input type="number" name="grade_filter" min="1" max="11" placeholder="Все">
+        </label>
+      </div>
+      <div><button type="submit" class="btn btn--primary">Отобрать по порогу</button></div>
+    </form>
+  </div>
+
+  <div class="card">
+    <h2>2. Рассылка приглашений и напоминаний</h2>
+    <form method="post" action="/admin/camps/{{ event.event_id }}/invite" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center;">
+      <input type="text" name="deadline_text" value="в течение 72 часов" placeholder="Срок ответа" style="flex:1;min-width:160px;">
+      <button type="submit" class="btn btn--primary">Разослать приглашения ({{ counts.SELECTED }})</button>
+    </form>
+    <form method="post" action="/admin/camps/{{ event.event_id }}/remind" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+      <label style="font-size:13px;">Молчат дольше (часов):</label>
+      <input type="number" name="stale_hours" value="48" min="0" style="width:80px;">
+      <button type="submit" class="btn">Напомнить неответившим</button>
+    </form>
+  </div>
+</div>
+
+<div class="card">
+  <h2>3. Участники, анкеты и контроль документов ({{ apps|length }})</h2>
+  <table>
+    <thead><tr><th>Участник / Код</th><th>Класс / Регион</th><th>Статус</th><th>Анкета и документы</th><th>Проверка модератора</th></tr></thead>
+    <tbody>
+      {% for a in apps %}
+        <tr>
+          <td>
+            <strong>{{ a.display_label }}</strong><br>
+            <code>{{ a.local_id }}</code> <span class="badge b-muted">{{ a.selection_source }}</span>
+          </td>
+          <td>{{ a.grade or "—" }} / {{ a.region or "—" }}</td>
+          <td>
+            <span class="badge {% if a.status == 'CONFIRMED' %}b-ok{% elif a.status in ['DOCS_REJECTED', 'DECLINED'] %}b-red{% elif a.status in ['DOCS_UPLOADED', 'INVITED', 'REMINDED'] %}b-warn{% else %}b-core{% endif %}">{{ a.status }}</span>
+            {% if a.moderator_comment %}
+              <div style="font-size:11.5px;color:var(--red);margin-top:4px;">{{ a.moderator_comment }}</div>
+            {% endif %}
+          </td>
+          <td style="font-size:12px;">
+            {% if a.questionnaire %}
+              <div>Футболка: <strong>{{ a.questionnaire.tshirt_size or "—" }}</strong> · Питание: {{ a.questionnaire.dietary_notes or "—" }}</div>
+            {% endif %}
+            {% if a.docs %}
+              <div>
+                Паспорт: {{ "✅" if a.docs.passport_scan else "—" }} ·
+                Школа: {{ "✅" if a.docs.school_cert else "—" }} ·
+                Мед: {{ "✅" if a.docs.medical_cert else "—" }} ·
+                Согласие: {{ "✅" if a.docs.parent_consent else "—" }}
+              </div>
+            {% else %}
+              <span style="color:var(--muted);">Документы ещё не загружены</span>
+            {% endif %}
+          </td>
+          <td>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <form method="post" action="/admin/camps/{{ event.event_id }}/moderate" style="margin:0;">
+                <input type="hidden" name="local_id" value="{{ a.local_id }}">
+                <input type="hidden" name="decision" value="approve">
+                <input type="hidden" name="comment" value="">
+                <button type="submit" class="btn btn--sm btn--primary">Одобрить</button>
+              </form>
+              <form method="post" action="/admin/camps/{{ event.event_id }}/moderate" style="display:flex;gap:4px;margin:0;">
+                <input type="hidden" name="local_id" value="{{ a.local_id }}">
+                <input type="hidden" name="decision" value="reject">
+                <input type="text" name="comment" placeholder="Замечание..." style="padding:3px 6px;font-size:12px;width:130px;">
+                <button type="submit" class="btn btn--sm btn--danger">Отклонить</button>
+              </form>
+            </div>
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="5" style="color:var(--muted);">Пока никто не отобран. Используйте авто-отбор выше или ручное добавление на странице «Управление».</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

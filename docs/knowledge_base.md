@@ -13,7 +13,7 @@ Layer 1: Minimal Core (Auth, Manifest Gate, gid<->local_id, SQL Gate, Log Port).
 ## `src/core/app.py`
 FastAPI entrypoint for Minimal Core (9 narrow endpoints + Log Port).
 
-- **`create_app(store: CoreStore | None, log_port: LogPortEmitter | None, start_tcp_log_port: bool, cookie_secure: bool) -> FastAPI`** — Assemble Minimal Core FastAPI app with explicit dependencies (testable without Postgres).
+- **`create_app(store: CoreStore | None, log_port: LogPortEmitter | None, start_tcp_log_port: bool, cookie_secure: bool, cookie_domain: str | None) -> FastAPI`** — Assemble Minimal Core FastAPI app with explicit dependencies (testable without Postgres).
 
 ## `src/core/cli.py`
 SSH-only Admin CLI for bootstrapping ADMIN user, registering modules, and offline DB export.
@@ -60,6 +60,11 @@ Typed boundary DTOs shared across Core endpoints and validated by Pydantic v2.
 - **class `ManualAddResponse`** — Result of manual cohort addition.
 - **class `SubjectMergeRequest`** — Support/Admin request to non-destructively merge duplicate subjects via pick_uid.
 - **class `SubjectMergeResponse`** — Result of duplicate account merge.
+- **class `AuthIntrospectRequest`** — External Layer-3 service request to verify a browser session cookie without touching PII.
+- **class `AuthIntrospectResponse`** — Blind session identity returned to an external service (never exposes gid or PII).
+- **class `SsoTicketRequest`** — Authenticated human request to mint a short-lived single-use SSO ticket for an external module.
+- **class `SsoTicketResponse`** — Short-lived single-use SSO ticket handed to the browser for cross-domain redirect.
+- **class `SsoExchangeRequest`** — External service request to exchange a one-time SSO ticket for blind user roles/local_id.
 
 ## `src/core/crypto.py`
 AEAD encryption for pii_vault, password scrypt hashing, and API key digests.
@@ -104,6 +109,31 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `query_facts(self, event_id: UUID, local_ids: list[str], field_keys: list[str], requester_module: str) -> dict[str, dict[str, Any]]` — Return visible facts keyed by local_id for requester_module.
   - `enqueue_delivery_ticket(self, gid: UUID, event_id: UUID, template_id: str, flat_vars: dict[str, Any], idempotency_key: str) -> UUID` — Insert a one-time delivery ticket for Notifier Driver.
   - `register_file_slot(self, file_class: str, owner_gid: UUID, event_id: UUID, mime_type: str, size_bytes: int, ttl_days: int | None) -> UUID` — Register a pending file slot in core.file_registry and return opaque file_id.
+  - `get_site_settings(self) -> dict[str, Any]` — Return portal UI settings merged with safe defaults.
+  - `update_site_settings(self, updates: dict[str, Any]) -> dict[str, Any]` — Persist one or more portal UI settings keys.
+  - `create_invite(self, label: str, preset_global_role: str, preset_event_id: UUID | None, preset_event_role: str | None, max_uses: int | None, requires_approval: bool, expires_hours: int | None, created_by: UUID | None, link_to_subject_gid: UUID | None, link_relation_type: str | None) -> dict[str, Any]` — Create a single-use or multi-use invite link with optional TTL and approval flag.
+  - `list_invites(self) -> list[dict[str, Any]]` — List all invites ordered newest first.
+  - `revoke_invite(self, code: str) -> bool` — Immediately revoke an invite code so no further registrations can use it.
+  - `register_user(self, login: str, password: str, grade: int | None, region: str | None, invite_code: str | None) -> dict[str, Any]` — Register a new user respecting registration_mode and invite constraints.
+  - `list_users_admin(self) -> list[dict[str, Any]]` — List user accounts for admin lifecycle management (never exposes gid or PII).
+  - `set_user_status(self, user_id: UUID, status_val: str) -> bool` — Change account status (ACTIVE, PENDING, BLOCKED) and revoke sessions on block.
+  - `set_user_global_role(self, user_id: UUID, role_code: str, action: str) -> list[str]` — Add or remove a global role for user_id and return updated sorted roles.
+  - `delete_user_if_clean(self, user_id: UUID) -> tuple[bool, str]` — Delete user only if they have zero facts/files; otherwise advise BLOCKED.
+  - `introspect_session_for_module(self, session_id: UUID, module_id: str, event_id: UUID | None) -> dict[str, Any]` — Verify browser session for an external Layer-3 service returning only blind roles/local_id.
+  - `issue_sso_ticket(self, user_id: UUID, module_id: str, ttl_seconds: int) -> str` — Mint a short-lived single-use SSO ticket for cross-domain external service login.
+  - `exchange_sso_ticket(self, ticket: str, module_id: str, event_id: UUID | None) -> dict[str, Any]` — Consume a single-use SSO ticket and return blind roles/local_id for module_id.
+  - `list_subjects_for_import(self) -> list[dict[str, Any]]` — Return in-memory candidate list (gid, login, full_name, grade, region) for tabular matching.
+  - `record_import_batch(self, event_id: UUID | None, field_key: str, filename: str, total_rows: int, matched_rows: int, rejected_rows: int, created_by: UUID | None) -> UUID` — Record an audited import batch summary.
+  - `list_import_batches(self) -> list[dict[str, Any]]` — List recent tabular import batches newest first.
+  - `select_camp_by_rating(self, event_id: UUID, metric_key: str, min_score: float, grade_filter: int | None) -> int` — Select subjects with latest metric_key >= min_score into camp_applications (SELECTED).
+  - `add_camp_application(self, event_id: UUID, gid: UUID, source: str) -> dict[str, Any]` — Bind gid to camp event and ensure a camp_applications row exists.
+  - `list_camp_applications(self, event_id: UUID) -> list[dict[str, Any]]` — List camp applications keyed by local_id (never exposes raw gid to UI).
+  - `get_my_camp_application(self, event_id: UUID, gid: UUID) -> dict[str, Any] | None` — Return student's own camp application status, questionnaire, and docs.
+  - `send_camp_invitations(self, event_id: UUID, portal_url: str, deadline_text: str) -> int` — Transition SELECTED -> INVITED and enqueue camp_invite delivery tickets.
+  - `send_camp_reminders(self, event_id: UUID, stale_hours: int, portal_url: str) -> int` — Transition stale INVITED (> stale_hours) -> REMINDED and enqueue camp_reminder tickets.
+  - `submit_camp_student_data(self, event_id: UUID, gid: UUID, action: str, questionnaire: dict[str, Any], docs: dict[str, Any]) -> dict[str, Any] | None` — Save student's camp questionnaire/docs (DOCS_UPLOADED) or decline (DECLINED).
+  - `moderate_camp_application(self, event_id: UUID, local_id: str, decision: str, comment: str, portal_url: str) -> dict[str, Any] | None` — Approve (CONFIRMED) or reject (DOCS_REJECTED) student's camp docs and enqueue notification.
+  - `promote_academic_year(self) -> dict[str, int]` — Increment grade (+1) for active students (<11) and mark 11th graders as GRADUATED.
 - **class `PostgresCoreStore`** — PostgreSQL 16 implementation using pure parameterized asyncpg SQL (no ORM).
   - `connect(self) -> None` — Open the asyncpg connection pool.
   - `close(self) -> None` — Close the asyncpg connection pool.
@@ -133,6 +163,31 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `query_facts(self, event_id: UUID, local_ids: list[str], field_keys: list[str], requester_module: str) -> dict[str, dict[str, Any]]` — Read latest non-superseded facts permitted for requester_module.
   - `enqueue_delivery_ticket(self, gid: UUID, event_id: UUID, template_id: str, flat_vars: dict[str, Any], idempotency_key: str) -> UUID` — Create a one-time delivery ticket idempotently.
   - `register_file_slot(self, file_class: str, owner_gid: UUID, event_id: UUID, mime_type: str, size_bytes: int, ttl_days: int | None) -> UUID` — Register file metadata in core.file_registry and return opaque file_id.
+  - `get_site_settings(self) -> dict[str, Any]` — Load site settings from core.site_settings merged with defaults.
+  - `update_site_settings(self, updates: dict[str, Any]) -> dict[str, Any]` — Upsert allowed site settings keys into core.site_settings.
+  - `create_invite(self, label: str, preset_global_role: str, preset_event_id: UUID | None, preset_event_role: str | None, max_uses: int | None, requires_approval: bool, expires_hours: int | None, created_by: UUID | None, link_to_subject_gid: UUID | None, link_relation_type: str | None) -> dict[str, Any]` — Insert a new invite row into core.invites.
+  - `list_invites(self) -> list[dict[str, Any]]` — List invites ordered newest first.
+  - `revoke_invite(self, code: str) -> bool` — Mark invite as revoked.
+  - `register_user(self, login: str, password: str, grade: int | None, region: str | None, invite_code: str | None) -> dict[str, Any]` — Register a new user obeying site registration_mode and invite rules.
+  - `list_users_admin(self) -> list[dict[str, Any]]` — List human accounts with roles and status (no gid, no PII).
+  - `set_user_status(self, user_id: UUID, status_val: str) -> bool` — Update user status and revoke active sessions if BLOCKED or PENDING.
+  - `set_user_global_role(self, user_id: UUID, role_code: str, action: str) -> list[str]` — Add or remove a global role for user_id.
+  - `delete_user_if_clean(self, user_id: UUID) -> tuple[bool, str]` — Delete user only if they have zero facts and zero files.
+  - `introspect_session_for_module(self, session_id: UUID, module_id: str, event_id: UUID | None) -> dict[str, Any]` — Verify session cookie for an external Layer-3 service (zero gid/PII).
+  - `issue_sso_ticket(self, user_id: UUID, module_id: str, ttl_seconds: int) -> str` — Create a 30-second single-use SSO ticket for module_id.
+  - `exchange_sso_ticket(self, ticket: str, module_id: str, event_id: UUID | None) -> dict[str, Any]` — Atomically consume a single-use SSO ticket and return blind user identity.
+  - `list_subjects_for_import(self) -> list[dict[str, Any]]` — Load subjects joined with users for tabular matching in memory.
+  - `record_import_batch(self, event_id: UUID | None, field_key: str, filename: str, total_rows: int, matched_rows: int, rejected_rows: int, created_by: UUID | None) -> UUID` — Insert tabular import audit batch into core.import_batches.
+  - `list_import_batches(self) -> list[dict[str, Any]]` — Return recent import batches ordered newest first.
+  - `select_camp_by_rating(self, event_id: UUID, metric_key: str, min_score: float, grade_filter: int | None) -> int` — Select subjects whose latest fact on metric_key >= min_score into SELECTED.
+  - `add_camp_application(self, event_id: UUID, gid: UUID, source: str) -> dict[str, Any]` — Bind gid to camp event and ensure a camp_applications row exists.
+  - `list_camp_applications(self, event_id: UUID) -> list[dict[str, Any]]` — List camp applications keyed by local_id without exposing raw gid.
+  - `get_my_camp_application(self, event_id: UUID, gid: UUID) -> dict[str, Any] | None` — Fetch student's own camp application.
+  - `send_camp_invitations(self, event_id: UUID, portal_url: str, deadline_text: str) -> int` — Transition SELECTED -> INVITED and enqueue camp_invite tickets.
+  - `send_camp_reminders(self, event_id: UUID, stale_hours: int, portal_url: str) -> int` — Transition stale INVITED (> stale_hours) -> REMINDED and enqueue camp_reminder tickets.
+  - `submit_camp_student_data(self, event_id: UUID, gid: UUID, action: str, questionnaire: dict[str, Any], docs: dict[str, Any]) -> dict[str, Any] | None` — Update student's camp questionnaire/docs (DOCS_UPLOADED) or decline (DECLINED).
+  - `moderate_camp_application(self, event_id: UUID, local_id: str, decision: str, comment: str, portal_url: str) -> dict[str, Any] | None` — Approve (CONFIRMED) or reject (DOCS_REJECTED) a camp application by local_id.
+  - `promote_academic_year(self) -> dict[str, int]` — Advance grades by +1 and graduate 11th graders while preserving historical grade_at_event.
 - **class `InMemoryCoreStore`** — Deterministic in-memory CoreStore for fast security & API unit testing without Postgres.
   - `authenticate_human(self, login: str, password: str) -> tuple[HumanPrincipal, UUID, datetime] | None` — Verify scrypt password against in-memory users table.
   - `resolve_session(self, session_id: UUID) -> HumanPrincipal | None` — Return principal if session exists and has not expired.
@@ -160,6 +215,40 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `query_facts(self, event_id: UUID, local_ids: list[str], field_keys: list[str], requester_module: str) -> dict[str, dict[str, Any]]` — Return facts visible to requester_module keyed by local_id.
   - `enqueue_delivery_ticket(self, gid: UUID, event_id: UUID, template_id: str, flat_vars: dict[str, Any], idempotency_key: str) -> UUID` — Store one-time delivery ticket idempotently.
   - `register_file_slot(self, file_class: str, owner_gid: UUID, event_id: UUID, mime_type: str, size_bytes: int, ttl_days: int | None) -> UUID` — Register opaque file_id in memory.
+  - `get_site_settings(self) -> dict[str, Any]` — Return copy of in-memory site settings.
+  - `update_site_settings(self, updates: dict[str, Any]) -> dict[str, Any]` — Update allowed keys in in-memory site settings.
+  - `create_invite(self, label: str, preset_global_role: str, preset_event_id: UUID | None, preset_event_role: str | None, max_uses: int | None, requires_approval: bool, expires_hours: int | None, created_by: UUID | None, link_to_subject_gid: UUID | None, link_relation_type: str | None) -> dict[str, Any]` — Create an in-memory invite entry.
+  - `list_invites(self) -> list[dict[str, Any]]` — List in-memory invites newest first.
+  - `revoke_invite(self, code: str) -> bool` — Revoke an in-memory invite.
+  - `register_user(self, login: str, password: str, grade: int | None, region: str | None, invite_code: str | None) -> dict[str, Any]` — Register an in-memory user respecting registration_mode and invite constraints.
+  - `list_users_admin(self) -> list[dict[str, Any]]` — List in-memory users without exposing gid or PII.
+  - `set_user_status(self, user_id: UUID, status_val: str) -> bool` — Update in-memory user status and drop active sessions if blocked/pending.
+  - `set_user_global_role(self, user_id: UUID, role_code: str, action: str) -> list[str]` — Add or remove a global role in memory.
+  - `delete_user_if_clean(self, user_id: UUID) -> tuple[bool, str]` — Delete in-memory user only if zero facts/files exist.
+  - `introspect_session_for_module(self, session_id: UUID, module_id: str, event_id: UUID | None) -> dict[str, Any]` — Return blind roles/local_id for an active in-memory session.
+  - `issue_sso_ticket(self, user_id: UUID, module_id: str, ttl_seconds: int) -> str` — Mint an in-memory 30-second single-use SSO ticket.
+  - `exchange_sso_ticket(self, ticket: str, module_id: str, event_id: UUID | None) -> dict[str, Any]` — Consume a single-use in-memory SSO ticket.
+  - `list_subjects_for_import(self) -> list[dict[str, Any]]` — Return in-memory candidate list for tabular import matching.
+  - `record_import_batch(self, event_id: UUID | None, field_key: str, filename: str, total_rows: int, matched_rows: int, rejected_rows: int, created_by: UUID | None) -> UUID` — Record an in-memory import batch.
+  - `list_import_batches(self) -> list[dict[str, Any]]` — List in-memory import batches newest first.
+  - `select_camp_by_rating(self, event_id: UUID, metric_key: str, min_score: float, grade_filter: int | None) -> int` — Select in-memory subjects whose latest fact on metric_key >= min_score.
+  - `add_camp_application(self, event_id: UUID, gid: UUID, source: str) -> dict[str, Any]` — Bind gid to camp event and ensure an in-memory camp application exists.
+  - `list_camp_applications(self, event_id: UUID) -> list[dict[str, Any]]` — List in-memory camp applications keyed by local_id (no gid).
+  - `get_my_camp_application(self, event_id: UUID, gid: UUID) -> dict[str, Any] | None` — Fetch student's own in-memory camp application.
+  - `send_camp_invitations(self, event_id: UUID, portal_url: str, deadline_text: str) -> int` — Transition SELECTED -> INVITED and record camp_invite tickets.
+  - `send_camp_reminders(self, event_id: UUID, stale_hours: int, portal_url: str) -> int` — Transition stale INVITED -> REMINDED and record camp_reminder tickets.
+  - `submit_camp_student_data(self, event_id: UUID, gid: UUID, action: str, questionnaire: dict[str, Any], docs: dict[str, Any]) -> dict[str, Any] | None` — Update student's in-memory camp application.
+  - `moderate_camp_application(self, event_id: UUID, local_id: str, decision: str, comment: str, portal_url: str) -> dict[str, Any] | None` — Approve (CONFIRMED) or reject (DOCS_REJECTED) in-memory camp application.
+  - `promote_academic_year(self) -> dict[str, int]` — Advance in-memory active student grades by +1 and graduate 11th graders.
+
+## `src/core/importer.py`
+Tabular results importer (CSV/XLSX) with FIO/login matching and safe rejected-rows CSV export.
+
+- **`normalize_fio(raw: str) -> str`** — Normalize Russian/Latin full name for fuzzy matching (lowercase, single spaces, ё->е).
+- **`parse_tabular_bytes(filename: str, raw: bytes) -> tuple[list[str], list[dict[str, str]]]`** — Parse uploaded CSV (UTF-8/CP1251, comma/semicolon) or XLSX file into header + row dicts.
+- **class `ImportMatchResult`** — Structured outcome of matching tabular rows against Core subjects.
+- **`match_rows_to_subjects(rows: list[dict[str, str]], candidates: list[dict[str, Any]]) -> ImportMatchResult`** — Match tabular rows against candidate subjects by login or normalized FIO (+ grade/region disambiguation).
+- **`build_rejected_csv(headers: list[str], rejected_rows: list[dict[str, Any]]) -> bytes`** — Serialize rejected import rows with error_reason column and anti-formula-injection protection.
 
 ## `src/core/log_port.py`
 Sanitized, hash-chained Log Port stream for local collectors and external auditors.
@@ -205,6 +294,13 @@ Two-class centralized File Vault Driver (Class 1: AEAD PII Vault, Class 2: Event
   - `read_file(self, file_id: str, file_class: Literal['pii_vault', 'event_ttl'], now: datetime | None) -> bytes` — Decrypt and return a Class 1 file, or return a non-expired Class 2 file.
   - `purge_expired(self, now: datetime | None) -> int` — Delete expired Class 2 (event_ttl) files; Class 1 (pii_vault) files are never purged.
 
+## `src/drivers/file_vault_http.py`
+HTTP Gateway for File Vault Driver (Layer 2): AEAD upload & 60-second HMAC-signed viewing.
+
+- **`sign_vault_url(file_id: UUID, secret: bytes, expires_at: int) -> str`** — Compute hex HMAC-SHA256 signature binding file_id and expiry timestamp.
+- **`verify_vault_signature(file_id: UUID, secret: bytes, expires_at: int, sig: str, now_ts: int | None) -> bool`** — Verify HMAC signature and ensure the 60-second signed link has not expired.
+- **`create_vault_app(vault: FileVaultDriver, signing_secret: bytes, internal_token: str) -> FastAPI`** — Build isolated Layer-2 File Vault HTTP service for encrypted uploads and 60s signed views.
+
 ## `src/drivers/log_collector.py`
 Local rotating log collector subscribing to Core Log Port with optional external auditor.
 
@@ -225,6 +321,22 @@ Privileged Notifier Driver: flat {{var}} templates, channel fallback (TG/MAX/Ema
 - **class `DeliveryOutcome`** — Result of one notification delivery attempt across prioritized channels.
 - **class `NotifierDriver`** — Dispatches one-time delivery tickets across prioritized channels with exponential backoff.
   - `dispatch_ticket(self, contact_map: dict[str, str], channel_priority: list[str], template_id: str, flat_vars: dict[str, Any], attempt: int) -> DeliveryOutcome` — Render flat template and try available channels in order without logging raw contacts.
+
+## `src/drivers/notifier_worker.py`
+Production Notifier Worker & Transports: Priority 1) Yandex SMTP -> 2) Telegram -> 3) MAX.
+
+- **class `NotifierConfig`** — Environment configuration for the privileged Notifier Driver worker.
+  - `from_env(cls) -> NotifierConfig` — Load channel credentials and priority from environment variables.
+- **class `DryRunTransport`** — Safe transport that records rendered messages in memory without touching external APIs.
+  - `send(self, recipient_address: str, text: str) -> None` — Record rendered message in memory without sending externally.
+- **class `YandexSmtpTransport`** — Priority 1 transport: sends UTF-8 plain-text email via Yandex SMTP SSL (465) or STARTTLS (587).
+  - `send(self, recipient_address: str, text: str) -> None` — Send UTF-8 email asynchronously via Yandex SMTP.
+- **class `TelegramBotTransport`** — Priority 2 transport: sends message via official Telegram Bot API sendMessage.
+  - `send(self, recipient_address: str, text: str) -> None` — Deliver message to Telegram chat_id via Bot API.
+- **class `MaxBotTransport`** — Priority 3 transport: sends message via MAX Bot HTTP API.
+  - `send(self, recipient_address: str, text: str) -> None` — Deliver message to MAX user_id via MAX Bot HTTP API.
+- **`build_notifier_from_config(cfg: NotifierConfig, extra_templates: dict[str, str] | None) -> tuple[NotifierDriver, dict[str, ChannelTransport]]`** — Assemble NotifierDriver with configured transports in EMAIL -> TG -> MAX priority.
+- **`dispatch_with_priority(driver: NotifierDriver, contact_map: dict[str, str], template_id: str, flat_vars: dict[str, Any], priority: list[str] | None, attempt: int) -> DeliveryOutcome`** — Dispatch a single notification ticket following EMAIL -> TG -> MAX cascade.
 
 ## `src/modules/__init__.py`
 Layer 3: Independent Event Modules (zero direct DB or PII access).
@@ -264,4 +376,4 @@ Universal strictly-escaped HTML form renderer for declarative form.schema.json f
 ## `src/ui/router.py`
 Thin Unified Web Portal router (Jinja2 SSR + HTMX) over Minimal Core.
 
-- **`build_ui_router(store: CoreStore, log_port: LogPortEmitter, cookie_secure: bool) -> APIRouter`** — Create SSR/HTMX portal router bound to CoreStore and LogPortEmitter.
+- **`build_ui_router(store: CoreStore, log_port: LogPortEmitter, cookie_secure: bool, cookie_domain: str | None) -> APIRouter`** — Create SSR/HTMX portal router bound to CoreStore and LogPortEmitter.

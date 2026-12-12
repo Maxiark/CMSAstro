@@ -1,0 +1,20 @@
+services:
+  grading-portal:
+    build:
+      context: ../..
+      dockerfile: services/grading_portal/Dockerfile
+    restart: unless-stopped
+    environment:
+      CORE_API_URL: http://cmsastro-core:8000
+      CORE_MODULE_ID: grading_portal
+      CORE_MODULE_KEY: ${GRADING_MODULE_KEY:?Register services/grading_portal/manifest.yaml first}
+      PORTAL_URL: ${PORTAL_URL:-https://cms.v.maxiark.ru}
+    networks:
+      proxy_net:
+        aliases:
+          - grading-portal
+
+networks:
+  proxy_net:
+    external: true
+    name: ${PROXY_NET_NAME:-caddy_net}

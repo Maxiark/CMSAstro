@@ -10,8 +10,19 @@ from typing import Any, Protocol
 from uuid import UUID, uuid4
 
 from src.core.contracts import BlindSubjectRecord, FieldCatalogItem
-from src.core.crypto import verify_api_key, verify_password
+from src.core.crypto import hash_password, verify_api_key, verify_password
 from src.core.manifest_gate import ModulePrincipal
+
+
+DEFAULT_SITE_SETTINGS: dict[str, Any] = {
+    "site_title": "Олимпиадная система",
+    "site_subtitle": "Единый портал олимпиадного контингента",
+    "support_contact": "",
+    "registration_mode": "closed",
+    "announcement_banner": "",
+    "nav_apps": [],
+    "deadlines": [],
+}
 
 
 @dataclass(frozen=True)
@@ -138,6 +149,129 @@ class CoreStore(Protocol):
         ttl_days: int | None,
     ) -> UUID:
         """Register a pending file slot in core.file_registry and return opaque file_id."""
+
+
+
+    async def get_site_settings(self) -> dict[str, Any]:
+        """Return portal UI settings merged with safe defaults."""
+
+    async def update_site_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
+        """Persist one or more portal UI settings keys."""
+
+    async def create_invite(
+        self,
+        label: str,
+        preset_global_role: str,
+        preset_event_id: UUID | None,
+        preset_event_role: str | None,
+        max_uses: int | None,
+        requires_approval: bool,
+        expires_hours: int | None,
+        created_by: UUID | None,
+        link_to_subject_gid: UUID | None = None,
+        link_relation_type: str | None = None,
+    ) -> dict[str, Any]:
+        """Create a single-use or multi-use invite link with optional TTL and approval flag."""
+
+    async def list_invites(self) -> list[dict[str, Any]]:
+        """List all invites ordered newest first."""
+
+    async def revoke_invite(self, code: str) -> bool:
+        """Immediately revoke an invite code so no further registrations can use it."""
+
+    async def register_user(
+        self,
+        login: str,
+        password: str,
+        grade: int | None = None,
+        region: str | None = None,
+        invite_code: str | None = None,
+    ) -> dict[str, Any]:
+        """Register a new user respecting registration_mode and invite constraints."""
+
+    async def list_users_admin(self) -> list[dict[str, Any]]:
+        """List user accounts for admin lifecycle management (never exposes gid or PII)."""
+
+    async def set_user_status(self, user_id: UUID, status_val: str) -> bool:
+        """Change account status (ACTIVE, PENDING, BLOCKED) and revoke sessions on block."""
+
+    async def set_user_global_role(self, user_id: UUID, role_code: str, action: str) -> list[str]:
+        """Add or remove a global role for user_id and return updated sorted roles."""
+
+    async def delete_user_if_clean(self, user_id: UUID) -> tuple[bool, str]:
+        """Delete user only if they have zero facts/files; otherwise advise BLOCKED."""
+
+    async def introspect_session_for_module(
+        self, session_id: UUID, module_id: str, event_id: UUID | None = None
+    ) -> dict[str, Any]:
+        """Verify browser session for an external Layer-3 service returning only blind roles/local_id."""
+
+    async def issue_sso_ticket(self, user_id: UUID, module_id: str, ttl_seconds: int = 30) -> str:
+        """Mint a short-lived single-use SSO ticket for cross-domain external service login."""
+
+    async def exchange_sso_ticket(
+        self, ticket: str, module_id: str, event_id: UUID | None = None
+    ) -> dict[str, Any]:
+        """Consume a single-use SSO ticket and return blind roles/local_id for module_id."""
+
+
+
+    async def list_subjects_for_import(self) -> list[dict[str, Any]]:
+        """Return in-memory candidate list (gid, login, full_name, grade, region) for tabular matching."""
+
+    async def record_import_batch(
+        self,
+        event_id: UUID | None,
+        field_key: str,
+        filename: str,
+        total_rows: int,
+        matched_rows: int,
+        rejected_rows: int,
+        created_by: UUID | None,
+    ) -> UUID:
+        """Record an audited import batch summary."""
+
+    async def list_import_batches(self) -> list[dict[str, Any]]:
+        """List recent tabular import batches newest first."""
+
+    async def select_camp_by_rating(
+        self, event_id: UUID, metric_key: str, min_score: float, grade_filter: int | None = None
+    ) -> int:
+        """Select subjects with latest metric_key >= min_score into camp_applications (SELECTED)."""
+
+    async def add_camp_application(self, event_id: UUID, gid: UUID, source: str = "manual") -> dict[str, Any]:
+        """Bind gid to camp event and ensure a camp_applications row exists."""
+
+    async def list_camp_applications(self, event_id: UUID) -> list[dict[str, Any]]:
+        """List camp applications keyed by local_id (never exposes raw gid to UI)."""
+
+    async def get_my_camp_application(self, event_id: UUID, gid: UUID) -> dict[str, Any] | None:
+        """Return student's own camp application status, questionnaire, and docs."""
+
+    async def send_camp_invitations(self, event_id: UUID, portal_url: str, deadline_text: str) -> int:
+        """Transition SELECTED -> INVITED and enqueue camp_invite delivery tickets."""
+
+    async def send_camp_reminders(self, event_id: UUID, stale_hours: int, portal_url: str) -> int:
+        """Transition stale INVITED (> stale_hours) -> REMINDED and enqueue camp_reminder tickets."""
+
+    async def submit_camp_student_data(
+        self,
+        event_id: UUID,
+        gid: UUID,
+        action: str,
+        questionnaire: dict[str, Any],
+        docs: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Save student's camp questionnaire/docs (DOCS_UPLOADED) or decline (DECLINED)."""
+
+    async def moderate_camp_application(
+        self, event_id: UUID, local_id: str, decision: str, comment: str, portal_url: str
+    ) -> dict[str, Any] | None:
+        """Approve (CONFIRMED) or reject (DOCS_REJECTED) student's camp docs and enqueue notification."""
+
+
+    async def promote_academic_year(self) -> dict[str, int]:
+        """Increment grade (+1) for active students (<11) and mark 11th graders as GRADUATED."""
 
 
 class PostgresCoreStore:
@@ -604,6 +738,660 @@ class PostgresCoreStore:
             )
 
 
+
+    async def get_site_settings(self) -> dict[str, Any]:
+        """Load site settings from core.site_settings merged with defaults."""
+        merged = dict(DEFAULT_SITE_SETTINGS)
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch("SELECT key, value_json FROM core.site_settings")
+        for r in rows:
+            val = r["value_json"]
+            merged[r["key"]] = json.loads(val) if isinstance(val, str) else val
+        return merged
+
+    async def update_site_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
+        """Upsert allowed site settings keys into core.site_settings."""
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                for key, val in updates.items():
+                    if key not in DEFAULT_SITE_SETTINGS:
+                        continue
+                    await conn.execute(
+                        "INSERT INTO core.site_settings (key, value_json, updated_at) "
+                        "VALUES ($1, $2::jsonb, NOW()) "
+                        "ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = NOW()",
+                        key,
+                        json.dumps(val, ensure_ascii=False),
+                    )
+        return await self.get_site_settings()
+
+    async def create_invite(
+        self,
+        label: str,
+        preset_global_role: str,
+        preset_event_id: UUID | None,
+        preset_event_role: str | None,
+        max_uses: int | None,
+        requires_approval: bool,
+        expires_hours: int | None,
+        created_by: UUID | None,
+        link_to_subject_gid: UUID | None = None,
+        link_relation_type: str | None = None,
+    ) -> dict[str, Any]:
+        """Insert a new invite row into core.invites."""
+        code = "inv_" + secrets.token_urlsafe(9)
+        expires_at = (
+            datetime.now(timezone.utc) + timedelta(hours=expires_hours)
+            if expires_hours is not None and expires_hours > 0
+            else None
+        )
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "INSERT INTO core.invites "
+                "(code, label, preset_global_role, preset_event_id, preset_event_role, "
+                " max_uses, requires_approval, link_to_subject_gid, link_relation_type, expires_at, created_by) "
+                "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) "
+                "RETURNING code, label, preset_global_role, preset_event_id, preset_event_role, "
+                "max_uses, used_count, requires_approval, expires_at, revoked_at, created_at",
+                code,
+                label.strip(),
+                preset_global_role,
+                preset_event_id,
+                preset_event_role,
+                max_uses,
+                requires_approval,
+                link_to_subject_gid,
+                link_relation_type,
+                expires_at,
+                created_by,
+            )
+            return dict(row)
+
+    async def list_invites(self) -> list[dict[str, Any]]:
+        """List invites ordered newest first."""
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT code, label, preset_global_role, preset_event_id, preset_event_role, "
+                "max_uses, used_count, requires_approval, expires_at, revoked_at, created_at "
+                "FROM core.invites ORDER BY created_at DESC LIMIT 100"
+            )
+            return [dict(r) for r in rows]
+
+    async def revoke_invite(self, code: str) -> bool:
+        """Mark invite as revoked."""
+        async with self._pool.acquire() as conn:
+            res = await conn.execute(
+                "UPDATE core.invites SET revoked_at = NOW() WHERE code = $1 AND revoked_at IS NULL",
+                code,
+            )
+            return str(res).endswith("1")
+
+    async def register_user(
+        self,
+        login: str,
+        password: str,
+        grade: int | None = None,
+        region: str | None = None,
+        invite_code: str | None = None,
+    ) -> dict[str, Any]:
+        """Register a new user obeying site registration_mode and invite rules."""
+        settings = await self.get_site_settings()
+        mode = str(settings.get("registration_mode", "closed"))
+        clean_code = (invite_code or "").strip() or None
+        if mode == "closed":
+            return {"ok": False, "error": "Самостоятельная регистрация сейчас закрыта."}
+        if mode == "invite_only" and not clean_code:
+            return {"ok": False, "error": "Для регистрации требуется действительный инвайт-код."}
+
+        clean_login = login.strip()
+        if len(clean_login) < 3 or len(password) < 6:
+            return {"ok": False, "error": "Логин должен быть от 3 символов, пароль — от 6 символов."}
+
+        pw_hash = hash_password(password)
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                exists = await conn.fetchval("SELECT 1 FROM core.users WHERE login = $1", clean_login)
+                if exists:
+                    return {"ok": False, "error": "Пользователь с таким логином уже существует."}
+
+                inv: Any = None
+                if clean_code:
+                    inv = await conn.fetchrow(
+                        "SELECT * FROM core.invites WHERE code = $1 FOR UPDATE", clean_code
+                    )
+                    if not inv:
+                        return {"ok": False, "error": "Инвайт-код не найден."}
+                    if inv["revoked_at"] is not None:
+                        return {"ok": False, "error": "Инвайт-код был отозван."}
+                    if inv["expires_at"] is not None and inv["expires_at"] <= datetime.now(timezone.utc):
+                        return {"ok": False, "error": "Срок действия инвайт-кода истёк."}
+                    if inv["max_uses"] is not None and inv["used_count"] >= inv["max_uses"]:
+                        return {"ok": False, "error": "Лимит регистраций по этой ссылке исчерпан."}
+
+                preset_role = inv["preset_global_role"] if inv else "STUDENT"
+                requires_approval = bool(inv["requires_approval"]) if inv else False
+                user_status = "PENDING" if requires_approval else "ACTIVE"
+                is_active = not requires_approval
+                legacy_role = "ADMIN" if preset_role == "SYSTEM_ADMIN" else ("SUPPORT" if preset_role == "SUPPORT" else "USER")
+
+                gid = await conn.fetchval(
+                    "INSERT INTO core.subjects (grade, region) VALUES ($1, $2) RETURNING gid",
+                    grade,
+                    region.strip() if region else None,
+                )
+                uid = await conn.fetchval(
+                    "INSERT INTO core.users (login, password_hash, role, subject_gid, is_active, status, invited_by_code) "
+                    "VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING user_id",
+                    clean_login,
+                    pw_hash,
+                    legacy_role,
+                    gid,
+                    is_active,
+                    user_status,
+                    clean_code,
+                )
+                await conn.execute(
+                    "INSERT INTO core.user_global_roles (user_id, role_code) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+                    uid,
+                    preset_role,
+                )
+                if inv:
+                    await conn.execute(
+                        "UPDATE core.invites SET used_count = used_count + 1 WHERE code = $1",
+                        clean_code,
+                    )
+                    if inv["preset_event_id"]:
+                        lid = "loc_" + secrets.token_hex(6)
+                        await conn.execute(
+                            "INSERT INTO core.id_map (event_id, gid, local_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+                            inv["preset_event_id"],
+                            gid,
+                            lid,
+                        )
+                        if inv["preset_event_role"]:
+                            await conn.execute(
+                                "INSERT INTO core.event_roles (event_id, user_id, role_code, scope) "
+                                "VALUES ($1, $2, $3, '{}'::jsonb) ON CONFLICT DO NOTHING",
+                                inv["preset_event_id"],
+                                uid,
+                                inv["preset_event_role"],
+                            )
+                    if inv["link_to_subject_gid"] and inv["link_relation_type"]:
+                        await conn.execute(
+                            "INSERT INTO core.subject_relations (from_gid, to_gid, relation_type) "
+                            "VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+                            gid,
+                            inv["link_to_subject_gid"],
+                            inv["link_relation_type"],
+                        )
+                return {"ok": True, "user_id": uid, "status": user_status, "role": preset_role}
+
+    async def list_users_admin(self) -> list[dict[str, Any]]:
+        """List human accounts with roles and status (no gid, no PII)."""
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT u.user_id, u.login, u.role, u.status, u.is_active, u.invited_by_code, u.created_at, "
+                "COALESCE(array_agg(r.role_code) FILTER (WHERE r.role_code IS NOT NULL), ARRAY[]::text[]) AS global_roles "
+                "FROM core.users u LEFT JOIN core.user_global_roles r ON r.user_id = u.user_id "
+                "GROUP BY u.user_id ORDER BY u.created_at DESC LIMIT 200"
+            )
+            return [
+                {
+                    "user_id": r["user_id"],
+                    "login": r["login"],
+                    "role": r["role"],
+                    "status": r["status"],
+                    "global_roles": sorted(r["global_roles"]),
+                    "invited_by_code": r["invited_by_code"],
+                    "created_at": r["created_at"],
+                }
+                for r in rows
+            ]
+
+    async def set_user_status(self, user_id: UUID, status_val: str) -> bool:
+        """Update user status and revoke active sessions if BLOCKED or PENDING."""
+        is_active = status_val == "ACTIVE"
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                res = await conn.execute(
+                    "UPDATE core.users SET status = $2, is_active = $3 WHERE user_id = $1",
+                    user_id,
+                    status_val,
+                    is_active,
+                )
+                if not is_active:
+                    await conn.execute(
+                        "UPDATE core.sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL",
+                        user_id,
+                    )
+                return str(res).endswith("1")
+
+    async def set_user_global_role(self, user_id: UUID, role_code: str, action: str) -> list[str]:
+        """Add or remove a global role for user_id."""
+        async with self._pool.acquire() as conn:
+            if action == "remove":
+                await conn.execute(
+                    "DELETE FROM core.user_global_roles WHERE user_id = $1 AND role_code = $2",
+                    user_id,
+                    role_code,
+                )
+            else:
+                await conn.execute(
+                    "INSERT INTO core.user_global_roles (user_id, role_code) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+                    user_id,
+                    role_code,
+                )
+            rows = await conn.fetch(
+                "SELECT role_code FROM core.user_global_roles WHERE user_id = $1 ORDER BY role_code",
+                user_id,
+            )
+            return [r["role_code"] for r in rows]
+
+    async def delete_user_if_clean(self, user_id: UUID) -> tuple[bool, str]:
+        """Delete user only if they have zero facts and zero files."""
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                row = await conn.fetchrow("SELECT subject_gid FROM core.users WHERE user_id = $1", user_id)
+                if not row:
+                    return False, "Пользователь не найден."
+                gid = row["subject_gid"]
+                if gid:
+                    fact_cnt = await conn.fetchval("SELECT COUNT(*) FROM core.facts WHERE gid = $1", gid)
+                    file_cnt = await conn.fetchval("SELECT COUNT(*) FROM core.file_registry WHERE owner_gid = $1", gid)
+                    if fact_cnt > 0 or file_cnt > 0:
+                        return False, "У пользователя уже есть факты или файлы — вместо удаления используйте блокировку (BLOCKED)."
+                await conn.execute("DELETE FROM core.users WHERE user_id = $1", user_id)
+                if gid:
+                    await conn.execute("DELETE FROM core.subjects WHERE gid = $1", gid)
+                return True, "Учётная запись удалена."
+
+    async def _build_blind_introspect(
+        self, conn: Any, user_id: UUID, subject_gid: UUID | None, legacy_role: str, event_id: UUID | None
+    ) -> dict[str, Any]:
+        g_rows = await conn.fetch(
+            "SELECT role_code FROM core.user_global_roles WHERE user_id = $1 ORDER BY role_code", user_id
+        )
+        global_roles = [r["role_code"] for r in g_rows] or (
+            ["SYSTEM_ADMIN"] if legacy_role == "ADMIN" else ["STUDENT"]
+        )
+        local_id: str | None = None
+        event_roles: list[str] = []
+        if event_id is not None:
+            if subject_gid is not None:
+                local_id = await conn.fetchval(
+                    "SELECT local_id FROM core.id_map WHERE event_id = $1 AND gid = $2",
+                    event_id,
+                    subject_gid,
+                )
+            er_rows = await conn.fetch(
+                "SELECT role_code FROM core.event_roles WHERE event_id = $1 AND user_id = $2 ORDER BY role_code",
+                event_id,
+                user_id,
+            )
+            event_roles = [r["role_code"] for r in er_rows]
+        return {
+            "active": True,
+            "local_id": local_id,
+            "global_roles": global_roles,
+            "event_roles": event_roles,
+        }
+
+    async def introspect_session_for_module(
+        self, session_id: UUID, module_id: str, event_id: UUID | None = None
+    ) -> dict[str, Any]:
+        """Verify session cookie for an external Layer-3 service (zero gid/PII)."""
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT u.user_id, u.role, u.subject_gid FROM core.sessions s "
+                "JOIN core.users u ON u.user_id = s.user_id "
+                "WHERE s.session_id = $1 AND s.revoked_at IS NULL AND s.expires_at > NOW() AND u.is_active = TRUE",
+                session_id,
+            )
+            if not row:
+                return {"active": False, "local_id": None, "global_roles": [], "event_roles": []}
+            return await self._build_blind_introspect(
+                conn, row["user_id"], row["subject_gid"], row["role"], event_id
+            )
+
+    async def issue_sso_ticket(self, user_id: UUID, module_id: str, ttl_seconds: int = 30) -> str:
+        """Create a 30-second single-use SSO ticket for module_id."""
+        ticket = "sso_" + secrets.token_urlsafe(24)
+        exp = datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                "INSERT INTO core.sso_tickets (ticket, user_id, module_id, expires_at) VALUES ($1, $2, $3, $4)",
+                ticket,
+                user_id,
+                module_id,
+                exp,
+            )
+        return ticket
+
+    async def exchange_sso_ticket(
+        self, ticket: str, module_id: str, event_id: UUID | None = None
+    ) -> dict[str, Any]:
+        """Atomically consume a single-use SSO ticket and return blind user identity."""
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                row = await conn.fetchrow(
+                    "UPDATE core.sso_tickets SET used_at = NOW() "
+                    "WHERE ticket = $1 AND module_id = $2 AND used_at IS NULL AND expires_at > NOW() "
+                    "RETURNING user_id",
+                    ticket,
+                    module_id,
+                )
+                if not row:
+                    return {"active": False, "local_id": None, "global_roles": [], "event_roles": []}
+                u = await conn.fetchrow(
+                    "SELECT user_id, role, subject_gid FROM core.users WHERE user_id = $1 AND is_active = TRUE",
+                    row["user_id"],
+                )
+                if not u:
+                    return {"active": False, "local_id": None, "global_roles": [], "event_roles": []}
+                return await self._build_blind_introspect(
+                    conn, u["user_id"], u["subject_gid"], u["role"], event_id
+                )
+
+
+
+    async def list_subjects_for_import(self) -> list[dict[str, Any]]:
+        """Load subjects joined with users for tabular matching in memory."""
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT s.gid, s.grade, s.region, u.login "
+                "FROM core.subjects s LEFT JOIN core.users u ON u.subject_gid = s.gid "
+                "WHERE s.merged_into_gid IS NULL"
+            )
+            return [
+                {
+                    "gid": r["gid"],
+                    "login": r["login"] or "",
+                    "full_name": r["login"] or "",
+                    "grade": r["grade"],
+                    "region": r["region"],
+                }
+                for r in rows
+            ]
+
+    async def record_import_batch(
+        self,
+        event_id: UUID | None,
+        field_key: str,
+        filename: str,
+        total_rows: int,
+        matched_rows: int,
+        rejected_rows: int,
+        created_by: UUID | None,
+    ) -> UUID:
+        """Insert tabular import audit batch into core.import_batches."""
+        async with self._pool.acquire() as conn:
+            return await conn.fetchval(
+                "INSERT INTO core.import_batches "
+                "(event_id, field_key, filename, total_rows, matched_rows, rejected_rows, created_by) "
+                "VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING batch_id",
+                event_id,
+                field_key,
+                filename,
+                total_rows,
+                matched_rows,
+                rejected_rows,
+                created_by,
+            )
+
+    async def list_import_batches(self) -> list[dict[str, Any]]:
+        """Return recent import batches ordered newest first."""
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT batch_id, event_id, field_key, filename, total_rows, matched_rows, rejected_rows, created_at "
+                "FROM core.import_batches ORDER BY created_at DESC LIMIT 30"
+            )
+            return [dict(r) for r in rows]
+
+    async def select_camp_by_rating(
+        self, event_id: UUID, metric_key: str, min_score: float, grade_filter: int | None = None
+    ) -> int:
+        """Select subjects whose latest fact on metric_key >= min_score into SELECTED."""
+        added = 0
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT DISTINCT ON (f.gid) f.gid, f.value_json, s.grade "
+                "FROM core.facts f JOIN core.subjects s ON s.gid = f.gid "
+                "WHERE f.field_key = $1 AND s.merged_into_gid IS NULL "
+                "ORDER BY f.gid, f.created_at DESC",
+                metric_key,
+            )
+            async with conn.transaction():
+                for r in rows:
+                    if grade_filter is not None and r["grade"] != grade_filter:
+                        continue
+                    raw_val = json.loads(r["value_json"]) if isinstance(r["value_json"], str) else r["value_json"]
+                    try:
+                        score = float(raw_val)
+                    except (TypeError, ValueError):
+                        continue
+                    if score < min_score:
+                        continue
+                    lid = "loc_" + secrets.token_hex(6)
+                    await conn.execute(
+                        "INSERT INTO core.id_map (event_id, gid, local_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+                        event_id,
+                        r["gid"],
+                        lid,
+                    )
+                    res = await conn.execute(
+                        "INSERT INTO core.camp_applications (event_id, gid, status, selection_source) "
+                        "VALUES ($1, $2, 'SELECTED', 'rating') ON CONFLICT DO NOTHING",
+                        event_id,
+                        r["gid"],
+                    )
+                    if str(res).endswith("1"):
+                        added += 1
+        return added
+
+    async def add_camp_application(self, event_id: UUID, gid: UUID, source: str = "manual") -> dict[str, Any]:
+        """Bind gid to camp event and ensure a camp_applications row exists."""
+        lid = await self.manual_add_subject(event_id, gid)
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                "INSERT INTO core.camp_applications (event_id, gid, status, selection_source) "
+                "VALUES ($1, $2, 'SELECTED', $3) ON CONFLICT DO NOTHING",
+                event_id,
+                gid,
+                source,
+            )
+        return {"event_id": event_id, "local_id": lid, "status": "SELECTED"}
+
+    async def list_camp_applications(self, event_id: UUID) -> list[dict[str, Any]]:
+        """List camp applications keyed by local_id without exposing raw gid."""
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT m.local_id, s.grade, s.region, COALESCE(u.login, m.local_id) AS display_label, "
+                "a.status, a.selection_source, a.questionnaire_json, a.docs_json, a.moderator_comment, "
+                "a.invited_at, a.reminded_at, a.updated_at "
+                "FROM core.camp_applications a "
+                "JOIN core.id_map m ON m.event_id = a.event_id AND m.gid = a.gid "
+                "JOIN core.subjects s ON s.gid = a.gid "
+                "LEFT JOIN core.users u ON u.subject_gid = a.gid "
+                "WHERE a.event_id = $1 ORDER BY a.updated_at DESC",
+                event_id,
+            )
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                q_json = json.loads(r["questionnaire_json"]) if isinstance(r["questionnaire_json"], str) else dict(r["questionnaire_json"] or {})
+                d_json = json.loads(r["docs_json"]) if isinstance(r["docs_json"], str) else dict(r["docs_json"] or {})
+                out.append(
+                    {
+                        "local_id": r["local_id"],
+                        "display_label": r["display_label"],
+                        "grade": r["grade"],
+                        "region": r["region"],
+                        "status": r["status"],
+                        "selection_source": r["selection_source"],
+                        "questionnaire": q_json,
+                        "docs": d_json,
+                        "moderator_comment": r["moderator_comment"] or "",
+                        "invited_at": r["invited_at"],
+                        "reminded_at": r["reminded_at"],
+                    }
+                )
+            return out
+
+    async def get_my_camp_application(self, event_id: UUID, gid: UUID) -> dict[str, Any] | None:
+        """Fetch student's own camp application."""
+        async with self._pool.acquire() as conn:
+            r = await conn.fetchrow(
+                "SELECT a.status, a.questionnaire_json, a.docs_json, a.moderator_comment, e.title "
+                "FROM core.camp_applications a JOIN core.events e ON e.event_id = a.event_id "
+                "WHERE a.event_id = $1 AND a.gid = $2",
+                event_id,
+                gid,
+            )
+            if not r:
+                return None
+            return {
+                "event_id": event_id,
+                "title": r["title"],
+                "status": r["status"],
+                "questionnaire": json.loads(r["questionnaire_json"]) if isinstance(r["questionnaire_json"], str) else dict(r["questionnaire_json"] or {}),
+                "docs": json.loads(r["docs_json"]) if isinstance(r["docs_json"], str) else dict(r["docs_json"] or {}),
+                "moderator_comment": r["moderator_comment"] or "",
+            }
+
+    async def send_camp_invitations(self, event_id: UUID, portal_url: str, deadline_text: str) -> int:
+        """Transition SELECTED -> INVITED and enqueue camp_invite tickets."""
+        async with self._pool.acquire() as conn:
+            ev_title = await conn.fetchval("SELECT title FROM core.events WHERE event_id = $1", event_id) or "Сборы"
+            rows = await conn.fetch(
+                "SELECT gid FROM core.camp_applications WHERE event_id = $1 AND status = 'SELECTED'",
+                event_id,
+            )
+            sent = 0
+            async with conn.transaction():
+                for r in rows:
+                    await conn.execute(
+                        "UPDATE core.camp_applications SET status = 'INVITED', invited_at = NOW(), updated_at = NOW() "
+                        "WHERE event_id = $1 AND gid = $2",
+                        event_id,
+                        r["gid"],
+                    )
+                    await conn.execute(
+                        "INSERT INTO core.delivery_tickets (gid, event_id, template_id, flat_vars, idempotency_key) "
+                        "VALUES ($1, $2, 'camp_invite', $3::jsonb, $4) ON CONFLICT (idempotency_key) DO NOTHING",
+                        r["gid"],
+                        event_id,
+                        json.dumps({"event_title": ev_title, "portal_url": portal_url, "deadline_text": deadline_text}, ensure_ascii=False),
+                        f"camp-invite-{event_id}-{r['gid']}",
+                    )
+                    sent += 1
+            return sent
+
+    async def send_camp_reminders(self, event_id: UUID, stale_hours: int, portal_url: str) -> int:
+        """Transition stale INVITED (> stale_hours) -> REMINDED and enqueue camp_reminder tickets."""
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=max(0, stale_hours))
+        async with self._pool.acquire() as conn:
+            ev_title = await conn.fetchval("SELECT title FROM core.events WHERE event_id = $1", event_id) or "Сборы"
+            rows = await conn.fetch(
+                "SELECT gid FROM core.camp_applications "
+                "WHERE event_id = $1 AND status = 'INVITED' AND (invited_at IS NULL OR invited_at <= $2)",
+                event_id,
+                cutoff,
+            )
+            sent = 0
+            async with conn.transaction():
+                for r in rows:
+                    await conn.execute(
+                        "UPDATE core.camp_applications SET status = 'REMINDED', reminded_at = NOW(), updated_at = NOW() "
+                        "WHERE event_id = $1 AND gid = $2",
+                        event_id,
+                        r["gid"],
+                    )
+                    await conn.execute(
+                        "INSERT INTO core.delivery_tickets (gid, event_id, template_id, flat_vars, idempotency_key) "
+                        "VALUES ($1, $2, 'camp_reminder', $3::jsonb, $4) ON CONFLICT (idempotency_key) DO NOTHING",
+                        r["gid"],
+                        event_id,
+                        json.dumps({"event_title": ev_title, "portal_url": portal_url, "hours_left": f"{stale_hours} ч."}, ensure_ascii=False),
+                        f"camp-remind-{event_id}-{r['gid']}-{datetime.now(timezone.utc).strftime('%Y%m%d%H')}",
+                    )
+                    sent += 1
+            return sent
+
+    async def submit_camp_student_data(
+        self,
+        event_id: UUID,
+        gid: UUID,
+        action: str,
+        questionnaire: dict[str, Any],
+        docs: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Update student's camp questionnaire/docs (DOCS_UPLOADED) or decline (DECLINED)."""
+        new_status = "DECLINED" if action == "decline" else "DOCS_UPLOADED"
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "UPDATE core.camp_applications "
+                "SET status = $3, questionnaire_json = $4::jsonb, docs_json = $5::jsonb, updated_at = NOW() "
+                "WHERE event_id = $1 AND gid = $2 RETURNING status",
+                event_id,
+                gid,
+                new_status,
+                json.dumps(questionnaire, ensure_ascii=False),
+                json.dumps(docs, ensure_ascii=False),
+            )
+            if not row:
+                return None
+        return await self.get_my_camp_application(event_id, gid)
+
+    async def moderate_camp_application(
+        self, event_id: UUID, local_id: str, decision: str, comment: str, portal_url: str
+    ) -> dict[str, Any] | None:
+        """Approve (CONFIRMED) or reject (DOCS_REJECTED) a camp application by local_id."""
+        gid = await self.resolve_gid(event_id, local_id)
+        if gid is None:
+            return None
+        new_status = "CONFIRMED" if decision == "approve" else "DOCS_REJECTED"
+        tpl = "camp_confirmed" if decision == "approve" else "camp_docs_rejected"
+        async with self._pool.acquire() as conn:
+            ev_title = await conn.fetchval("SELECT title FROM core.events WHERE event_id = $1", event_id) or "Сборы"
+            await conn.execute(
+                "UPDATE core.camp_applications SET status = $3, moderator_comment = $4, updated_at = NOW() "
+                "WHERE event_id = $1 AND gid = $2",
+                event_id,
+                gid,
+                new_status,
+                comment.strip(),
+            )
+            vars_map = {"event_title": ev_title, "portal_url": portal_url}
+            if decision != "approve":
+                vars_map["comment"] = comment.strip() or "Проверьте читаемость и полноту документов."
+            await conn.execute(
+                "INSERT INTO core.delivery_tickets (gid, event_id, template_id, flat_vars, idempotency_key) "
+                "VALUES ($1, $2, $3, $4::jsonb, $5) ON CONFLICT (idempotency_key) DO NOTHING",
+                gid,
+                event_id,
+                tpl,
+                json.dumps(vars_map, ensure_ascii=False),
+                f"camp-mod-{event_id}-{gid}-{new_status}-{secrets.token_hex(4)}",
+            )
+        return {"local_id": local_id, "status": new_status}
+
+
+    async def promote_academic_year(self) -> dict[str, int]:
+        """Advance grades by +1 and graduate 11th graders while preserving historical grade_at_event."""
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                grad_res = await conn.execute(
+                    "UPDATE core.subjects SET status = 'GRADUATED' "
+                    "WHERE merged_into_gid IS NULL AND status = 'ACTIVE' AND grade >= 11"
+                )
+                prom_res = await conn.execute(
+                    "UPDATE core.subjects SET grade = grade + 1 "
+                    "WHERE merged_into_gid IS NULL AND status = 'ACTIVE' AND grade IS NOT NULL AND grade < 11"
+                )
+        graduated = int(str(grad_res).split()[-1]) if str(grad_res).split()[-1].isdigit() else 0
+        promoted = int(str(prom_res).split()[-1]) if str(prom_res).split()[-1].isdigit() else 0
+        return {"promoted": promoted, "graduated": graduated}
+
+
 class InMemoryCoreStore:
     """Deterministic in-memory CoreStore for fast security & API unit testing without Postgres."""
 
@@ -648,13 +1436,20 @@ class InMemoryCoreStore:
         self.files: dict[UUID, dict[str, Any]] = {}
         self.event_roles: list[dict[str, Any]] = []
         self.pick_cache: dict[tuple[UUID, str], UUID] = {}
+        self.site_settings: dict[str, Any] = dict(DEFAULT_SITE_SETTINGS)
+        self.invites: dict[str, dict[str, Any]] = {}
+        self.sso_tickets: dict[str, dict[str, Any]] = {}
+        self.subject_relations: list[dict[str, Any]] = []
+        self.camp_applications: dict[tuple[UUID, UUID], dict[str, Any]] = {}
+        self.import_batches: list[dict[str, Any]] = []
+        self.delivery_ticket_rows: list[dict[str, Any]] = []
 
     async def authenticate_human(
         self, login: str, password: str
     ) -> tuple[HumanPrincipal, UUID, datetime] | None:
         """Verify scrypt password against in-memory users table."""
         user = self.users.get(login)
-        if not user or not verify_password(password, user["password_hash"]):
+        if not user or user.get("status", "ACTIVE") != "ACTIVE" or not verify_password(password, user["password_hash"]):
             return None
         sid = uuid4()
         exp = datetime.now(timezone.utc) + timedelta(hours=24)
@@ -982,3 +1777,503 @@ class InMemoryCoreStore:
             "ttl_days": ttl_days,
         }
         return fid
+
+
+    async def get_site_settings(self) -> dict[str, Any]:
+        """Return copy of in-memory site settings."""
+        return dict(self.site_settings)
+
+    async def update_site_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
+        """Update allowed keys in in-memory site settings."""
+        for key, val in updates.items():
+            if key in DEFAULT_SITE_SETTINGS:
+                self.site_settings[key] = val
+        return dict(self.site_settings)
+
+    async def create_invite(
+        self,
+        label: str,
+        preset_global_role: str,
+        preset_event_id: UUID | None,
+        preset_event_role: str | None,
+        max_uses: int | None,
+        requires_approval: bool,
+        expires_hours: int | None,
+        created_by: UUID | None,
+        link_to_subject_gid: UUID | None = None,
+        link_relation_type: str | None = None,
+    ) -> dict[str, Any]:
+        """Create an in-memory invite entry."""
+        code = "inv_" + secrets.token_urlsafe(9)
+        expires_at = (
+            datetime.now(timezone.utc) + timedelta(hours=expires_hours)
+            if expires_hours is not None and expires_hours > 0
+            else None
+        )
+        inv: dict[str, Any] = {
+            "code": code,
+            "label": label.strip(),
+            "preset_global_role": preset_global_role,
+            "preset_event_id": preset_event_id,
+            "preset_event_role": preset_event_role,
+            "max_uses": max_uses,
+            "used_count": 0,
+            "requires_approval": requires_approval,
+            "link_to_subject_gid": link_to_subject_gid,
+            "link_relation_type": link_relation_type,
+            "expires_at": expires_at,
+            "revoked_at": None,
+            "created_by": created_by,
+            "created_at": datetime.now(timezone.utc),
+        }
+        self.invites[code] = inv
+        return dict(inv)
+
+    async def list_invites(self) -> list[dict[str, Any]]:
+        """List in-memory invites newest first."""
+        return sorted(self.invites.values(), key=lambda x: x["created_at"], reverse=True)
+
+    async def revoke_invite(self, code: str) -> bool:
+        """Revoke an in-memory invite."""
+        inv = self.invites.get(code)
+        if not inv or inv["revoked_at"] is not None:
+            return False
+        inv["revoked_at"] = datetime.now(timezone.utc)
+        return True
+
+    async def register_user(
+        self,
+        login: str,
+        password: str,
+        grade: int | None = None,
+        region: str | None = None,
+        invite_code: str | None = None,
+    ) -> dict[str, Any]:
+        """Register an in-memory user respecting registration_mode and invite constraints."""
+        mode = str(self.site_settings.get("registration_mode", "closed"))
+        clean_code = (invite_code or "").strip() or None
+        if mode == "closed":
+            return {"ok": False, "error": "Самостоятельная регистрация сейчас закрыта."}
+        if mode == "invite_only" and not clean_code:
+            return {"ok": False, "error": "Для регистрации требуется действительный инвайт-код."}
+        clean_login = login.strip()
+        if len(clean_login) < 3 or len(password) < 6:
+            return {"ok": False, "error": "Логин должен быть от 3 символов, пароль — от 6 символов."}
+        if clean_login in self.users:
+            return {"ok": False, "error": "Пользователь с таким логином уже существует."}
+
+        inv: dict[str, Any] | None = None
+        if clean_code:
+            inv = self.invites.get(clean_code)
+            if not inv:
+                return {"ok": False, "error": "Инвайт-код не найден."}
+            if inv["revoked_at"] is not None:
+                return {"ok": False, "error": "Инвайт-код был отозван."}
+            if inv["expires_at"] is not None and inv["expires_at"] <= datetime.now(timezone.utc):
+                return {"ok": False, "error": "Срок действия инвайт-кода истёк."}
+            if inv["max_uses"] is not None and inv["used_count"] >= inv["max_uses"]:
+                return {"ok": False, "error": "Лимит регистраций по этой ссылке исчерпан."}
+
+        preset_role = inv["preset_global_role"] if inv else "STUDENT"
+        requires_approval = bool(inv["requires_approval"]) if inv else False
+        user_status = "PENDING" if requires_approval else "ACTIVE"
+        legacy_role = "ADMIN" if preset_role == "SYSTEM_ADMIN" else ("SUPPORT" if preset_role == "SUPPORT" else "USER")
+
+        gid = uuid4()
+        uid = uuid4()
+        self.subjects[gid] = {"grade": grade, "region": region.strip() if region else None, "full_name": clean_login}
+        self.users[clean_login] = {
+            "user_id": uid,
+            "login": clean_login,
+            "password_hash": hash_password(password),
+            "role": legacy_role,
+            "subject_gid": gid,
+            "global_roles": {preset_role},
+            "status": user_status,
+            "invited_by_code": clean_code,
+            "created_at": datetime.now(timezone.utc),
+        }
+        if inv:
+            inv["used_count"] += 1
+            if inv["preset_event_id"]:
+                lid = await self.manual_add_subject(inv["preset_event_id"], gid)
+                _ = lid
+                if inv["preset_event_role"]:
+                    self.event_roles.append(
+                        {"event_id": inv["preset_event_id"], "user_id": uid, "role_code": inv["preset_event_role"], "scope": {}}
+                    )
+            if inv["link_to_subject_gid"] and inv["link_relation_type"]:
+                self.subject_relations.append(
+                    {"from_gid": gid, "to_gid": inv["link_to_subject_gid"], "relation_type": inv["link_relation_type"]}
+                )
+        return {"ok": True, "user_id": uid, "status": user_status, "role": preset_role}
+
+    async def list_users_admin(self) -> list[dict[str, Any]]:
+        """List in-memory users without exposing gid or PII."""
+        out: list[dict[str, Any]] = []
+        for login, u in self.users.items():
+            out.append(
+                {
+                    "user_id": u["user_id"],
+                    "login": login,
+                    "role": u["role"],
+                    "status": u.get("status", "ACTIVE"),
+                    "global_roles": sorted(u.get("global_roles") or ({u["role"]})),
+                    "invited_by_code": u.get("invited_by_code"),
+                    "created_at": u.get("created_at", datetime.now(timezone.utc)),
+                }
+            )
+        return out
+
+    async def set_user_status(self, user_id: UUID, status_val: str) -> bool:
+        """Update in-memory user status and drop active sessions if blocked/pending."""
+        for u in self.users.values():
+            if u["user_id"] == user_id:
+                u["status"] = status_val
+                if status_val != "ACTIVE":
+                    dead_sids = [sid for sid, (p, _exp) in self.sessions.items() if p.user_id == user_id]
+                    for sid in dead_sids:
+                        self.sessions.pop(sid, None)
+                return True
+        return False
+
+    async def set_user_global_role(self, user_id: UUID, role_code: str, action: str) -> list[str]:
+        """Add or remove a global role in memory."""
+        for u in self.users.values():
+            if u["user_id"] == user_id:
+                roles = set(u.get("global_roles") or set())
+                if action == "remove":
+                    roles.discard(role_code)
+                else:
+                    roles.add(role_code)
+                u["global_roles"] = roles
+                return sorted(roles)
+        return []
+
+    async def delete_user_if_clean(self, user_id: UUID) -> tuple[bool, str]:
+        """Delete in-memory user only if zero facts/files exist."""
+        target_login: str | None = None
+        target_gid: UUID | None = None
+        for login, u in self.users.items():
+            if u["user_id"] == user_id:
+                target_login = login
+                target_gid = u.get("subject_gid")
+                break
+        if target_login is None:
+            return False, "Пользователь не найден."
+        if target_gid:
+            has_facts = any(f["gid"] == target_gid for f in self.facts)
+            has_files = any(f["owner_gid"] == target_gid for f in self.files.values())
+            if has_facts or has_files:
+                return False, "У пользователя уже есть факты или файлы — вместо удаления используйте блокировку (BLOCKED)."
+            self.subjects.pop(target_gid, None)
+        self.users.pop(target_login, None)
+        return True, "Учётная запись удалена."
+
+    def _inmem_blind_introspect(self, principal: HumanPrincipal, event_id: UUID | None) -> dict[str, Any]:
+        local_id: str | None = None
+        ev_roles: list[str] = []
+        if event_id is not None:
+            if principal.subject_gid is not None:
+                local_id = self.rev_id_map.get((event_id, principal.subject_gid))
+            ev_roles = sorted(
+                r["role_code"]
+                for r in self.event_roles
+                if r["event_id"] == event_id and r["user_id"] == principal.user_id
+            )
+        return {
+            "active": True,
+            "local_id": local_id,
+            "global_roles": sorted(principal.global_roles),
+            "event_roles": ev_roles,
+        }
+
+    async def introspect_session_for_module(
+        self, session_id: UUID, module_id: str, event_id: UUID | None = None
+    ) -> dict[str, Any]:
+        """Return blind roles/local_id for an active in-memory session."""
+        principal = await self.resolve_session(session_id)
+        if principal is None:
+            return {"active": False, "local_id": None, "global_roles": [], "event_roles": []}
+        return self._inmem_blind_introspect(principal, event_id)
+
+    async def issue_sso_ticket(self, user_id: UUID, module_id: str, ttl_seconds: int = 30) -> str:
+        """Mint an in-memory 30-second single-use SSO ticket."""
+        ticket = "sso_" + secrets.token_urlsafe(24)
+        self.sso_tickets[ticket] = {
+            "user_id": user_id,
+            "module_id": module_id,
+            "expires_at": datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds),
+            "used": False,
+        }
+        return ticket
+
+    async def exchange_sso_ticket(
+        self, ticket: str, module_id: str, event_id: UUID | None = None
+    ) -> dict[str, Any]:
+        """Consume a single-use in-memory SSO ticket."""
+        entry = self.sso_tickets.get(ticket)
+        if (
+            not entry
+            or entry["used"]
+            or entry["module_id"] != module_id
+            or entry["expires_at"] <= datetime.now(timezone.utc)
+        ):
+            return {"active": False, "local_id": None, "global_roles": [], "event_roles": []}
+        entry["used"] = True
+        for u in self.users.values():
+            if u["user_id"] == entry["user_id"] and u.get("status", "ACTIVE") == "ACTIVE":
+                g_roles = frozenset(u.get("global_roles") or ({u["role"]}))
+                principal = HumanPrincipal(
+                    user_id=u["user_id"],
+                    role=u["role"],
+                    subject_gid=u.get("subject_gid"),
+                    global_roles=g_roles,
+                )
+                return self._inmem_blind_introspect(principal, event_id)
+        return {"active": False, "local_id": None, "global_roles": [], "event_roles": []}
+
+
+    async def list_subjects_for_import(self) -> list[dict[str, Any]]:
+        """Return in-memory candidate list for tabular import matching."""
+        login_by_gid = {u.get("subject_gid"): login for login, u in self.users.items() if u.get("subject_gid")}
+        out: list[dict[str, Any]] = []
+        for gid, s in self.subjects.items():
+            if s.get("merged_into_gid"):
+                continue
+            out.append(
+                {
+                    "gid": gid,
+                    "login": login_by_gid.get(gid, ""),
+                    "full_name": s.get("full_name", "") or login_by_gid.get(gid, ""),
+                    "grade": s.get("grade"),
+                    "region": s.get("region"),
+                }
+            )
+        return out
+
+    async def record_import_batch(
+        self,
+        event_id: UUID | None,
+        field_key: str,
+        filename: str,
+        total_rows: int,
+        matched_rows: int,
+        rejected_rows: int,
+        created_by: UUID | None,
+    ) -> UUID:
+        """Record an in-memory import batch."""
+        bid = uuid4()
+        self.import_batches.insert(
+            0,
+            {
+                "batch_id": bid,
+                "event_id": event_id,
+                "field_key": field_key,
+                "filename": filename,
+                "total_rows": total_rows,
+                "matched_rows": matched_rows,
+                "rejected_rows": rejected_rows,
+                "created_by": created_by,
+                "created_at": datetime.now(timezone.utc),
+            },
+        )
+        return bid
+
+    async def list_import_batches(self) -> list[dict[str, Any]]:
+        """List in-memory import batches newest first."""
+        return list(self.import_batches[:30])
+
+    async def select_camp_by_rating(
+        self, event_id: UUID, metric_key: str, min_score: float, grade_filter: int | None = None
+    ) -> int:
+        """Select in-memory subjects whose latest fact on metric_key >= min_score."""
+        latest_by_gid: dict[UUID, Any] = {}
+        for f in self.facts:
+            if f["field_key"] == metric_key:
+                latest_by_gid[f["gid"]] = f["value"]
+        added = 0
+        for gid, val in latest_by_gid.items():
+            subj = self.subjects.get(gid)
+            if not subj or subj.get("merged_into_gid"):
+                continue
+            if grade_filter is not None and subj.get("grade") != grade_filter:
+                continue
+            try:
+                score = float(val)
+            except (TypeError, ValueError):
+                continue
+            if score < min_score:
+                continue
+            await self.manual_add_subject(event_id, gid)
+            if (event_id, gid) not in self.camp_applications:
+                self.camp_applications[(event_id, gid)] = {
+                    "event_id": event_id,
+                    "gid": gid,
+                    "status": "SELECTED",
+                    "selection_source": "rating",
+                    "questionnaire": {},
+                    "docs": {},
+                    "moderator_comment": "",
+                    "invited_at": None,
+                    "reminded_at": None,
+                    "updated_at": datetime.now(timezone.utc),
+                }
+                added += 1
+        return added
+
+    async def add_camp_application(self, event_id: UUID, gid: UUID, source: str = "manual") -> dict[str, Any]:
+        """Bind gid to camp event and ensure an in-memory camp application exists."""
+        lid = await self.manual_add_subject(event_id, gid)
+        if (event_id, gid) not in self.camp_applications:
+            self.camp_applications[(event_id, gid)] = {
+                "event_id": event_id,
+                "gid": gid,
+                "status": "SELECTED",
+                "selection_source": source,
+                "questionnaire": {},
+                "docs": {},
+                "moderator_comment": "",
+                "invited_at": None,
+                "reminded_at": None,
+                "updated_at": datetime.now(timezone.utc),
+            }
+        return {"event_id": event_id, "local_id": lid, "status": self.camp_applications[(event_id, gid)]["status"]}
+
+    async def list_camp_applications(self, event_id: UUID) -> list[dict[str, Any]]:
+        """List in-memory camp applications keyed by local_id (no gid)."""
+        out: list[dict[str, Any]] = []
+        for (eid, gid), app in self.camp_applications.items():
+            if eid != event_id:
+                continue
+            lid = self.rev_id_map.get((event_id, gid)) or await self.manual_add_subject(event_id, gid)
+            subj = self.subjects.get(gid, {})
+            out.append(
+                {
+                    "local_id": lid,
+                    "display_label": subj.get("full_name") or lid,
+                    "grade": subj.get("grade"),
+                    "region": subj.get("region"),
+                    "status": app["status"],
+                    "selection_source": app["selection_source"],
+                    "questionnaire": dict(app["questionnaire"]),
+                    "docs": dict(app["docs"]),
+                    "moderator_comment": app["moderator_comment"],
+                    "invited_at": app["invited_at"],
+                    "reminded_at": app["reminded_at"],
+                }
+            )
+        return out
+
+    async def get_my_camp_application(self, event_id: UUID, gid: UUID) -> dict[str, Any] | None:
+        """Fetch student's own in-memory camp application."""
+        app = self.camp_applications.get((event_id, gid))
+        if not app:
+            return None
+        ev = self.events.get(event_id, {})
+        return {
+            "event_id": event_id,
+            "title": ev.get("title", "Сборы"),
+            "status": app["status"],
+            "questionnaire": dict(app["questionnaire"]),
+            "docs": dict(app["docs"]),
+            "moderator_comment": app["moderator_comment"],
+        }
+
+    async def send_camp_invitations(self, event_id: UUID, portal_url: str, deadline_text: str) -> int:
+        """Transition SELECTED -> INVITED and record camp_invite tickets."""
+        ev_title = self.events.get(event_id, {}).get("title", "Сборы")
+        sent = 0
+        for (eid, gid), app in self.camp_applications.items():
+            if eid == event_id and app["status"] == "SELECTED":
+                app["status"] = "INVITED"
+                app["invited_at"] = datetime.now(timezone.utc)
+                app["updated_at"] = datetime.now(timezone.utc)
+                self.delivery_ticket_rows.append(
+                    {
+                        "gid": gid,
+                        "event_id": event_id,
+                        "template_id": "camp_invite",
+                        "flat_vars": {"event_title": ev_title, "portal_url": portal_url, "deadline_text": deadline_text},
+                    }
+                )
+                sent += 1
+        return sent
+
+    async def send_camp_reminders(self, event_id: UUID, stale_hours: int, portal_url: str) -> int:
+        """Transition stale INVITED -> REMINDED and record camp_reminder tickets."""
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=max(0, stale_hours))
+        ev_title = self.events.get(event_id, {}).get("title", "Сборы")
+        sent = 0
+        for (eid, gid), app in self.camp_applications.items():
+            if eid == event_id and app["status"] == "INVITED" and (app["invited_at"] is None or app["invited_at"] <= cutoff):
+                app["status"] = "REMINDED"
+                app["reminded_at"] = datetime.now(timezone.utc)
+                app["updated_at"] = datetime.now(timezone.utc)
+                self.delivery_ticket_rows.append(
+                    {
+                        "gid": gid,
+                        "event_id": event_id,
+                        "template_id": "camp_reminder",
+                        "flat_vars": {"event_title": ev_title, "portal_url": portal_url, "hours_left": f"{stale_hours} ч."},
+                    }
+                )
+                sent += 1
+        return sent
+
+    async def submit_camp_student_data(
+        self,
+        event_id: UUID,
+        gid: UUID,
+        action: str,
+        questionnaire: dict[str, Any],
+        docs: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Update student's in-memory camp application."""
+        app = self.camp_applications.get((event_id, gid))
+        if not app:
+            return None
+        app["status"] = "DECLINED" if action == "decline" else "DOCS_UPLOADED"
+        app["questionnaire"] = dict(questionnaire)
+        app["docs"] = dict(docs)
+        app["updated_at"] = datetime.now(timezone.utc)
+        return await self.get_my_camp_application(event_id, gid)
+
+    async def moderate_camp_application(
+        self, event_id: UUID, local_id: str, decision: str, comment: str, portal_url: str
+    ) -> dict[str, Any] | None:
+        """Approve (CONFIRMED) or reject (DOCS_REJECTED) in-memory camp application."""
+        gid = await self.resolve_gid(event_id, local_id)
+        if gid is None or (event_id, gid) not in self.camp_applications:
+            return None
+        app = self.camp_applications[(event_id, gid)]
+        new_status = "CONFIRMED" if decision == "approve" else "DOCS_REJECTED"
+        app["status"] = new_status
+        app["moderator_comment"] = comment.strip()
+        app["updated_at"] = datetime.now(timezone.utc)
+        ev_title = self.events.get(event_id, {}).get("title", "Сборы")
+        tpl = "camp_confirmed" if decision == "approve" else "camp_docs_rejected"
+        vars_map = {"event_title": ev_title, "portal_url": portal_url}
+        if decision != "approve":
+            vars_map["comment"] = comment.strip() or "Проверьте документы."
+        self.delivery_ticket_rows.append({"gid": gid, "event_id": event_id, "template_id": tpl, "flat_vars": vars_map})
+        return {"local_id": local_id, "status": new_status}
+
+
+    async def promote_academic_year(self) -> dict[str, int]:
+        """Advance in-memory active student grades by +1 and graduate 11th graders."""
+        promoted = 0
+        graduated = 0
+        for s in self.subjects.values():
+            if s.get("merged_into_gid") or s.get("status", "ACTIVE") != "ACTIVE":
+                continue
+            g = s.get("grade")
+            if g is None:
+                continue
+            if g >= 11:
+                s["status"] = "GRADUATED"
+                graduated += 1
+            elif g < 11:
+                s["grade"] = g + 1
+                promoted += 1
+        return {"promoted": promoted, "graduated": graduated}

@@ -1,0 +1,54 @@
+module_id: "camp"
+version: "1.0.0"
+display_name: "Учебные сборы (отбор, анкета, документы)"
+
+event_roles:
+  - role_code: "EVENT_ORGANIZER"
+    title: "Организатор сборов"
+    inherits_from_global: ["SYSTEM_ADMIN"]
+    can_write_facts: true
+    can_view_pii_files: true
+  - role_code: "DOC_MODERATOR"
+    title: "Модератор документов сборов"
+    inherits_from_global: ["STAFF_MODERATOR", "SYSTEM_ADMIN"]
+    can_write_facts: true
+    can_view_pii_files: true
+  - role_code: "TEAM_LEADER"
+    title: "Руководитель команды / сопровождающий"
+    inherits_from_global: []
+    can_write_facts: false
+    can_view_pii_files: false
+
+cohort_read:
+  allowed_filters: ["core.grade", "core.region"]
+  returned_fields: ["core.grade", "core.region"]
+
+facts_write:
+  metrics:
+    - key: "mod.camp.status"
+      data_type: "enum"
+      visibility: "public_to_modules"
+      visible_to_subject: true
+      description: "Статус участия в сборах (SELECTED/INVITED/REMINDED/DOCS_UPLOADED/CONFIRMED/DECLINED)"
+    - key: "mod.camp.docs_verified"
+      data_type: "bool"
+      visibility: "public_to_modules"
+      visible_to_subject: true
+      description: "Комплект документов для сборов проверен и одобрен"
+
+drivers:
+  notifications:
+    allowed_templates: ["camp_invite", "camp_reminder", "camp_docs_rejected", "camp_confirmed"]
+  files:
+    allow_classes: ["pii_vault", "event_ttl"]
+    ttl_days: 365
+  blanks:
+    allow_render: true
+
+events:
+  subscribe: []
+  publish: ["module.camp.confirmed"]
+
+forms:
+  - form_id: "camp_reg"
+    schema_file: "forms/camp_reg.json"

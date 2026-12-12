@@ -2,22 +2,38 @@
 
 from __future__ import annotations
 
+import html
 import json
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 from uuid import UUID
 
 import yaml
-from fastapi import APIRouter, Cookie, Depends, Form, HTTPException, Request, status
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import APIRouter, Cookie, Depends, File, Form, HTTPException, Request, UploadFile, status
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from src.core.db import CoreStore, HumanPrincipal
 from src.core.log_port import LogPortEmitter
+from src.core.importer import build_rejected_csv, match_rows_to_subjects, parse_tabular_bytes
 from src.ui.form_renderer import render_form_html
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+
+KNOWN_GLOBAL_ROLES: list[str] = [
+    "STUDENT",
+    "PARENT",
+    "TEAM_LEADER",
+    "JURY",
+    "JURY_CHAIR",
+    "EVENT_ORGANIZER",
+    "LEADER_MODERATOR",
+    "VENUE_ADMIN",
+    "SUPPORT",
+    "SYSTEM_ADMIN",
+]
 
 
 def _is_admin(human: HumanPrincipal) -> bool:
@@ -28,12 +44,41 @@ def _is_support(human: HumanPrincipal) -> bool:
     return "SUPPORT" in human.global_roles or human.role == "SUPPORT"
 
 
+def _is_safe_app_url(url: str) -> bool:
+    """Allow only relative paths (/...) or http(s) URLs for external nav_apps."""
+    raw = url.strip()
+    if raw.startswith("/") and not raw.startswith("//"):
+        return True
+    parsed = urlparse(raw)
+    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+
+def _visible_nav_apps(site: dict[str, Any], human: HumanPrincipal | None) -> list[dict[str, Any]]:
+    """Filter configured external nav_apps by the current user's roles."""
+    apps = site.get("nav_apps") or []
+    if not human:
+        return []
+    if _is_admin(human):
+        return list(apps)
+    user_roles = set(human.global_roles) | {human.role}
+    visible: list[dict[str, Any]] = []
+    for app in apps:
+        req = app.get("required_roles") or []
+        if not req or user_roles.intersection(req):
+            visible.append(app)
+    return visible
+
+
 def build_ui_router(
-    store: CoreStore, log_port: LogPortEmitter, cookie_secure: bool = True
+    store: CoreStore,
+    log_port: LogPortEmitter,
+    cookie_secure: bool = True,
+    cookie_domain: str | None = None,
 ) -> APIRouter:
     """Create SSR/HTMX portal router bound to CoreStore and LogPortEmitter."""
     router = APIRouter(include_in_schema=False)
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+    rejected_batches: dict[str, bytes] = {}
 
     async def current_human_optional(
         olympiad_session: str | None = Cookie(default=None),
@@ -64,10 +109,18 @@ def build_ui_router(
         rendered = templates.get_template(template_name).render(context)
         return HTMLResponse(content=rendered, status_code=status_code)
 
-    def _ctx(request: Request, human: HumanPrincipal | None, active_nav: str = "", **extra: Any) -> dict[str, Any]:
+    async def _ctx(
+        request: Request,
+        human: HumanPrincipal | None,
+        active_nav: str = "",
+        **extra: Any,
+    ) -> dict[str, Any]:
+        site = await store.get_site_settings()
         return {
             "request": request,
             "human": human,
+            "site": site,
+            "visible_nav_apps": _visible_nav_apps(site, human),
             "is_admin": _is_admin(human) if human else False,
             "is_support": _is_support(human) if human else False,
             "active_nav": active_nav,
@@ -86,7 +139,7 @@ def build_ui_router(
     @router.get("/login", response_class=HTMLResponse)
     async def login_page(request: Request) -> HTMLResponse:
         """Render portal login page."""
-        return _render("login.html", _ctx(request, None, error=None))
+        return _render("login.html", await _ctx(request, None, active_nav="login", error=None))
 
     @router.post("/login")
     async def login_submit(
@@ -100,7 +153,7 @@ def build_ui_router(
             log_port.emit(f"login:{login}", "auth.login_ui", "core.users", "DENY")
             return _render(
                 "login.html",
-                _ctx(request, None, error="Неверный логин или пароль."),
+                await _ctx(request, None, active_nav="login", error="Неверный логин, пароль или учётная запись не активна."),
                 status_code=status.HTTP_401_UNAUTHORIZED,
             )
         principal, session_id, _exp = res
@@ -113,6 +166,7 @@ def build_ui_router(
             httponly=True,
             samesite="lax",
             secure=cookie_secure,
+            domain=cookie_domain,
         )
         return resp
 
@@ -120,14 +174,88 @@ def build_ui_router(
     async def logout() -> RedirectResponse:
         """Clear session cookie and redirect to /login."""
         resp = RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
-        resp.delete_cookie("olympiad_session")
+        resp.delete_cookie("olympiad_session", domain=cookie_domain)
         return resp
+
+    @router.get("/register", response_class=HTMLResponse)
+    async def register_page(request: Request, invite: str = "") -> HTMLResponse:
+        """Render self-registration / invite-registration page."""
+        return _render(
+            "register.html",
+            await _ctx(request, None, active_nav="register", invite_code=invite.strip(), error=None, success=None),
+        )
+
+    @router.post("/register", response_class=HTMLResponse)
+    async def register_submit(
+        request: Request,
+        login: str = Form(...),
+        password: str = Form(...),
+        grade: str = Form(default=""),
+        region: str = Form(default=""),
+        invite_code: str = Form(default=""),
+    ) -> HTMLResponse:
+        """Process registration form obeying site registration_mode and invite constraints."""
+        parsed_grade: int | None = None
+        if grade.strip():
+            try:
+                parsed_grade = int(grade.strip())
+            except ValueError:
+                return _render(
+                    "register.html",
+                    await _ctx(
+                        request,
+                        None,
+                        active_nav="register",
+                        invite_code=invite_code.strip(),
+                        error="Класс должен быть целым числом (например, 10).",
+                        success=None,
+                    ),
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+        res = await store.register_user(
+            login=login,
+            password=password,
+            grade=parsed_grade,
+            region=region.strip() or None,
+            invite_code=invite_code.strip() or None,
+        )
+        if not res["ok"]:
+            log_port.emit(f"login:{login}", "auth.register", "core.users", "DENY", {"reason": res["error"]})
+            return _render(
+                "register.html",
+                await _ctx(
+                    request,
+                    None,
+                    active_nav="register",
+                    invite_code=invite_code.strip(),
+                    error=res["error"],
+                    success=None,
+                ),
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        log_port.emit(
+            f"user:{res['user_id']}",
+            "auth.register",
+            "core.users",
+            "ALLOW",
+            {"status": res["status"], "role": res["role"]},
+        )
+        msg = (
+            "Заявка на регистрацию отправлена. Учётная запись заработает после одобрения администратором."
+            if res["status"] == "PENDING"
+            else "Учётная запись создана! Теперь можно войти на портал."
+        )
+        return _render(
+            "register.html",
+            await _ctx(request, None, active_nav="register", invite_code="", error=None, success=msg),
+            status_code=status.HTTP_201_CREATED,
+        )
 
     @router.get("/me", response_class=HTMLResponse)
     async def me_page(
         request: Request, human: HumanPrincipal | None = Depends(current_human_optional)
     ) -> Any:
-        """Render Student Personal Cabinet (own visible fields, events, and declarative forms)."""
+        """Render Student Personal Cabinet (own visible fields, events, forms, and parent invite)."""
         if human is None:
             return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
         profile_data = (
@@ -144,7 +272,30 @@ def build_ui_router(
                 forms.append({"display_name": m["display_name"], "form_id": f["form_id"]})
         return _render(
             "me.html",
-            _ctx(request, human, active_nav="me", profile=profile, my_events=my_events, forms=forms),
+            await _ctx(request, human, active_nav="me", profile=profile, my_events=my_events, forms=forms),
+        )
+
+    @router.post("/me/parent-invite", response_class=HTMLResponse)
+    async def me_create_parent_invite(human: HumanPrincipal = Depends(require_ui_human)) -> HTMLResponse:
+        """HTMX endpoint: generate a 24h single-use invite link to bind a parent account automatically."""
+        if human.subject_gid is None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No subject profile bound")
+        inv = await store.create_invite(
+            label="Приглашение родителя",
+            preset_global_role="PARENT",
+            preset_event_id=None,
+            preset_event_role=None,
+            max_uses=1,
+            requires_approval=False,
+            expires_hours=24,
+            created_by=human.user_id,
+            link_to_subject_gid=human.subject_gid,
+            link_relation_type="PARENT_OF",
+        )
+        log_port.emit(f"user:{human.user_id}", "invites.parent_create", inv["code"], "ALLOW")
+        return HTMLResponse(
+            f"Одноразовая ссылка для родителя (действует 24 часа): "
+            f"<code>/register?invite={inv['code']}</code>"
         )
 
     @router.get("/me/forms/{form_id}", response_class=HTMLResponse)
@@ -173,8 +324,233 @@ def build_ui_router(
         catalog = await store.list_field_catalog()
         return _render(
             "admin.html",
-            _ctx(request, human, active_nav="admin", events=events, modules=modules, catalog=catalog),
+            await _ctx(request, human, active_nav="admin", events=events, modules=modules, catalog=catalog),
         )
+
+    @router.get("/admin/settings", response_class=HTMLResponse)
+    async def admin_settings_page(
+        request: Request,
+        saved: str = "",
+        human: HumanPrincipal | None = Depends(current_human_optional),
+    ) -> Any:
+        """Render Site Settings & External Layer-3 Services console (ADMIN only)."""
+        if human is None:
+            return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        modules = await store.list_modules()
+        return _render(
+            "admin_settings.html",
+            await _ctx(
+                request,
+                human,
+                active_nav="admin_settings",
+                saved=bool(saved),
+                modules=modules,
+                known_roles=KNOWN_GLOBAL_ROLES,
+            ),
+        )
+
+    @router.post("/admin/settings")
+    async def admin_settings_save(
+        site_title: str = Form(...),
+        site_subtitle: str = Form(default=""),
+        support_contact: str = Form(default=""),
+        registration_mode: str = Form(default="closed"),
+        announcement_banner: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Persist core portal settings (title, subtitle, registration mode, banner, support contact)."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        if registration_mode not in {"closed", "invite_only", "open"}:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid registration_mode")
+        await store.update_site_settings(
+            {
+                "site_title": site_title.strip() or "Олимпиадная система",
+                "site_subtitle": site_subtitle.strip(),
+                "support_contact": support_contact.strip(),
+                "registration_mode": registration_mode,
+                "announcement_banner": announcement_banner.strip(),
+            }
+        )
+        log_port.emit(
+            f"user:{human.user_id}",
+            "settings.update",
+            "core.site_settings",
+            "ALLOW",
+            {"registration_mode": registration_mode},
+        )
+        return RedirectResponse("/admin/settings?saved=1", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.post("/admin/settings/apps/add")
+    async def admin_add_external_app(
+        app_id: str = Form(...),
+        title: str = Form(...),
+        url: str = Form(...),
+        required_roles: str = Form(default=""),
+        open_in_new_tab: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Add or update an external Layer-3 service link in the portal navbar."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        clean_id = app_id.strip()
+        clean_url = url.strip()
+        if not clean_id or not _is_safe_app_url(clean_url):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid app_id or URL")
+        roles = [r.strip().upper() for r in required_roles.split(",") if r.strip()]
+        site = await store.get_site_settings()
+        apps = [a for a in (site.get("nav_apps") or []) if a.get("app_id") != clean_id]
+        apps.append(
+            {
+                "app_id": clean_id,
+                "title": title.strip() or clean_id,
+                "url": clean_url,
+                "required_roles": roles,
+                "open_in_new_tab": bool(open_in_new_tab),
+            }
+        )
+        await store.update_site_settings({"nav_apps": apps})
+        log_port.emit(f"user:{human.user_id}", "settings.nav_app_add", clean_id, "ALLOW", {"url": clean_url})
+        return RedirectResponse("/admin/settings?saved=1", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.post("/admin/settings/apps/{app_id}/delete")
+    async def admin_delete_external_app(
+        app_id: str,
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Remove an external service link from the portal navbar."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        site = await store.get_site_settings()
+        apps = [a for a in (site.get("nav_apps") or []) if a.get("app_id") != app_id]
+        await store.update_site_settings({"nav_apps": apps})
+        log_port.emit(f"user:{human.user_id}", "settings.nav_app_delete", app_id, "ALLOW")
+        return RedirectResponse("/admin/settings?saved=1", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.get("/admin/users", response_class=HTMLResponse)
+    async def admin_users_page(
+        request: Request,
+        msg: str = "",
+        human: HumanPrincipal | None = Depends(current_human_optional),
+    ) -> Any:
+        """Render Invites & User Lifecycle Management page (ADMIN only)."""
+        if human is None:
+            return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        invites = await store.list_invites()
+        users = await store.list_users_admin()
+        events = await store.list_events()
+        return _render(
+            "admin_users.html",
+            await _ctx(
+                request,
+                human,
+                active_nav="admin_users",
+                invites=invites,
+                users=users,
+                events=events,
+                known_roles=KNOWN_GLOBAL_ROLES,
+                msg=msg,
+            ),
+        )
+
+    @router.post("/admin/invites/create")
+    async def admin_create_invite(
+        label: str = Form(default=""),
+        preset_global_role: str = Form(default="STUDENT"),
+        preset_event_id: str = Form(default=""),
+        max_uses: str = Form(default=""),
+        expires_hours: str = Form(default="72"),
+        requires_approval: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Create a single-use or multi-use invite link (ADMIN only)."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        ev_uuid = UUID(preset_event_id) if preset_event_id.strip() else None
+        max_u = int(max_uses.strip()) if max_uses.strip() else None
+        exp_h = int(expires_hours.strip()) if expires_hours.strip() else None
+        inv = await store.create_invite(
+            label=label,
+            preset_global_role=preset_global_role.strip() or "STUDENT",
+            preset_event_id=ev_uuid,
+            preset_event_role=None,
+            max_uses=max_u,
+            requires_approval=bool(requires_approval),
+            expires_hours=exp_h,
+            created_by=human.user_id,
+        )
+        log_port.emit(
+            f"user:{human.user_id}",
+            "invites.create",
+            inv["code"],
+            "ALLOW",
+            {"role": preset_global_role, "max_uses": max_u},
+        )
+        return RedirectResponse("/admin/users?msg=Инвайт+создан", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.post("/admin/invites/{code}/revoke")
+    async def admin_revoke_invite(code: str, human: HumanPrincipal = Depends(require_ui_human)) -> RedirectResponse:
+        """Revoke an active invite code immediately."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        await store.revoke_invite(code)
+        log_port.emit(f"user:{human.user_id}", "invites.revoke", code, "ALLOW")
+        return RedirectResponse("/admin/users?msg=Инвайт+отозван", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.post("/admin/users/{user_id}/status")
+    async def admin_set_user_status(
+        user_id: UUID,
+        status_val: str = Form(...),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Approve (ACTIVE) or block (BLOCKED) a user account."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        if status_val not in {"ACTIVE", "PENDING", "BLOCKED"}:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid status")
+        if user_id == human.user_id and status_val != "ACTIVE":
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot block yourself")
+        await store.set_user_status(user_id, status_val)
+        log_port.emit(f"user:{human.user_id}", "users.status", str(user_id), "ALLOW", {"status": status_val})
+        return RedirectResponse("/admin/users?msg=Статус+обновлён", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.post("/admin/users/{user_id}/role")
+    async def admin_update_user_role(
+        user_id: UUID,
+        role_code: str = Form(...),
+        action: str = Form(default="add"),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Add or remove a global role for a user."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        await store.set_user_global_role(user_id, role_code.strip(), action)
+        log_port.emit(
+            f"user:{human.user_id}",
+            "users.role",
+            str(user_id),
+            "ALLOW",
+            {"role_code": role_code, "action": action},
+        )
+        return RedirectResponse("/admin/users?msg=Роли+обновлены", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.post("/admin/users/{user_id}/delete")
+    async def admin_delete_user(
+        user_id: UUID,
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Delete a clean user account with zero facts/files (otherwise instruct to BLOCK)."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        if user_id == human.user_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot delete yourself")
+        ok, info = await store.delete_user_if_clean(user_id)
+        log_port.emit(f"user:{human.user_id}", "users.delete", str(user_id), "ALLOW" if ok else "DENY")
+        return RedirectResponse(f"/admin/users?msg={info}", status_code=status.HTTP_303_SEE_OTHER)
 
     @router.post("/admin/events/create")
     async def admin_create_event(
@@ -203,7 +579,7 @@ def build_ui_router(
         log_port.emit(f"user:{human.user_id}", "events.freeze", str(event_id), "ALLOW", {"via": "ui"})
         full_events = [e for e in await store.list_events() if e["event_id"] == event_id]
         row_ev = full_events[0] if full_events else ev
-        return _render("partials/event_row.html", _ctx(request, human, ev=row_ev))
+        return _render("partials/event_row.html", await _ctx(request, human, ev=row_ev))
 
     @router.post("/admin/events/{event_id}/audit-level", response_class=HTMLResponse)
     async def admin_audit_level(
@@ -225,7 +601,7 @@ def build_ui_router(
         )
         full_events = [e for e in await store.list_events() if e["event_id"] == event_id]
         row_ev = full_events[0] if full_events else ev
-        return _render("partials/event_row.html", _ctx(request, human, ev=row_ev))
+        return _render("partials/event_row.html", await _ctx(request, human, ev=row_ev))
 
     @router.get("/admin/search", response_class=HTMLResponse)
     async def admin_search_partial(
@@ -238,7 +614,7 @@ def build_ui_router(
         events = await store.list_events()
         return _render(
             "partials/search_results.html",
-            _ctx(request, human, hits=hits, events=events),
+            await _ctx(request, human, hits=hits, events=events),
         )
 
     @router.post("/admin/manual-add", response_class=HTMLResponse)
@@ -255,6 +631,7 @@ def build_ui_router(
         if gid is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Expired pick_uid")
         lid = await store.manual_add_subject(event_id, gid)
+        await store.add_camp_application(event_id, gid, source="manual")
         log_port.emit(
             f"user:{human.user_id}", "cohort.manual_add", str(event_id), "ALLOW", {"local_id": lid, "reason": reason}
         )
@@ -303,7 +680,436 @@ def build_ui_router(
         }
         yaml_text = yaml.safe_dump(manifest, allow_unicode=True, sort_keys=False)
         return _render(
-            "partials/manifest_preview.html", _ctx(request, human, yaml_text=yaml_text)
+            "partials/manifest_preview.html", await _ctx(request, human, yaml_text=yaml_text)
         )
+
+
+    # --- Wave 7: Tabular Results Import (/admin/import) ---
+
+    @router.get("/admin/import", response_class=HTMLResponse)
+    async def admin_import_page(
+        request: Request, human: HumanPrincipal | None = Depends(current_human_optional)
+    ) -> Any:
+        """Render tabular results import console (CSV/XLSX) with batch history (ADMIN only)."""
+        if human is None:
+            return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        events = await store.list_events()
+        batches = await store.list_import_batches()
+        return _render(
+            "admin_import.html",
+            await _ctx(
+                request,
+                human,
+                active_nav="admin_import",
+                events=events,
+                batches=batches,
+                summary=None,
+                rejected_preview=[],
+                error=None,
+            ),
+        )
+
+    @router.post("/admin/import", response_class=HTMLResponse)
+    async def admin_import_upload(
+        request: Request,
+        event_id: UUID = Form(...),
+        field_key: str = Form(...),
+        file: UploadFile = File(...),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> HTMLResponse:
+        """Parse uploaded CSV/XLSX, match subjects, write valid facts, and store rejected rows CSV."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        filename = file.filename or "upload.csv"
+        raw_bytes = await file.read()
+        events = await store.list_events()
+        try:
+            headers, rows = parse_tabular_bytes(filename, raw_bytes)
+        except Exception as exc:
+            batches = await store.list_import_batches()
+            return _render(
+                "admin_import.html",
+                await _ctx(
+                    request,
+                    human,
+                    active_nav="admin_import",
+                    events=events,
+                    batches=batches,
+                    summary=None,
+                    rejected_preview=[],
+                    error=f"Не удалось прочитать файл: {exc}",
+                ),
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        candidates = await store.list_subjects_for_import()
+        match_res = match_rows_to_subjects(rows, candidates)
+        clean_key = field_key.strip()
+        for item in match_res.matched:
+            await store.manual_add_subject(event_id, item["gid"])
+            await store.write_fact(
+                gid=item["gid"],
+                event_id=event_id,
+                field_key=clean_key,
+                value=item["value"],
+                idempotency_key=f"import-{event_id}-{clean_key}-{item['gid']}-{item['value']}",
+                created_by=f"admin:{human.user_id}",
+            )
+
+        batch_id = await store.record_import_batch(
+            event_id=event_id,
+            field_key=clean_key,
+            filename=filename,
+            total_rows=match_res.total_rows,
+            matched_rows=len(match_res.matched),
+            rejected_rows=len(match_res.rejected),
+            created_by=human.user_id,
+        )
+        if match_res.rejected:
+            rejected_batches[str(batch_id)] = build_rejected_csv(headers, match_res.rejected)
+
+        log_port.emit(
+            f"user:{human.user_id}",
+            "import.results",
+            str(event_id),
+            "ALLOW",
+            {"field_key": clean_key, "matched": len(match_res.matched), "rejected": len(match_res.rejected)},
+        )
+        batches = await store.list_import_batches()
+        preview = [
+            {
+                "label": " | ".join(f"{k}={v}" for k, v in r.items() if k != "error_reason" and v),
+                "error_reason": r["error_reason"],
+            }
+            for r in match_res.rejected[:25]
+        ]
+        summary = {
+            "batch_id": str(batch_id),
+            "filename": filename,
+            "total_rows": match_res.total_rows,
+            "matched_rows": len(match_res.matched),
+            "rejected_rows": len(match_res.rejected),
+        }
+        return _render(
+            "admin_import.html",
+            await _ctx(
+                request,
+                human,
+                active_nav="admin_import",
+                events=events,
+                batches=batches,
+                summary=summary,
+                rejected_preview=preview,
+                error=None,
+            ),
+        )
+
+    @router.get("/admin/import/rejected/{batch_id}")
+    async def admin_import_download_rejected(
+        batch_id: str, human: HumanPrincipal = Depends(require_ui_human)
+    ) -> Response:
+        """Download rejected rows CSV with error_reason column for a completed import batch."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        csv_bytes = rejected_batches.get(batch_id)
+        if csv_bytes is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Rejected CSV batch not found")
+        return Response(
+            content=csv_bytes,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="rejected_{batch_id[:8]}.csv"'},
+        )
+
+    # --- Wave 7: Training Camp Lifecycle (/admin/camps/{event_id} & /me/camps/{event_id}) ---
+
+    @router.get("/admin/camps/{event_id}", response_class=HTMLResponse)
+    async def admin_camp_page(
+        request: Request,
+        event_id: UUID,
+        msg: str = "",
+        human: HumanPrincipal | None = Depends(current_human_optional),
+    ) -> Any:
+        """Render Training Camp control console: rating selection, invitations, reminders, doc moderation."""
+        if human is None:
+            return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        events = await store.list_events()
+        ev = next((e for e in events if e["event_id"] == event_id), None)
+        if ev is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found")
+        apps = await store.list_camp_applications(event_id)
+        counts = {
+            st: sum(1 for a in apps if a["status"] == st)
+            for st in ("SELECTED", "INVITED", "REMINDED", "DOCS_UPLOADED", "DOCS_REJECTED", "CONFIRMED", "DECLINED")
+        }
+        return _render(
+            "admin_camp.html",
+            await _ctx(request, human, active_nav="admin", event=ev, apps=apps, counts=counts, msg=msg),
+        )
+
+    @router.post("/admin/camps/{event_id}/select-rating")
+    async def admin_camp_select_rating(
+        event_id: UUID,
+        metric_key: str = Form(...),
+        min_score: float = Form(...),
+        grade_filter: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Auto-select subjects meeting rating threshold into camp (SELECTED)."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        grade_int = int(grade_filter.strip()) if grade_filter.strip() else None
+        added = await store.select_camp_by_rating(event_id, metric_key.strip(), min_score, grade_int)
+        log_port.emit(
+            f"user:{human.user_id}",
+            "camp.select_rating",
+            str(event_id),
+            "ALLOW",
+            {"metric_key": metric_key, "min_score": min_score, "added": added},
+        )
+        return RedirectResponse(f"/admin/camps/{event_id}?msg=Отобрано+участников:+{added}", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.post("/admin/camps/{event_id}/invite")
+    async def admin_camp_send_invites(
+        request: Request,
+        event_id: UUID,
+        deadline_text: str = Form(default="в течение 72 часов"),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Transition SELECTED -> INVITED and enqueue delivery tickets."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        portal_url = f"{str(request.base_url).rstrip('/')}/me/camps/{event_id}"
+        count = await store.send_camp_invitations(event_id, portal_url, deadline_text.strip())
+        log_port.emit(f"user:{human.user_id}", "camp.invite", str(event_id), "ALLOW", {"count": count})
+        return RedirectResponse(f"/admin/camps/{event_id}?msg=Приглашений+поставлено+в+очередь:+{count}", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.post("/admin/camps/{event_id}/remind")
+    async def admin_camp_send_reminders(
+        request: Request,
+        event_id: UUID,
+        stale_hours: int = Form(default=48),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Remind invited participants who did not respond within stale_hours."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        portal_url = f"{str(request.base_url).rstrip('/')}/me/camps/{event_id}"
+        count = await store.send_camp_reminders(event_id, stale_hours, portal_url)
+        log_port.emit(f"user:{human.user_id}", "camp.remind", str(event_id), "ALLOW", {"count": count, "stale_hours": stale_hours})
+        return RedirectResponse(f"/admin/camps/{event_id}?msg=Напоминаний+поставлено+в+очередь:+{count}", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.post("/admin/camps/{event_id}/moderate")
+    async def admin_camp_moderate(
+        request: Request,
+        event_id: UUID,
+        local_id: str = Form(...),
+        decision: str = Form(...),
+        comment: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Approve (CONFIRMED) or reject (DOCS_REJECTED) camp documents by local_id."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        portal_url = f"{str(request.base_url).rstrip('/')}/me/camps/{event_id}"
+        res = await store.moderate_camp_application(event_id, local_id, decision, comment, portal_url)
+        if res is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Camp application not found")
+        log_port.emit(
+            f"user:{human.user_id}",
+            "camp.moderate",
+            str(event_id),
+            "ALLOW",
+            {"local_id": local_id, "status": res["status"]},
+        )
+        return RedirectResponse(f"/admin/camps/{event_id}?msg=Статус+обновлён:+{res['status']}", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.get("/admin/camps/{event_id}/export.csv")
+    async def admin_camp_export_csv(
+        event_id: UUID, human: HumanPrincipal = Depends(require_ui_human)
+    ) -> Response:
+        """Export camp roster CSV with anti-formula-injection protection."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        apps = await store.list_camp_applications(event_id)
+        rows = [
+            {
+                "local_id": a["local_id"],
+                "participant": a["display_label"],
+                "grade": a["grade"] or "",
+                "region": a["region"] or "",
+                "status": a["status"],
+                "source": a["selection_source"],
+                "tshirt": a["questionnaire"].get("tshirt_size", ""),
+                "dietary": a["questionnaire"].get("dietary_notes", ""),
+                "docs_count": sum(1 for v in a["docs"].values() if v),
+            }
+            for a in apps
+        ]
+        cols = ["local_id", "participant", "grade", "region", "status", "source", "tshirt", "dietary", "docs_count"]
+        csv_bytes = build_rejected_csv(cols[:-1], [{**row, "error_reason": row["docs_count"]} for row in rows]).replace(
+            b";error_reason", b";docs_count", 1
+        )
+        log_port.emit(f"user:{human.user_id}", "camp.export_csv", str(event_id), "ALLOW", {"rows": len(rows)})
+        return Response(
+            content=csv_bytes,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="camp_{str(event_id)[:8]}.csv"'},
+        )
+
+    @router.get("/me/camps/{event_id}", response_class=HTMLResponse)
+    async def me_camp_page(
+        request: Request,
+        event_id: UUID,
+        msg: str = "",
+        human: HumanPrincipal | None = Depends(current_human_optional),
+    ) -> Any:
+        """Render student's personal camp status, questionnaire, and documents checklist."""
+        if human is None:
+            return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
+        if human.subject_gid is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No subject profile")
+        app_data = await store.get_my_camp_application(event_id, human.subject_gid)
+        if app_data is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Вы не числитесь в списке этих сборов")
+        return _render(
+            "me_camp.html",
+            await _ctx(request, human, active_nav="me", app=app_data, msg=msg),
+        )
+
+    @router.post("/me/camps/{event_id}/submit")
+    async def me_camp_submit(
+        event_id: UUID,
+        action: str = Form(default="submit"),
+        tshirt_size: str = Form(default="M"),
+        dietary_notes: str = Form(default=""),
+        emergency_contact: str = Form(default=""),
+        doc_passport: str = Form(default=""),
+        doc_school: str = Form(default=""),
+        doc_medical: str = Form(default=""),
+        doc_consent: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Submit student's camp questionnaire/docs (DOCS_UPLOADED) or decline participation (DECLINED)."""
+        if human.subject_gid is None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No subject profile")
+        questionnaire = {
+            "tshirt_size": tshirt_size.strip(),
+            "dietary_notes": dietary_notes.strip(),
+            "emergency_contact": emergency_contact.strip(),
+        }
+        docs = {
+            "passport_scan": bool(doc_passport),
+            "school_cert": bool(doc_school),
+            "medical_cert": bool(doc_medical),
+            "parent_consent": bool(doc_consent),
+        }
+        res = await store.submit_camp_student_data(event_id, human.subject_gid, action, questionnaire, docs)
+        if res is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Camp application not found")
+        log_port.emit(f"user:{human.user_id}", "camp.student_submit", str(event_id), "ALLOW", {"status": res["status"]})
+        note = "Вы отказались от участия." if res["status"] == "DECLINED" else "Анкета и документы отправлены на проверку."
+        return RedirectResponse(f"/me/camps/{event_id}?msg={note}", status_code=status.HTTP_303_SEE_OTHER)
+
+
+    # --- Wave 8: Academic Year Promotion, Deadlines Calendar, Printable Attendance Sheet ---
+
+    @router.post("/admin/settings/deadlines/add")
+    async def admin_add_deadline(
+        due_date: str = Form(...),
+        title: str = Form(...),
+        url: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Add an upcoming deadline card shown to all students in /me."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        clean_url = url.strip()
+        if clean_url and not _is_safe_app_url(clean_url):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid deadline URL")
+        site = await store.get_site_settings()
+        deadlines = list(site.get("deadlines") or [])
+        deadlines.append({"due_date": due_date.strip(), "title": title.strip(), "url": clean_url})
+        await store.update_site_settings({"deadlines": deadlines})
+        log_port.emit(f"user:{human.user_id}", "settings.deadline_add", due_date.strip(), "ALLOW")
+        return RedirectResponse("/admin/settings?saved=1", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.post("/admin/settings/deadlines/{idx}/delete")
+    async def admin_delete_deadline(
+        idx: int, human: HumanPrincipal = Depends(require_ui_human)
+    ) -> RedirectResponse:
+        """Delete a deadline entry by index."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        site = await store.get_site_settings()
+        deadlines = list(site.get("deadlines") or [])
+        if 0 <= idx < len(deadlines):
+            deadlines.pop(idx)
+            await store.update_site_settings({"deadlines": deadlines})
+        return RedirectResponse("/admin/settings?saved=1", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.post("/admin/settings/promote-year")
+    async def admin_promote_academic_year(
+        confirm_text: str = Form(...),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Advance active student grades (+1) and graduate 11th graders (requires confirmation word)."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        if confirm_text.strip().upper() != "PROMOTE":
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Type PROMOTE to confirm")
+        res = await store.promote_academic_year()
+        log_port.emit(f"user:{human.user_id}", "subjects.promote_year", "core.subjects", "ALLOW", res)
+        return RedirectResponse(
+            f"/admin/settings?saved=1&promoted={res['promoted']}&graduated={res['graduated']}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+
+    @router.get("/admin/camps/{event_id}/attendance.html", response_class=HTMLResponse)
+    async def admin_camp_attendance_sheet(
+        event_id: UUID, human: HumanPrincipal = Depends(require_ui_human)
+    ) -> HTMLResponse:
+        """Render printable HTML attendance & accommodation sheet (escaped, zero raw gid)."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        events = await store.list_events()
+        ev = next((e for e in events if e["event_id"] == event_id), None)
+        if ev is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found")
+        apps = await store.list_camp_applications(event_id)
+        rows_html: list[str] = []
+        for idx, a in enumerate(apps, start=1):
+            rows_html.append(
+                f"<tr>"
+                f"<td>{idx}</td>"
+                f"<td><code>{html.escape(str(a['local_id']))}</code></td>"
+                f"<td><strong>{html.escape(str(a['display_label']))}</strong></td>"
+                f"<td>{html.escape(str(a['grade'] or '—'))}</td>"
+                f"<td>{html.escape(str(a['region'] or '—'))}</td>"
+                f"<td>{html.escape(str(a['status']))}</td>"
+                f"<td>{html.escape(str(a['questionnaire'].get('tshirt_size', '—')))}</td>"
+                f"<td>{html.escape(str(a['questionnaire'].get('dietary_notes', '—')))}</td>"
+                f"<td style='width:120px'></td>"
+                f"</tr>"
+            )
+        safe_title = html.escape(str(ev["title"]))
+        page = (
+            "<!DOCTYPE html><html lang='ru'><head><meta charset='utf-8'>"
+            f"<title>Ведомость явки — {safe_title}</title>"
+            "<style>body{font-family:sans-serif;padding:20px;color:#111}table{width:100%;border-collapse:collapse;font-size:12.5px}"
+            "th,td{border:1px solid #333;padding:6px 8px;text-align:left}th{background:#f1f5f9}"
+            "@media print{.no-print{display:none}}</style></head><body>"
+            f"<div class='no-print' style='margin-bottom:12px'><button onclick='window.print()'>Печать / Сохранить PDF</button> "
+            f"<a href='/admin/camps/{event_id}'>← Назад к сборам</a></div>"
+            f"<h2>Ведомость явки и расселения: {safe_title}</h2>"
+            "<table><thead><tr><th>№</th><th>Код</th><th>Участник</th><th>Класс</th><th>Регион</th>"
+            "<th>Статус</th><th>Футболка</th><th>Питание</th><th>Подпись / Явка</th></tr></thead>"
+            f"<tbody>{''.join(rows_html) or '<tr><td colspan=9>Список пуст</td></tr>'}</tbody></table></body></html>"
+        )
+        log_port.emit(f"user:{human.user_id}", "camp.attendance_sheet", str(event_id), "ALLOW", {"rows": len(apps)})
+        return HTMLResponse(page)
 
     return router

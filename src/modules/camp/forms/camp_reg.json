@@ -1,0 +1,69 @@
+{
+  "form_id": "camp_reg",
+  "version": "1.0",
+  "title": "Анкета участника учебных сборов",
+  "fields": [
+    {
+      "key": "dietary_notes",
+      "label": "Особенности питания и аллергии (если нет — напишите «нет»)",
+      "type": "text",
+      "target": "module",
+      "required": true
+    },
+    {
+      "key": "tshirt_size",
+      "label": "Размер футболки",
+      "type": "select",
+      "target": "module",
+      "required": true,
+      "options": ["XS", "S", "M", "L", "XL"]
+    },
+    {
+      "key": "pii.parent_phone",
+      "label": "Экстренный телефон родителя",
+      "type": "phone",
+      "target": "core_pii",
+      "required": true
+    },
+    {
+      "key": "passport_scan",
+      "label": "Скан паспорта / свидетельства о рождении",
+      "type": "file",
+      "target": "file_vault_pii",
+      "retention_policy": "profile_permanent",
+      "required": true,
+      "accept": ["pdf", "jpg", "png"],
+      "max_size_mb": 10
+    },
+    {
+      "key": "school_cert",
+      "label": "Справка из школы",
+      "type": "file",
+      "target": "file_vault_ttl",
+      "retention_policy": "event_tactical",
+      "required": true,
+      "accept": ["pdf", "jpg", "png"],
+      "max_size_mb": 10
+    },
+    {
+      "key": "medical_cert",
+      "label": "Медицинская справка (079/у или аналог)",
+      "type": "file",
+      "target": "file_vault_pii",
+      "retention_policy": "event_short",
+      "required": true,
+      "accept": ["pdf", "jpg", "png"],
+      "max_size_mb": 10
+    },
+    {
+      "key": "parent_consent",
+      "label": "Согласие родителя на участие и обработку ПДн",
+      "type": "file",
+      "target": "file_vault_pii",
+      "retention_policy": "legal_archive",
+      "required": true,
+      "accept": ["pdf", "jpg", "png"],
+      "max_size_mb": 10
+    }
+  ]
+}

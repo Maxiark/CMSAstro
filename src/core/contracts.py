@@ -257,3 +257,39 @@ class SubjectMergeResponse(StrictModel):
 
     status: Literal["MERGED"] = "MERGED"
     moved_facts: int
+
+
+class AuthIntrospectRequest(StrictModel):
+    """External Layer-3 service request to verify a browser session cookie without touching PII."""
+
+    session_cookie: str = Field(min_length=8, max_length=128)
+    event_id: UUID | None = None
+
+
+class AuthIntrospectResponse(StrictModel):
+    """Blind session identity returned to an external service (never exposes gid or PII)."""
+
+    active: bool
+    local_id: str | None = None
+    global_roles: list[str] = Field(default_factory=list)
+    event_roles: list[str] = Field(default_factory=list)
+
+
+class SsoTicketRequest(StrictModel):
+    """Authenticated human request to mint a short-lived single-use SSO ticket for an external module."""
+
+    module_id: str = Field(min_length=2, max_length=64)
+
+
+class SsoTicketResponse(StrictModel):
+    """Short-lived single-use SSO ticket handed to the browser for cross-domain redirect."""
+
+    ticket: str
+    expires_in_sec: int = 30
+
+
+class SsoExchangeRequest(StrictModel):
+    """External service request to exchange a one-time SSO ticket for blind user roles/local_id."""
+
+    ticket: str = Field(min_length=12, max_length=128)
+    event_id: UUID | None = None

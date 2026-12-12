@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% block title %}Импорт результатов — {{ site.site_title }}{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>Загрузка результатов испытаний (CSV / XLSX)</h2>
+  <p style="margin:0 0 12px;font-size:13px;color:var(--muted);">
+    Загрузите единую таблицу (CSV с разделителем <code>;</code> или <code>,</code>, либо Excel <code>.xlsx</code>).
+    Ожидаемые колонки: <code>ФИО</code> (или <code>login</code>), <code>Балл</code> (или <code>score</code>), опционально <code>Класс</code> и <code>Регион</code> для уточнения тёзок.
+    Ненайденные и неоднозначные строки попадут в отдельный CSV-файл брака с указанием причины.
+  </p>
+
+  {% if error %}
+    <div class="alert-err">{{ error }}</div>
+  {% endif %}
+
+  {% if summary %}
+    <div class="alert-ok">
+      Файл <strong>{{ summary.filename }}</strong> обработан:
+      всего строк <strong>{{ summary.total_rows }}</strong> ·
+      сопоставлено и записано <strong>{{ summary.matched_rows }}</strong> ·
+      брак <strong>{{ summary.rejected_rows }}</strong>.
+      {% if summary.rejected_rows > 0 and summary.batch_id %}
+        <div style="margin-top:8px;">
+          <a class="btn btn--sm btn--danger" href="/admin/import/rejected/{{ summary.batch_id }}">
+            Скачать бракованные строки (CSV, {{ summary.rejected_rows }} шт.)
+          </a>
+        </div>
+      {% endif %}
+    </div>
+  {% endif %}
+
+  <form method="post" action="/admin/import" enctype="multipart/form-data" style="display:flex;flex-direction:column;gap:12px;max-width:680px;">
+    <div class="grid-2">
+      <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+        Мероприятие (куда записать результаты)
+        <select name="event_id" required>
+          {% for ev in events %}
+            <option value="{{ ev.event_id }}">{{ ev.title }} ({{ ev.module_id }})</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+        Ключ метрики (field_key)
+        <input type="text" name="field_key" value="mod.probnik_autumn_2026.score" required placeholder="mod.probnik_autumn_2026.score">
+      </label>
+    </div>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+      Файл таблицы (.csv или .xlsx)
+      <input type="file" name="file" accept=".csv,.xlsx" required>
+    </label>
+    <div>
+      <button type="submit" class="btn btn--primary">Загрузить и сопоставить</button>
+    </div>
+  </form>
+</div>
+
+{% if rejected_preview %}
+<div class="card">
+  <h2>Бракованные строки (первые {{ rejected_preview|length }})</h2>
+  <table>
+    <thead><tr><th>Строка / Данные</th><th>Причина брака</th></tr></thead>
+    <tbody>
+      {% for r in rejected_preview %}
+        <tr>
+          <td><code>{{ r.label }}</code></td>
+          <td><span class="badge b-red">{{ r.error_reason }}</span></td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+<div class="card">
+  <h2>История загрузок ({{ batches|length }})</h2>
+  <table>
+    <thead><tr><th>Файл</th><th>Метрика</th><th>Всего</th><th>Записано</th><th>Брак</th></tr></thead>
+    <tbody>
+      {% for b in batches %}
+        <tr>
+          <td><strong>{{ b.filename }}</strong></td>
+          <td><code>{{ b.field_key }}</code></td>
+          <td>{{ b.total_rows }}</td>
+          <td><span class="badge b-ok">{{ b.matched_rows }}</span></td>
+          <td><span class="badge {% if b.rejected_rows > 0 %}b-red{% else %}b-muted{% endif %}">{{ b.rejected_rows }}</span></td>
+        </tr>
+      {% else %}
+        <tr><td colspan="5" style="color:var(--muted);">Загрузок пока не было.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

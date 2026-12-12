@@ -1,8 +1,11 @@
 {% extends "base.html" %}
-{% block title %}Вход — Олимпиадная система{% endblock %}
+{% block title %}Вход — {{ site.site_title }}{% endblock %}
 {% block content %}
 <div class="card" style="max-width:420px;margin:32px auto;width:100%;">
-  <h2>Вход в систему</h2>
+  <h2 style="margin-bottom:4px;">{{ site.site_title }}</h2>
+  {% if site.site_subtitle %}
+    <p style="margin:0 0 14px;font-size:13px;color:var(--muted);">{{ site.site_subtitle }}</p>
+  {% endif %}
   {% if error %}
     <div class="alert-err">{{ error }}</div>
   {% endif %}
@@ -17,5 +20,10 @@
     </label>
     <button type="submit" class="btn btn--primary">Войти</button>
   </form>
+  {% if site.registration_mode != 'closed' %}
+    <p style="margin:14px 0 0;font-size:13px;color:var(--muted);text-align:center;">
+      Нет учётной записи? <a href="/register" style="color:var(--accent);font-weight:600;">Зарегистрироваться</a>
+    </p>
+  {% endif %}
 </div>
 {% endblock %}

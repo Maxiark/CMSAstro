@@ -17,6 +17,7 @@ class CoreSettings:
     log_port_host: str
     log_port_port: int
     session_ttl_hours: int = 24
+    cookie_domain: str | None = None
 
     @classmethod
     def from_env(cls) -> CoreSettings:
@@ -37,10 +38,12 @@ class CoreSettings:
         if len(key_bytes) != 32:
             raise RuntimeError("PII_MASTER_KEY_V1 must decode to exactly 32 bytes (AES-256).")
 
+        raw_cookie_domain = os.environ.get("COOKIE_DOMAIN", "").strip()
         return cls(
             database_url=db_url,
             pii_master_key=key_bytes,
             pii_key_version=int(os.environ.get("PII_ACTIVE_KEY_VERSION", "1")),
             log_port_host=os.environ.get("LOG_PORT_HOST", "0.0.0.0"),
             log_port_port=int(os.environ.get("LOG_PORT_PORT", "9100")),
+            cookie_domain=raw_cookie_domain or None,
         )

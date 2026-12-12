@@ -1,0 +1,47 @@
+module_id: "grading_portal"
+version: "1.0.0"
+display_name: "Онлайн-проверка работ жюри (слепые сканы)"
+
+event_roles:
+  - role_code: "JURY_CHAIR"
+    title: "Председатель жюри"
+    inherits_from_global: ["SYSTEM_ADMIN"]
+    can_write_facts: true
+    can_view_pii_files: false
+  - role_code: "JURY_MEMBER"
+    title: "Член жюри"
+    inherits_from_global: []
+    can_write_facts: true
+    can_view_pii_files: false
+
+cohort_read:
+  allowed_filters: ["core.grade"]
+  returned_fields: ["core.grade"]
+
+facts_write:
+  metrics:
+    - key: "mod.grading_portal.total_score"
+      data_type: "decimal"
+      visibility: "public_to_modules"
+      visible_to_subject: true
+      description: "Итоговый балл по результатам слепой проверки жюри"
+    - key: "mod.grading_portal.review_status"
+      data_type: "enum"
+      visibility: "public_to_modules"
+      visible_to_subject: false
+      description: "Статус проверки (GRADED / DISPUTED / FINALIZED)"
+
+drivers:
+  notifications:
+    allowed_templates: []
+  files:
+    allow_classes: ["event_ttl"]
+    ttl_days: 60
+  blanks:
+    allow_render: false
+
+events:
+  subscribe: []
+  publish: ["module.grading_portal.finalized"]
+
+forms: []

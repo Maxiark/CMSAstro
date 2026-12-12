@@ -1,0 +1,127 @@
+{% extends "base.html" %}
+{% block title %}Настройки портала — {{ site.site_title }}{% endblock %}
+{% block content %}
+{% if saved %}
+  <div class="alert-ok">Настройки портала сохранены.</div>
+{% endif %}
+
+<div class="card">
+  <h2>Базовые настройки сайта</h2>
+  <form method="post" action="/admin/settings" style="display:flex;flex-direction:column;gap:12px;max-width:680px;">
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+      Название портала (в шапке и заголовке вкладки)
+      <input type="text" name="site_title" value="{{ site.site_title }}" required>
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+      Подзаголовок на странице входа
+      <input type="text" name="site_subtitle" value="{{ site.site_subtitle }}">
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+      Режим самостоятельной регистрации
+      <select name="registration_mode">
+        <option value="closed" {% if site.registration_mode == 'closed' %}selected{% endif %}>closed — Закрыта (только через CLI / админа)</option>
+        <option value="invite_only" {% if site.registration_mode == 'invite_only' %}selected{% endif %}>invite_only — Только по инвайт-ссылкам</option>
+        <option value="open" {% if site.registration_mode == 'open' %}selected{% endif %}>open — Открытая регистрация (и по инвайтам)</option>
+      </select>
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+      Баннер-объявление (показывается сверху всем; оставьте пустым, чтобы скрыть)
+      <input type="text" name="announcement_banner" value="{{ site.announcement_banner }}" placeholder="Например: Открыта регистрация на осенние сборы до 15 октября">
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+      Контакт техподдержки (в подвале)
+      <input type="text" name="support_contact" value="{{ site.support_contact }}" placeholder="@astro_support_bot или support@example.org">
+    </label>
+    <div>
+      <button type="submit" class="btn btn--primary">Сохранить настройки</button>
+    </div>
+  </form>
+</div>
+
+<div class="card">
+  <h2>Подключённые внешние сервисы (Layer 3)</h2>
+  <p style="margin:0 0 12px;font-size:13px;color:var(--muted);">
+    Добавленные сервисы появляются в верхней панели портала у пользователей с указанными ролями.
+    Для единого входа (SSO) сервис использует <code>POST /core/auth/introspect</code> или <code>POST /core/auth/exchange</code> — см. <code>docs/EXTERNAL_SERVICES_GUIDE.md</code>.
+  </p>
+
+  <form method="post" action="/admin/settings/apps/add" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;align-items:center;">
+    <input type="text" name="app_id" placeholder="app_id (напр. appeals)" required style="width:160px;">
+    <input type="text" name="title" placeholder="Название в меню (Апелляции)" required style="width:200px;">
+    <input type="text" name="url" placeholder="https://app.v.maxiark.ru или /appeals" required style="min-width:250px;">
+    <input type="text" name="required_roles" placeholder="Роли через запятую (пусто = всем)" style="width:220px;">
+    <label style="font-size:12.5px;display:flex;align-items:center;gap:4px;">
+      <input type="checkbox" name="open_in_new_tab" value="1"> В новой вкладке
+    </label>
+    <button type="submit" class="btn btn--primary">Добавить сервис</button>
+  </form>
+
+  <table>
+    <thead><tr><th>ID</th><th>Название в меню</th><th>URL</th><th>Кому виден</th><th>Действия</th></tr></thead>
+    <tbody>
+      {% for app in site.nav_apps %}
+        <tr>
+          <td><code>{{ app.app_id }}</code></td>
+          <td><strong>{{ app.title }}</strong></td>
+          <td><code>{{ app.url }}</code></td>
+          <td>
+            {% if app.required_roles %}
+              {% for r in app.required_roles %}<span class="badge b-core">{{ r }}</span> {% endfor %}
+            {% else %}
+              <span class="badge b-muted">Всем</span>
+            {% endif %}
+          </td>
+          <td>
+            <form method="post" action="/admin/settings/apps/{{ app.app_id }}/delete" style="margin:0;">
+              <button type="submit" class="btn btn--sm btn--danger">Удалить</button>
+            </form>
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="5" style="color:var(--muted);">Внешние сервисы пока не подключены.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>Календарь дедлайнов (показывается ученикам в /me)</h2>
+  <form method="post" action="/admin/settings/deadlines/add" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+    <input type="text" name="due_date" placeholder="Дата (напр. 20.12.2026)" required style="width:170px;">
+    <input type="text" name="title" placeholder="Событие (напр. Сдать документы на сборы)" required style="min-width:260px;">
+    <input type="text" name="url" placeholder="Ссылка (опционально, /me)" style="width:200px;">
+    <button type="submit" class="btn btn--primary">Добавить дедлайн</button>
+  </form>
+  <table>
+    <thead><tr><th>Срок</th><th>Событие</th><th>Ссылка</th><th>Действие</th></tr></thead>
+    <tbody>
+      {% for d in site.deadlines %}
+        <tr>
+          <td><span class="badge b-warn">{{ d.due_date }}</span></td>
+          <td><strong>{{ d.title }}</strong></td>
+          <td><code>{{ d.url or "—" }}</code></td>
+          <td>
+            <form method="post" action="/admin/settings/deadlines/{{ loop.index0 }}/delete" style="margin:0;">
+              <button type="submit" class="btn btn--sm btn--danger">Удалить</button>
+            </form>
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="4" style="color:var(--muted);">Дедлайны не заданы.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>Перевод в новый учебный год (1 сентября)</h2>
+  <p style="margin:0 0 12px;font-size:13px;color:var(--muted);">
+    Увеличивает класс (<code>grade + 1</code>) всем активным школьникам (1–10 классы), а 11-классников переводит в статус <code>GRADUATED</code>.
+    Исторические результаты в <code>core.facts</code> сохраняют исходный <code>grade_at_event</code>.
+  </p>
+  <form method="post" action="/admin/settings/promote-year" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+    <input type="text" name="confirm_text" placeholder="Введите PROMOTE для подтверждения" required style="width:270px;">
+    <button type="submit" class="btn btn--danger">Перевести на новый учебный год</button>
+  </form>
+</div>
+{% endblock %}

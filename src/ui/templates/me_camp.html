@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block title %}Сборы: {{ app.title }} — {{ site.site_title }}{% endblock %}
+{% block content %}
+{% if msg %}
+  <div class="alert-ok">{{ msg }}</div>
+{% endif %}
+
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+    <h2 style="margin:0;">{{ app.title }}</h2>
+    <a class="btn btn--sm" href="/me">← В личный кабинет</a>
+  </div>
+  <p style="margin:10px 0 0;font-size:13.5px;">
+    Текущий статус заявки:
+    <span class="badge {% if app.status == 'CONFIRMED' %}b-ok{% elif app.status in ['DOCS_REJECTED', 'DECLINED'] %}b-red{% elif app.status in ['DOCS_UPLOADED', 'INVITED', 'REMINDED'] %}b-warn{% else %}b-core{% endif %}">{{ app.status }}</span>
+  </p>
+  {% if app.moderator_comment %}
+    <div class="alert-err" style="margin-top:12px;">
+      <strong>Замечание модератора:</strong> {{ app.moderator_comment }}
+    </div>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>Анкета участника и комплект документов</h2>
+  <form method="post" action="/me/camps/{{ app.event_id }}/submit" style="display:flex;flex-direction:column;gap:12px;max-width:680px;">
+    <input type="hidden" name="action" value="submit">
+    <div class="grid-2">
+      <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+        Размер футболки
+        <select name="tshirt_size">
+          {% for sz in ['XS', 'S', 'M', 'L', 'XL'] %}
+            <option value="{{ sz }}" {% if app.questionnaire.tshirt_size == sz %}selected{% endif %}>{{ sz }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+        Особенности питания / аллергии
+        <input type="text" name="dietary_notes" value="{{ app.questionnaire.dietary_notes or '' }}" placeholder="Нет или укажите аллергии" required>
+      </label>
+    </div>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+      Экстренный контакт родителя (имя и телефон)
+      <input type="text" name="emergency_contact" value="{{ app.questionnaire.emergency_contact or '' }}" required placeholder="Иванова Мария +7...">
+    </label>
+
+    <div style="border-top:1px solid var(--border);padding-top:12px;">
+      <strong style="font-size:13.5px;display:block;margin-bottom:8px;">Комплект документов (загружаются в зашифрованный File Vault)</strong>
+      <div class="grid-2">
+        <label style="font-size:13px;display:flex;align-items:center;gap:6px;">
+          <input type="checkbox" name="doc_passport" value="1" {% if app.docs.passport_scan %}checked{% endif %}>
+          Скан паспорта / свидетельства о рождении
+        </label>
+        <label style="font-size:13px;display:flex;align-items:center;gap:6px;">
+          <input type="checkbox" name="doc_school" value="1" {% if app.docs.school_cert %}checked{% endif %}>
+          Справка из школы
+        </label>
+        <label style="font-size:13px;display:flex;align-items:center;gap:6px;">
+          <input type="checkbox" name="doc_medical" value="1" {% if app.docs.medical_cert %}checked{% endif %}>
+          Медицинская справка (079/у)
+        </label>
+        <label style="font-size:13px;display:flex;align-items:center;gap:6px;">
+          <input type="checkbox" name="doc_consent" value="1" {% if app.docs.parent_consent %}checked{% endif %}>
+          Согласие родителя на участие и ПДн
+        </label>
+      </div>
+    </div>
+
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:6px;">
+      <button type="submit" class="btn btn--primary">Отправить анкету и документы на проверку</button>
+    </div>
+  </form>
+
+  <form method="post" action="/me/camps/{{ app.event_id }}/submit" style="margin-top:14px;">
+    <input type="hidden" name="action" value="decline">
+    <button type="submit" class="btn btn--sm btn--danger">Отказаться от участия в сборах</button>
+  </form>
+</div>
+{% endblock %}

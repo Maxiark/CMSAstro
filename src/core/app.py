@@ -12,6 +12,8 @@ from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Response, s
 
 from src.core.config import CoreSettings
 from src.core.contracts import (
+    AuthIntrospectRequest,
+    AuthIntrospectResponse,
     BlankRenderRequest,
     BlankRenderResponse,
     BlindSubjectRecord,
@@ -39,6 +41,9 @@ from src.core.contracts import (
     LoginResponse,
     NotifyRequest,
     NotifyResponse,
+    SsoExchangeRequest,
+    SsoTicketRequest,
+    SsoTicketResponse,
 )
 from src.core.db import CoreStore, HumanPrincipal, PostgresCoreStore
 from src.core.log_port import LogPortEmitter
@@ -50,15 +55,19 @@ def create_app(
     log_port: LogPortEmitter | None = None,
     start_tcp_log_port: bool = True,
     cookie_secure: bool = True,
+    cookie_domain: str | None = None,
 ) -> FastAPI:
     """Assemble Minimal Core FastAPI app with explicit dependencies (testable without Postgres)."""
     emitter = log_port or LogPortEmitter()
     gate = ManifestGate(emitter)
 
+    effective_cookie_domain = cookie_domain
     if store is None:
         settings = CoreSettings.from_env()
         emitter.host = settings.log_port_host
         emitter.port = settings.log_port_port
+        if effective_cookie_domain is None:
+            effective_cookie_domain = settings.cookie_domain
         active_store: CoreStore = PostgresCoreStore(
             settings.database_url, session_ttl_hours=settings.session_ttl_hours
         )
@@ -126,6 +135,7 @@ def create_app(
             httponly=True,
             samesite="lax",
             secure=cookie_secure,
+            domain=effective_cookie_domain,
         )
         emitter.emit(f"user:{principal.user_id}", "auth.login", "core.sessions", "ALLOW")
         return LoginResponse(user_id=principal.user_id, role=principal.role, expires_at=expires_at)
@@ -525,16 +535,78 @@ def create_app(
         )
         return SubjectMergeResponse(moved_facts=moved)
 
+
+    @app.post("/core/auth/introspect", response_model=AuthIntrospectResponse)
+    async def auth_introspect(
+        body: AuthIntrospectRequest,
+        mod: ModulePrincipal = Depends(require_module),
+    ) -> AuthIntrospectResponse:
+        """Verify browser session cookie for a registered external Layer-3 service (zero gid/PII)."""
+        try:
+            sid = UUID(body.session_cookie)
+        except ValueError:
+            emitter.emit(f"module:{mod.module_id}", "auth.introspect", "core.sessions", "DENY", {"reason": "malformed"})
+            return AuthIntrospectResponse(active=False)
+        if body.event_id is not None and not await active_store.event_belongs_to_module(body.event_id, mod.module_id):
+            emitter.emit(f"module:{mod.module_id}", "auth.introspect", str(body.event_id), "DENY", {"reason": "foreign_event"})
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Event does not belong to module")
+        res = await active_store.introspect_session_for_module(sid, mod.module_id, body.event_id)
+        emitter.emit(
+            f"module:{mod.module_id}",
+            "auth.introspect",
+            str(body.event_id or "global"),
+            "ALLOW" if res["active"] else "DENY",
+        )
+        return AuthIntrospectResponse(**res)
+
+    @app.post("/core/auth/sso-ticket", response_model=SsoTicketResponse)
+    async def mint_sso_ticket(
+        body: SsoTicketRequest,
+        human: HumanPrincipal = Depends(require_human),
+    ) -> SsoTicketResponse:
+        """Mint a 30-second single-use SSO ticket for cross-domain redirect to a registered module."""
+        modules = await active_store.list_modules()
+        if not any(m["module_id"] == body.module_id for m in modules):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown module_id")
+        ticket = await active_store.issue_sso_ticket(human.user_id, body.module_id, ttl_seconds=30)
+        emitter.emit(f"user:{human.user_id}", "auth.sso_ticket", body.module_id, "ALLOW")
+        return SsoTicketResponse(ticket=ticket, expires_in_sec=30)
+
+    @app.post("/core/auth/exchange", response_model=AuthIntrospectResponse)
+    async def exchange_sso_ticket(
+        body: SsoExchangeRequest,
+        mod: ModulePrincipal = Depends(require_module),
+    ) -> AuthIntrospectResponse:
+        """Consume a single-use SSO ticket and return blind user roles/local_id."""
+        if body.event_id is not None and not await active_store.event_belongs_to_module(body.event_id, mod.module_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Event does not belong to module")
+        res = await active_store.exchange_sso_ticket(body.ticket, mod.module_id, body.event_id)
+        emitter.emit(
+            f"module:{mod.module_id}",
+            "auth.sso_exchange",
+            str(body.event_id or "global"),
+            "ALLOW" if res["active"] else "DENY",
+        )
+        return AuthIntrospectResponse(**res)
+
     from src.ui.router import build_ui_router
 
-    app.include_router(build_ui_router(active_store, emitter, cookie_secure=cookie_secure))
+    app.include_router(
+        build_ui_router(
+            active_store,
+            emitter,
+            cookie_secure=cookie_secure,
+            cookie_domain=effective_cookie_domain,
+        )
+    )
     return app
 
 
 def _lazy_app() -> FastAPI:
     """Create production app when uvicorn imports src.core.app:app."""
     secure = os.environ.get("COOKIE_SECURE", "true").lower() == "true"
-    return create_app(cookie_secure=secure)
+    domain = os.environ.get("COOKIE_DOMAIN", "").strip() or None
+    return create_app(cookie_secure=secure, cookie_domain=domain)
 
 
 try:

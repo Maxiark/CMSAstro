@@ -51,15 +51,13 @@ services:
     networks:
       - core_net
 
-
 volumes:
   pg_data:
   log_data:
-  caddy_data:
-  caddy_config:
 
 networks:
   core_net:
     internal: true
   caddy_net:
     external: true
+    name: ${PROXY_NET_NAME:-caddy_net}

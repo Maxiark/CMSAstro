@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Регистрация — {{ site.site_title }}{% endblock %}
+{% block content %}
+<div class="card" style="max-width:460px;margin:28px auto;width:100%;">
+  <h2>Регистрация в системе</h2>
+  {% if site.registration_mode == 'closed' %}
+    <div class="alert-err">Самостоятельная регистрация сейчас закрыта администратором.</div>
+    <a class="btn" href="/login">Вернуться ко входу</a>
+  {% else %}
+    {% if error %}
+      <div class="alert-err">{{ error }}</div>
+    {% endif %}
+    {% if success %}
+      <div class="alert-ok">{{ success }}</div>
+      <a class="btn btn--primary" href="/login">Перейти ко входу</a>
+    {% else %}
+      <form method="post" action="/register" style="display:flex;flex-direction:column;gap:12px;">
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+          Логин (от 3 символов)
+          <input type="text" name="login" required minlength="3" autocomplete="username">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+          Пароль (от 6 символов)
+          <input type="password" name="password" required minlength="6" autocomplete="new-password">
+        </label>
+        <div class="grid-2">
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+            Класс (опционально)
+            <input type="number" name="grade" min="1" max="11" placeholder="например, 10">
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+            Регион (опционально)
+            <input type="text" name="region" placeholder="Москва">
+          </label>
+        </div>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+          Инвайт-код {% if site.registration_mode == 'invite_only' %}(обязателен){% else %}(если есть){% endif %}
+          <input type="text" name="invite_code" value="{{ invite_code }}" {% if site.registration_mode == 'invite_only' %}required{% endif %} placeholder="inv_...">
+        </label>
+        <button type="submit" class="btn btn--primary">Создать учётную запись</button>
+      </form>
+    {% endif %}
+  {% endif %}
+</div>
+{% endblock %}
