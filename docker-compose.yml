@@ -60,4 +60,3 @@ networks:
     internal: true
   caddy_net:
     external: true
-    name: ${PROXY_NET_NAME:-caddy_net}

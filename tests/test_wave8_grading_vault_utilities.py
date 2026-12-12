@@ -150,7 +150,7 @@ class TestWave8GradingVaultAndUtilities(unittest.TestCase):
             core_url="http://core.local",
             module_id="grading_portal",
             module_key=self.grading_key,
-            http_client_factory=lambda: httpx.AsyncClient(app=self.core_app, base_url="http://core.local"),
+            http_client_factory=lambda: httpx.AsyncClient(transport=httpx.ASGITransport(app=self.core_app), base_url="http://core.local"),
         )
         sub = SubmissionItem(
             event_id=str(self.grading_event_id),
@@ -163,7 +163,8 @@ class TestWave8GradingVaultAndUtilities(unittest.TestCase):
         # 1. Student session -> 403 Forbidden on /grading
         stu_c = TestClient(self.core_app)
         stu_c.post("/login", data={"login": "student1", "password": "Student123!"}, follow_redirects=False)
-        r_stu = gc.get("/grading", cookies={"olympiad_session": stu_c.cookies["olympiad_session"]})
+        gc.cookies.set("olympiad_session", stu_c.cookies["olympiad_session"])
+        r_stu = gc.get("/grading")
         self.assertEqual(r_stu.status_code, 403)
 
         # 2. Jury member logs into Core -> accesses /grading via introspect, grades & disputes
@@ -171,14 +172,14 @@ class TestWave8GradingVaultAndUtilities(unittest.TestCase):
         jury_c.post("/login", data={"login": "jury1", "password": "JuryPass123!"}, follow_redirects=False)
         jury_cookie = jury_c.cookies["olympiad_session"]
 
-        r_q = gc.get(f"/grading?event_id={self.grading_event_id}", cookies={"olympiad_session": jury_cookie})
+        gc.cookies.set("olympiad_session", jury_cookie)
+        r_q = gc.get(f"/grading?event_id={self.grading_event_id}")
         self.assertEqual(r_q.status_code, 200)
         self.assertIn("loc_blind_01", r_q.text)
         self.assertNotIn(str(self.g9), r_q.text)
 
         r_disp = gc.post(
             "/grading/score",
-            cookies={"olympiad_session": jury_cookie},
             data={
                 "event_id": str(self.grading_event_id),
                 "local_id": "loc_blind_01",
@@ -198,9 +199,9 @@ class TestWave8GradingVaultAndUtilities(unittest.TestCase):
         adm_c = TestClient(self.core_app)
         adm_c.post("/login", data={"login": "admin", "password": "AdminPass123!"}, follow_redirects=False)
         adm_cookie = adm_c.cookies["olympiad_session"]
+        gc.cookies.set("olympiad_session", adm_cookie)
         r_fin = gc.post(
             "/grading/finalize",
-            cookies={"olympiad_session": adm_cookie},
             data={"event_id": str(self.grading_event_id), "local_id": "loc_blind_01", "final_score": "27.0"},
             follow_redirects=False,
         )
@@ -212,7 +213,6 @@ class TestWave8GradingVaultAndUtilities(unittest.TestCase):
         adm_c.post(f"/admin/events/{self.grading_event_id}/freeze")
         r_frozen = gc.post(
             "/grading/finalize",
-            cookies={"olympiad_session": adm_cookie},
             data={"event_id": str(self.grading_event_id), "local_id": "loc_blind_01", "final_score": "30.0"},
         )
         self.assertEqual(r_frozen.status_code, 409)

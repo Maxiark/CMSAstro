@@ -10,11 +10,10 @@ services:
       CORE_MODULE_KEY: ${GRADING_MODULE_KEY:?Register services/grading_portal/manifest.yaml first}
       PORTAL_URL: ${PORTAL_URL:-https://cms.v.maxiark.ru}
     networks:
-      proxy_net:
+      caddy_net:
         aliases:
           - grading-portal
 
 networks:
-  proxy_net:
+  caddy_net:
     external: true
-    name: ${PROXY_NET_NAME:-caddy_net}
