@@ -7,6 +7,20 @@ on:
 jobs:
   ci:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ci_user
+          POSTGRES_PASSWORD: ci_password
+          POSTGRES_DB: ci_olympiad
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -21,13 +35,28 @@ jobs:
           pip install --upgrade pip
           pip install ".[dev]" httpx
 
+      - name: Apply PostgreSQL migrations (and verify idempotency of 003..006)
+        env:
+          PGPASSWORD: ci_password
+        run: |
+          for f in db/migrations/*.sql; do
+            echo "Applying $f"
+            psql -h 127.0.0.1 -U ci_user -d ci_olympiad -v ON_ERROR_STOP=1 -f "$f"
+          done
+          for f in db/migrations/003_*.sql db/migrations/004_*.sql db/migrations/005_*.sql db/migrations/006_*.sql; do
+            echo "Re-applying $f (idempotency check)"
+            psql -h 127.0.0.1 -U ci_user -d ci_olympiad -v ON_ERROR_STOP=1 -f "$f"
+          done
+
       - name: Validate module manifests & form schemas
         run: python3 scripts/check_manifests.py
 
       - name: Verify Knowledge Base & Call Graph are up to date
         run: python3 scripts/build_kb.py --check
 
-      - name: Run Core security & API tests
+      - name: Run Core security, API & live PostgreSQL integration tests
+        env:
+          TEST_DATABASE_URL: postgresql://ci_user:ci_password@127.0.0.1:5432/ci_olympiad
         run: python3 -m unittest discover -s tests -v
 
   deploy:

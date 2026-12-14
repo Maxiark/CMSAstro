@@ -21,7 +21,7 @@ from src.core.db import PostgresCoreStore
 from src.core.importer import parse_student_roster_rows, parse_tabular_bytes
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SAMPLE_CSV = REPO_ROOT / "docs" / "sample_students_roster.csv"
+SAMPLE_CSV = REPO_ROOT / "examples" / "sample_students_roster.csv"
 
 
 async def main() -> None:

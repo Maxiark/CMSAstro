@@ -867,7 +867,7 @@ def build_ui_router(
         """Download ready-to-use sample CSV of 20 fictional students."""
         if not _is_admin(human):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
-        sample_path = REPO_ROOT / "docs" / "sample_students_roster.csv"
+        sample_path = REPO_ROOT / "examples" / "sample_students_roster.csv"
         content = sample_path.read_bytes() if sample_path.exists() else (
             "full_name,grade,region,school,email,telegram\n"
             "Иванов Иван Иванович,10,Москва,Школа 179,ivanov@example.org,@ivanov\n"
