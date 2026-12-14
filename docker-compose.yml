@@ -29,6 +29,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    volumes:
+      - vault_data:/var/lib/olympiad_vault
     ports:
       - "127.0.0.1:8000:8000"
     networks:
@@ -54,6 +56,7 @@ services:
 volumes:
   pg_data:
   log_data:
+  vault_data:
 
 networks:
   core_net:

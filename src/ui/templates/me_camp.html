@@ -12,18 +12,47 @@
   </div>
   <p style="margin:10px 0 0;font-size:13.5px;">
     Текущий статус заявки:
-    <span class="badge {% if app.status == 'CONFIRMED' %}b-ok{% elif app.status in ['DOCS_REJECTED', 'DECLINED'] %}b-red{% elif app.status in ['DOCS_UPLOADED', 'INVITED', 'REMINDED'] %}b-warn{% else %}b-core{% endif %}">{{ app.status }}</span>
+    <span class="badge {% if app.status in ['CONFIRMED', 'CHECKED_IN'] %}b-ok{% elif app.status in ['DOCS_REJECTED', 'DECLINED', 'DEPARTED'] %}b-red{% elif app.status in ['DOCS_UPLOADED', 'INVITED', 'REMINDED'] %}b-warn{% else %}b-core{% endif %}">
+      {{ camp_status_labels.get(app.status, app.status) }}
+    </span>
   </p>
   {% if app.moderator_comment %}
     <div class="alert-err" style="margin-top:12px;">
-      <strong>Замечание модератора:</strong> {{ app.moderator_comment }}
+      <strong>Замечание куратора:</strong> {{ app.moderator_comment }}
     </div>
   {% endif %}
 </div>
 
+{% set info = app.event_info or {} %}
+{% if info.dates or info.location or info.packing_list or info.contacts or info.notes %}
+  {% if app.status in ['CONFIRMED', 'CHECKED_IN'] %}
+    <div class="card" style="border-color:#bbf7d0;background:var(--green-bg);">
+      <h2 style="color:var(--green);">Памятка участника</h2>
+      <div style="display:flex;flex-direction:column;gap:8px;font-size:13.5px;">
+        {% if info.dates %}<div><strong>Даты проведения:</strong> {{ info.dates }}</div>{% endif %}
+        {% if info.location %}<div><strong>Место проведения:</strong> {{ info.location }}</div>{% endif %}
+        {% if info.packing_list %}<div><strong>Что взять с собой:</strong> {{ info.packing_list }}</div>{% endif %}
+        {% if info.contacts %}<div><strong>Контакты кураторов:</strong> {{ info.contacts }}</div>{% endif %}
+        {% if info.notes %}<div><strong>Дополнительная информация:</strong> {{ info.notes }}</div>{% endif %}
+      </div>
+    </div>
+  {% elif info.dates or info.location %}
+    <div class="card">
+      <h2>Информация о сборах</h2>
+      <div style="display:flex;flex-direction:column;gap:6px;font-size:13.5px;">
+        {% if info.dates %}<div><strong>Даты проведения:</strong> {{ info.dates }}</div>{% endif %}
+        {% if info.location %}<div><strong>Место проведения:</strong> {{ info.location }}</div>{% endif %}
+        <p style="margin:4px 0 0;font-size:12.5px;color:var(--muted);">
+          Полная памятка участника (список вещей, контакты кураторов и детали заезда) откроется сразу после подтверждения ваших документов.
+        </p>
+      </div>
+    </div>
+  {% endif %}
+{% endif %}
+
 <div class="card">
   <h2>Анкета участника и комплект документов</h2>
-  <form method="post" action="/me/camps/{{ app.event_id }}/submit" style="display:flex;flex-direction:column;gap:12px;max-width:680px;">
+  <form method="post" action="/me/camps/{{ app.event_id }}/submit" enctype="multipart/form-data" style="display:flex;flex-direction:column;gap:12px;max-width:680px;">
     <input type="hidden" name="action" value="submit">
     <div class="grid-2">
       <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
@@ -45,24 +74,31 @@
     </label>
 
     <div style="border-top:1px solid var(--border);padding-top:12px;">
-      <strong style="font-size:13.5px;display:block;margin-bottom:8px;">Комплект документов (загружаются в зашифрованный File Vault)</strong>
+      <strong style="font-size:13.5px;display:block;margin-bottom:4px;">Комплект документов (PDF, JPG или PNG, до 10 МБ каждый)</strong>
+      <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">
+        Если документ уже загружен, повторно прикреплять его не нужно — достаточно загрузить только недостающие или исправленные файлы.
+      </p>
       <div class="grid-2">
-        <label style="font-size:13px;display:flex;align-items:center;gap:6px;">
-          <input type="checkbox" name="doc_passport" value="1" {% if app.docs.passport_scan %}checked{% endif %}>
-          Скан паспорта / свидетельства о рождении
-        </label>
-        <label style="font-size:13px;display:flex;align-items:center;gap:6px;">
-          <input type="checkbox" name="doc_school" value="1" {% if app.docs.school_cert %}checked{% endif %}>
-          Справка из школы
-        </label>
-        <label style="font-size:13px;display:flex;align-items:center;gap:6px;">
-          <input type="checkbox" name="doc_medical" value="1" {% if app.docs.medical_cert %}checked{% endif %}>
-          Медицинская справка (079/у)
-        </label>
-        <label style="font-size:13px;display:flex;align-items:center;gap:6px;">
-          <input type="checkbox" name="doc_consent" value="1" {% if app.docs.parent_consent %}checked{% endif %}>
-          Согласие родителя на участие и ПДн
-        </label>
+        {% for slot_key, input_name, slot_label in [
+          ('passport_scan', 'file_passport', 'Скан паспорта / свидетельства о рождении'),
+          ('school_cert', 'file_school', 'Справка из школы'),
+          ('medical_cert', 'file_medical', 'Медицинская справка (079/у)'),
+          ('parent_consent', 'file_consent', 'Согласие родителя на участие')
+        ] %}
+          {% set d = app.docs.get(slot_key) %}
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+            <span>
+              {{ slot_label }}
+              {% if d %}
+                <span class="badge b-ok" style="margin-left:4px;">Загружен ✓</span>
+              {% endif %}
+            </span>
+            <input type="file" name="{{ input_name }}" accept=".pdf,.jpg,.jpeg,.png" style="font-size:12.5px;">
+            {% if d is mapping and d.filename %}
+              <span style="font-size:11.5px;color:var(--muted);font-weight:400;">Файл: {{ d.filename }}</span>
+            {% endif %}
+          </label>
+        {% endfor %}
       </div>
     </div>
 

@@ -73,10 +73,10 @@ class TestWave5UiPortal(unittest.TestCase):
         self.assertIn("95", r.text)
         self.assertNotIn(str(self.gid_kid), r.text)
 
-        # Form renders inside portal
-        rf = self.client.get("/me/forms/probnik_reg")
-        self.assertEqual(rf.status_code, 200)
-        self.assertIn("Запись на осенний пробник 2026", rf.text)
+        # Wave 10: uninvited raw module forms & dead /me/forms/{form_id} route are removed
+        self.assertNotIn("probnik_reg", r.text)
+        self.assertNotIn("APPLICANT", r.text)
+        self.assertEqual(self.client.get("/me/forms/probnik_reg").status_code, 404)
 
         # Student cannot open /admin -> 403
         self.assertEqual(self.client.get("/admin").status_code, 403)

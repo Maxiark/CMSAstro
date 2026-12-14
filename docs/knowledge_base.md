@@ -141,6 +141,13 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `list_camp_scores(self, event_id: UUID) -> dict[str, dict[str, Any]]` — Return recorded internal camp scores and totals keyed by local_id.
   - `list_event_staff(self, event_id: UUID) -> list[dict[str, Any]]` — List staff/teachers/jury assigned to a specific event.
   - `remove_event_role(self, event_id: UUID, user_id: UUID, role_code: str) -> bool` — Remove a staff event role assignment.
+  - `has_event_role(self, user_id: UUID, event_id: UUID, allowed_roles: set[str] | None) -> bool` — Return True if user_id holds an event role (optionally within allowed_roles) on event_id.
+  - `list_staff_events(self, user_id: UUID) -> list[dict[str, Any]]` — List events where user_id is assigned a staff/curator/coach/jury role.
+  - `get_event_info(self, event_id: UUID) -> dict[str, str]` — Return participant memo fields (dates, location, packing_list, contacts, notes) from event config_json.
+  - `update_event_info(self, event_id: UUID, info: dict[str, str]) -> dict[str, str] | None` — Persist participant memo fields inside core.events.config_json['info'].
+  - `register_file_record(self, file_id: UUID, file_class: str, owner_gid: UUID, event_id: UUID, storage_key: str, mime_type: str, size_bytes: int, is_encrypted: bool, key_version: int | None, ttl_days: int | None) -> UUID` — Persist an already-stored FileVaultDriver object record in core.file_registry.
+  - `get_file_record(self, file_id: UUID) -> dict[str, Any] | None` — Fetch metadata for an uploaded file from core.file_registry by file_id.
+  - `get_field_descriptions(self) -> dict[str, str]` — Return mapping of field_key -> human-readable Russian description from core.field_registry.
 - **class `PostgresCoreStore`** — PostgreSQL 16 implementation using pure parameterized asyncpg SQL (no ORM).
   - `connect(self) -> None` — Open the asyncpg connection pool.
   - `close(self) -> None` — Close the asyncpg connection pool.
@@ -164,7 +171,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `create_event(self, module_id: str, module_version: str, title: str, config_json: dict[str, Any]) -> dict[str, Any]` — Insert a new event instance in core.events.
   - `register_module(self, manifest: dict[str, Any], api_key_hash: str) -> None` — Register a module manifest in Postgres module_registry and register its field writes.
   - `list_modules(self) -> list[dict[str, Any]]` — Fetch active registered modules.
-  - `list_my_events(self, gid: UUID) -> list[dict[str, Any]]` — Fetch events linked to gid via core.id_map.
+  - `list_my_events(self, gid: UUID) -> list[dict[str, Any]]` — Fetch events linked to gid via core.id_map, enriched with camp application_status.
   - `query_cohort_blind(self, event_id: UUID, filters: dict[str, Any], fields: list[str], limit: int) -> list[BlindSubjectRecord]` — Select matching core.subjects, mint/reuse pairwise local_id, and return allowed fields.
   - `resolve_gid(self, event_id: UUID, local_id: str) -> UUID | None` — Resolve local_id to internal gid within event_id.
   - `write_fact(self, gid: UUID, event_id: UUID, field_key: str, value: Any, idempotency_key: str, created_by: str) -> bool` — Append fact row with grade_at_event snapshot; ignore duplicate idempotency_key.
@@ -190,7 +197,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `select_camp_by_rating(self, event_id: UUID, metric_key: str, min_score: float, grade_filter: int | None) -> int` — Select subjects whose latest fact on metric_key >= min_score into SELECTED.
   - `add_camp_application(self, event_id: UUID, gid: UUID, source: str) -> dict[str, Any]` — Bind gid to camp event and ensure a camp_applications row exists.
   - `list_camp_applications(self, event_id: UUID) -> list[dict[str, Any]]` — List camp applications keyed by local_id without exposing raw gid.
-  - `get_my_camp_application(self, event_id: UUID, gid: UUID) -> dict[str, Any] | None` — Fetch student's own camp application.
+  - `get_my_camp_application(self, event_id: UUID, gid: UUID) -> dict[str, Any] | None` — Fetch student's own camp application including participant memo from event config_json.
   - `send_camp_invitations(self, event_id: UUID, portal_url: str, deadline_text: str) -> int` — Transition SELECTED -> INVITED and enqueue camp_invite tickets.
   - `send_camp_reminders(self, event_id: UUID, stale_hours: int, portal_url: str) -> int` — Transition stale INVITED (> stale_hours) -> REMINDED and enqueue camp_reminder tickets.
   - `submit_camp_student_data(self, event_id: UUID, gid: UUID, action: str, questionnaire: dict[str, Any], docs: dict[str, Any]) -> dict[str, Any] | None` — Update student's camp questionnaire/docs (DOCS_UPLOADED) or decline (DECLINED).
@@ -202,6 +209,13 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `list_camp_scores(self, event_id: UUID) -> dict[str, dict[str, Any]]` — Return recorded internal camp scores and totals keyed by local_id.
   - `list_event_staff(self, event_id: UUID) -> list[dict[str, Any]]` — List staff/teachers/jury assigned to an event in Postgres.
   - `remove_event_role(self, event_id: UUID, user_id: UUID, role_code: str) -> bool` — Remove a staff event role assignment in Postgres.
+  - `has_event_role(self, user_id: UUID, event_id: UUID, allowed_roles: set[str] | None) -> bool` — Check if user_id holds a staff role on event_id in Postgres.
+  - `list_staff_events(self, user_id: UUID) -> list[dict[str, Any]]` — List events where user_id is assigned in core.event_roles.
+  - `get_event_info(self, event_id: UUID) -> dict[str, str]` — Read participant memo from core.events.config_json['info'].
+  - `update_event_info(self, event_id: UUID, info: dict[str, str]) -> dict[str, str] | None` — Update participant memo inside core.events.config_json['info'].
+  - `register_file_record(self, file_id: UUID, file_class: str, owner_gid: UUID, event_id: UUID, storage_key: str, mime_type: str, size_bytes: int, is_encrypted: bool, key_version: int | None, ttl_days: int | None) -> UUID` — Persist a FileVaultDriver object record in core.file_registry.
+  - `get_file_record(self, file_id: UUID) -> dict[str, Any] | None` — Fetch a file record from core.file_registry by file_id.
+  - `get_field_descriptions(self) -> dict[str, str]` — Return field_key -> description map from core.field_registry.
 - **class `InMemoryCoreStore`** — Deterministic in-memory CoreStore for fast security & API unit testing without Postgres.
   - `authenticate_human(self, login: str, password: str) -> tuple[HumanPrincipal, UUID, datetime] | None` — Verify scrypt password against in-memory users table.
   - `resolve_session(self, session_id: UUID) -> HumanPrincipal | None` — Return principal if session exists and has not expired.
@@ -223,7 +237,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `create_event(self, module_id: str, module_version: str, title: str, config_json: dict[str, Any]) -> dict[str, Any]` — Insert a new in-memory event.
   - `register_module(self, manifest: dict[str, Any], api_key_hash: str) -> None` — Register a module manifest in memory.
   - `list_modules(self) -> list[dict[str, Any]]` — Return registered in-memory modules.
-  - `list_my_events(self, gid: UUID) -> list[dict[str, Any]]` — Return events where gid has an id_map entry.
+  - `list_my_events(self, gid: UUID) -> list[dict[str, Any]]` — Return events where gid has an id_map entry, enriched with camp application_status.
   - `query_cohort_blind(self, event_id: UUID, filters: dict[str, Any], fields: list[str], limit: int) -> list[BlindSubjectRecord]` — Filter in-memory subjects and mint deterministic pairwise local_id per event.
   - `resolve_gid(self, event_id: UUID, local_id: str) -> UUID | None` — Translate event-scoped local_id back to internal gid.
   - `write_fact(self, gid: UUID, event_id: UUID, field_key: str, value: Any, idempotency_key: str, created_by: str) -> bool` — Record fact idempotently with grade_at_event snapshot.
@@ -249,7 +263,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `select_camp_by_rating(self, event_id: UUID, metric_key: str, min_score: float, grade_filter: int | None) -> int` — Select in-memory subjects whose latest fact on metric_key >= min_score.
   - `add_camp_application(self, event_id: UUID, gid: UUID, source: str) -> dict[str, Any]` — Bind gid to camp event and ensure an in-memory camp application exists.
   - `list_camp_applications(self, event_id: UUID) -> list[dict[str, Any]]` — List in-memory camp applications keyed by local_id (no gid).
-  - `get_my_camp_application(self, event_id: UUID, gid: UUID) -> dict[str, Any] | None` — Fetch student's own in-memory camp application.
+  - `get_my_camp_application(self, event_id: UUID, gid: UUID) -> dict[str, Any] | None` — Fetch student's own in-memory camp application including participant memo.
   - `send_camp_invitations(self, event_id: UUID, portal_url: str, deadline_text: str) -> int` — Transition SELECTED -> INVITED and record camp_invite tickets.
   - `send_camp_reminders(self, event_id: UUID, stale_hours: int, portal_url: str) -> int` — Transition stale INVITED -> REMINDED and record camp_reminder tickets.
   - `submit_camp_student_data(self, event_id: UUID, gid: UUID, action: str, questionnaire: dict[str, Any], docs: dict[str, Any]) -> dict[str, Any] | None` — Update student's in-memory camp application.
@@ -261,6 +275,13 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `list_camp_scores(self, event_id: UUID) -> dict[str, dict[str, Any]]` — Return in-memory internal camp scores and totals keyed by local_id.
   - `list_event_staff(self, event_id: UUID) -> list[dict[str, Any]]` — List staff assigned to an in-memory event.
   - `remove_event_role(self, event_id: UUID, user_id: UUID, role_code: str) -> bool` — Remove an in-memory event role assignment.
+  - `has_event_role(self, user_id: UUID, event_id: UUID, allowed_roles: set[str] | None) -> bool` — Check if user_id holds a staff role on event_id in memory.
+  - `list_staff_events(self, user_id: UUID) -> list[dict[str, Any]]` — List events where user_id is assigned in self.event_roles.
+  - `get_event_info(self, event_id: UUID) -> dict[str, str]` — Read participant memo from in-memory event config_json['info'].
+  - `update_event_info(self, event_id: UUID, info: dict[str, str]) -> dict[str, str] | None` — Update participant memo inside in-memory event config_json['info'].
+  - `register_file_record(self, file_id: UUID, file_class: str, owner_gid: UUID, event_id: UUID, storage_key: str, mime_type: str, size_bytes: int, is_encrypted: bool, key_version: int | None, ttl_days: int | None) -> UUID` — Persist a FileVaultDriver object record in memory.
+  - `get_file_record(self, file_id: UUID) -> dict[str, Any] | None` — Fetch an in-memory file record by file_id.
+  - `get_field_descriptions(self) -> dict[str, str]` — Return field_key -> description map from in-memory field_registry.
 
 ## `src/core/importer.py`
 Tabular results importer (CSV/XLSX) with FIO/login matching and safe rejected-rows CSV export.
@@ -395,9 +416,9 @@ Thin Unified Web UI (SSR form renderer from declarative JSON schemas).
 ## `src/ui/form_renderer.py`
 Universal strictly-escaped HTML form renderer for declarative form.schema.json files.
 
-- **`render_form_html(form_schema: dict[str, Any], submit_url: str) -> str`** — Render any valid form.schema.json into a clean, XSS-safe HTML5 form.
+- **`render_form_html(form_schema: dict[str, Any], submit_url: str, show_storage_badges: bool) -> str`** — Render any valid form.schema.json into a clean, XSS-safe HTML5 form.
 
 ## `src/ui/router.py`
 Thin Unified Web Portal router (Jinja2 SSR + HTMX) over Minimal Core.
 
-- **`build_ui_router(store: CoreStore, log_port: LogPortEmitter, cookie_secure: bool, cookie_domain: str | None, pii_cipher: Any) -> APIRouter`** — Create SSR/HTMX portal router bound to CoreStore and LogPortEmitter.
+- **`build_ui_router(store: CoreStore, log_port: LogPortEmitter, cookie_secure: bool, cookie_domain: str | None, pii_cipher: Any, file_vault: FileVaultDriver | None) -> APIRouter`** — Create SSR/HTMX portal router bound to CoreStore and LogPortEmitter.

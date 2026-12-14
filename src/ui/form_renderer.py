@@ -13,7 +13,7 @@ _TARGET_LABELS = {
 }
 
 
-def render_form_html(form_schema: dict[str, Any], submit_url: str) -> str:
+def render_form_html(form_schema: dict[str, Any], submit_url: str, show_storage_badges: bool = False) -> str:
     """Render any valid form.schema.json into a clean, XSS-safe HTML5 form."""
     title = html.escape(str(form_schema.get("title", "Форма")))
     form_id = html.escape(str(form_schema.get("form_id", "form")))
@@ -46,9 +46,10 @@ def render_form_html(form_schema: dict[str, Any], submit_url: str) -> str:
             input_type = {"phone": "tel", "email": "email", "int": "number", "date": "date"}.get(ftype, "text")
             ctrl = f'<input type="{input_type}" id="{key}" name="{key}" data-target="{html.escape(target)}"{req}>'
 
+        badge_html = f' <span class="target-tag">{target_badge}</span>' if show_storage_badges else ""
         blocks.append(
             f'<div class="field-row">'
-            f'<label for="{key}">{label} <span class="target-tag">{target_badge}</span></label>'
+            f'<label for="{key}">{label}{badge_html}</label>'
             f"{ctrl}"
             f"</div>"
         )

@@ -320,6 +320,41 @@ class CoreStore(Protocol):
     async def remove_event_role(self, event_id: UUID, user_id: UUID, role_code: str) -> bool:
         """Remove a staff event role assignment."""
 
+    async def has_event_role(
+        self, user_id: UUID, event_id: UUID, allowed_roles: set[str] | None = None
+    ) -> bool:
+        """Return True if user_id holds an event role (optionally within allowed_roles) on event_id."""
+
+    async def list_staff_events(self, user_id: UUID) -> list[dict[str, Any]]:
+        """List events where user_id is assigned a staff/curator/coach/jury role."""
+
+    async def get_event_info(self, event_id: UUID) -> dict[str, str]:
+        """Return participant memo fields (dates, location, packing_list, contacts, notes) from event config_json."""
+
+    async def update_event_info(self, event_id: UUID, info: dict[str, str]) -> dict[str, str] | None:
+        """Persist participant memo fields inside core.events.config_json['info']."""
+
+    async def register_file_record(
+        self,
+        file_id: UUID,
+        file_class: str,
+        owner_gid: UUID,
+        event_id: UUID,
+        storage_key: str,
+        mime_type: str,
+        size_bytes: int,
+        is_encrypted: bool,
+        key_version: int | None,
+        ttl_days: int | None = None,
+    ) -> UUID:
+        """Persist an already-stored FileVaultDriver object record in core.file_registry."""
+
+    async def get_file_record(self, file_id: UUID) -> dict[str, Any] | None:
+        """Fetch metadata for an uploaded file from core.file_registry by file_id."""
+
+    async def get_field_descriptions(self) -> dict[str, str]:
+        """Return mapping of field_key -> human-readable Russian description from core.field_registry."""
+
 
 class PostgresCoreStore:
     """PostgreSQL 16 implementation using pure parameterized asyncpg SQL (no ORM)."""
@@ -655,11 +690,14 @@ class PostgresCoreStore:
             return out
 
     async def list_my_events(self, gid: UUID) -> list[dict[str, Any]]:
-        """Fetch events linked to gid via core.id_map."""
+        """Fetch events linked to gid via core.id_map, enriched with camp application_status."""
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
-                "SELECT e.event_id, e.module_id, e.title, e.status FROM core.id_map m "
-                "JOIN core.events e ON e.event_id = m.event_id WHERE m.gid = $1 ORDER BY e.created_at DESC",
+                "SELECT e.event_id, e.module_id, e.title, e.status, a.status AS application_status "
+                "FROM core.id_map m "
+                "JOIN core.events e ON e.event_id = m.event_id "
+                "LEFT JOIN core.camp_applications a ON a.event_id = e.event_id AND a.gid = m.gid "
+                "WHERE m.gid = $1 ORDER BY e.created_at DESC",
                 gid,
             )
             return [dict(r) for r in rows]
@@ -1325,10 +1363,10 @@ class PostgresCoreStore:
             return out
 
     async def get_my_camp_application(self, event_id: UUID, gid: UUID) -> dict[str, Any] | None:
-        """Fetch student's own camp application."""
+        """Fetch student's own camp application including participant memo from event config_json."""
         async with self._pool.acquire() as conn:
             r = await conn.fetchrow(
-                "SELECT a.status, a.questionnaire_json, a.docs_json, a.moderator_comment, e.title "
+                "SELECT a.status, a.questionnaire_json, a.docs_json, a.moderator_comment, e.title, e.config_json "
                 "FROM core.camp_applications a JOIN core.events e ON e.event_id = a.event_id "
                 "WHERE a.event_id = $1 AND a.gid = $2",
                 event_id,
@@ -1336,6 +1374,12 @@ class PostgresCoreStore:
             )
             if not r:
                 return None
+            cfg = json.loads(r["config_json"]) if isinstance(r["config_json"], str) else dict(r["config_json"] or {})
+            raw_info = cfg.get("info") if isinstance(cfg.get("info"), dict) else {}
+            event_info = {
+                k: str(raw_info.get(k, "") or "")
+                for k in ("dates", "location", "packing_list", "contacts", "notes")
+            }
             return {
                 "event_id": event_id,
                 "title": r["title"],
@@ -1343,6 +1387,7 @@ class PostgresCoreStore:
                 "questionnaire": json.loads(r["questionnaire_json"]) if isinstance(r["questionnaire_json"], str) else dict(r["questionnaire_json"] or {}),
                 "docs": json.loads(r["docs_json"]) if isinstance(r["docs_json"], str) else dict(r["docs_json"] or {}),
                 "moderator_comment": r["moderator_comment"] or "",
+                "event_info": event_info,
             }
 
     async def send_camp_invitations(self, event_id: UUID, portal_url: str, deadline_text: str) -> int:
@@ -1692,6 +1737,134 @@ class PostgresCoreStore:
             )
             return str(res).endswith("1")
 
+    async def has_event_role(
+        self, user_id: UUID, event_id: UUID, allowed_roles: set[str] | None = None
+    ) -> bool:
+        """Check if user_id holds a staff role on event_id in Postgres."""
+        async with self._pool.acquire() as conn:
+            if allowed_roles:
+                val = await conn.fetchval(
+                    "SELECT 1 FROM core.event_roles WHERE user_id = $1 AND event_id = $2 AND role_code = ANY($3::text[]) LIMIT 1",
+                    user_id,
+                    event_id,
+                    list(allowed_roles),
+                )
+            else:
+                val = await conn.fetchval(
+                    "SELECT 1 FROM core.event_roles WHERE user_id = $1 AND event_id = $2 LIMIT 1",
+                    user_id,
+                    event_id,
+                )
+            return val is not None
+
+    async def list_staff_events(self, user_id: UUID) -> list[dict[str, Any]]:
+        """List events where user_id is assigned in core.event_roles."""
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT e.event_id, e.module_id, e.title, e.status, (e.frozen_at IS NOT NULL) AS frozen, "
+                "array_agg(er.role_code ORDER BY er.role_code) AS role_codes "
+                "FROM core.event_roles er JOIN core.events e ON e.event_id = er.event_id "
+                "WHERE er.user_id = $1 "
+                "GROUP BY e.event_id, e.module_id, e.title, e.status, e.frozen_at, e.created_at "
+                "ORDER BY e.created_at DESC",
+                user_id,
+            )
+            return [
+                {
+                    "event_id": r["event_id"],
+                    "module_id": r["module_id"],
+                    "title": r["title"],
+                    "status": r["status"],
+                    "frozen": bool(r["frozen"]),
+                    "role_codes": list(r["role_codes"] or []),
+                }
+                for r in rows
+            ]
+
+    async def get_event_info(self, event_id: UUID) -> dict[str, str]:
+        """Read participant memo from core.events.config_json['info']."""
+        async with self._pool.acquire() as conn:
+            raw_cfg = await conn.fetchval("SELECT config_json FROM core.events WHERE event_id = $1", event_id)
+            cfg = json.loads(raw_cfg) if isinstance(raw_cfg, str) else dict(raw_cfg or {})
+            info = cfg.get("info") if isinstance(cfg.get("info"), dict) else {}
+            return {
+                k: str(info.get(k, "") or "")
+                for k in ("dates", "location", "packing_list", "contacts", "notes")
+            }
+
+    async def update_event_info(self, event_id: UUID, info: dict[str, str]) -> dict[str, str] | None:
+        """Update participant memo inside core.events.config_json['info']."""
+        clean = {
+            k: str(info.get(k, "") or "").strip()
+            for k in ("dates", "location", "packing_list", "contacts", "notes")
+        }
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "UPDATE core.events "
+                "SET config_json = jsonb_set(COALESCE(config_json, '{}'::jsonb), '{info}', $2::jsonb, true) "
+                "WHERE event_id = $1 RETURNING event_id",
+                event_id,
+                json.dumps(clean, ensure_ascii=False),
+            )
+            if not row:
+                return None
+            return clean
+
+    async def register_file_record(
+        self,
+        file_id: UUID,
+        file_class: str,
+        owner_gid: UUID,
+        event_id: UUID,
+        storage_key: str,
+        mime_type: str,
+        size_bytes: int,
+        is_encrypted: bool,
+        key_version: int | None,
+        ttl_days: int | None = None,
+    ) -> UUID:
+        """Persist a FileVaultDriver object record in core.file_registry."""
+        expires_at = (
+            datetime.now(timezone.utc) + timedelta(days=ttl_days or 30)
+            if file_class == "event_ttl"
+            else None
+        )
+        async with self._pool.acquire() as conn:
+            return await conn.fetchval(
+                "INSERT INTO core.file_registry "
+                "(file_id, file_class, owner_gid, event_id, storage_key, mime_type, size_bytes, is_encrypted, key_version, expires_at) "
+                "VALUES ($1, $2::core.file_class, $3, $4, $5, $6, $7, $8, $9, $10) "
+                "ON CONFLICT (file_id) DO UPDATE SET storage_key = EXCLUDED.storage_key "
+                "RETURNING file_id",
+                file_id,
+                file_class,
+                owner_gid,
+                event_id,
+                storage_key,
+                mime_type,
+                size_bytes,
+                is_encrypted,
+                key_version,
+                expires_at,
+            )
+
+    async def get_file_record(self, file_id: UUID) -> dict[str, Any] | None:
+        """Fetch a file record from core.file_registry by file_id."""
+        async with self._pool.acquire() as conn:
+            r = await conn.fetchrow(
+                "SELECT file_id, file_class::text AS file_class, owner_gid, event_id, storage_key, "
+                "mime_type, size_bytes, is_encrypted, key_version "
+                "FROM core.file_registry WHERE file_id = $1",
+                file_id,
+            )
+            return dict(r) if r else None
+
+    async def get_field_descriptions(self) -> dict[str, str]:
+        """Return field_key -> description map from core.field_registry."""
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch("SELECT field_key, description FROM core.field_registry")
+            return {str(r["field_key"]): str(r["description"]) for r in rows}
+
 
 class InMemoryCoreStore:
     """Deterministic in-memory CoreStore for fast security & API unit testing without Postgres."""
@@ -1966,18 +2139,23 @@ class InMemoryCoreStore:
         ]
 
     async def list_my_events(self, gid: UUID) -> list[dict[str, Any]]:
-        """Return events where gid has an id_map entry."""
+        """Return events where gid has an id_map entry, enriched with camp application_status."""
         eids = {eid for (eid, g) in self.rev_id_map if g == gid}
-        return [
-            {
-                "event_id": eid,
-                "module_id": self.events[eid]["module_id"],
-                "title": self.events[eid].get("title", self.events[eid]["module_id"]),
-                "status": self.events[eid].get("status", "OPEN"),
-            }
-            for eid in eids
-            if eid in self.events
-        ]
+        out: list[dict[str, Any]] = []
+        for eid in eids:
+            if eid not in self.events:
+                continue
+            app = self.camp_applications.get((eid, gid))
+            out.append(
+                {
+                    "event_id": eid,
+                    "module_id": self.events[eid]["module_id"],
+                    "title": self.events[eid].get("title", self.events[eid]["module_id"]),
+                    "status": self.events[eid].get("status", "OPEN"),
+                    "application_status": app["status"] if app else None,
+                }
+            )
+        return out
 
     async def query_cohort_blind(
         self, event_id: UUID, filters: dict[str, Any], fields: list[str], limit: int
@@ -2473,11 +2651,17 @@ class InMemoryCoreStore:
         return out
 
     async def get_my_camp_application(self, event_id: UUID, gid: UUID) -> dict[str, Any] | None:
-        """Fetch student's own in-memory camp application."""
+        """Fetch student's own in-memory camp application including participant memo."""
         app = self.camp_applications.get((event_id, gid))
         if not app:
             return None
         ev = self.events.get(event_id, {})
+        cfg = ev.get("config_json") or {}
+        raw_info = cfg.get("info") if isinstance(cfg.get("info"), dict) else {}
+        event_info = {
+            k: str(raw_info.get(k, "") or "")
+            for k in ("dates", "location", "packing_list", "contacts", "notes")
+        }
         return {
             "event_id": event_id,
             "title": ev.get("title", "Сборы"),
@@ -2485,6 +2669,7 @@ class InMemoryCoreStore:
             "questionnaire": dict(app["questionnaire"]),
             "docs": dict(app["docs"]),
             "moderator_comment": app["moderator_comment"],
+            "event_info": event_info,
         }
 
     async def send_camp_invitations(self, event_id: UUID, portal_url: str, deadline_text: str) -> int:
@@ -2745,3 +2930,97 @@ class InMemoryCoreStore:
             if not (er["event_id"] == event_id and er["user_id"] == user_id and er["role_code"] == role_code)
         ]
         return len(self.event_roles) < before
+
+    async def has_event_role(
+        self, user_id: UUID, event_id: UUID, allowed_roles: set[str] | None = None
+    ) -> bool:
+        """Check if user_id holds a staff role on event_id in memory."""
+        for er in self.event_roles:
+            if er["user_id"] == user_id and er["event_id"] == event_id:
+                if allowed_roles is None or er["role_code"] in allowed_roles:
+                    return True
+        return False
+
+    async def list_staff_events(self, user_id: UUID) -> list[dict[str, Any]]:
+        """List events where user_id is assigned in self.event_roles."""
+        by_event: dict[UUID, list[str]] = {}
+        for er in self.event_roles:
+            if er["user_id"] == user_id:
+                by_event.setdefault(er["event_id"], []).append(er["role_code"])
+        out: list[dict[str, Any]] = []
+        for eid, roles in by_event.items():
+            ev = self.events.get(eid)
+            if not ev:
+                continue
+            out.append(
+                {
+                    "event_id": eid,
+                    "module_id": ev["module_id"],
+                    "title": ev.get("title", ev["module_id"]),
+                    "status": ev.get("status", "OPEN"),
+                    "frozen": ev.get("frozen_at") is not None,
+                    "role_codes": sorted(set(roles)),
+                }
+            )
+        return out
+
+    async def get_event_info(self, event_id: UUID) -> dict[str, str]:
+        """Read participant memo from in-memory event config_json['info']."""
+        ev = self.events.get(event_id) or {}
+        cfg = ev.get("config_json") or {}
+        info = cfg.get("info") if isinstance(cfg.get("info"), dict) else {}
+        return {
+            k: str(info.get(k, "") or "")
+            for k in ("dates", "location", "packing_list", "contacts", "notes")
+        }
+
+    async def update_event_info(self, event_id: UUID, info: dict[str, str]) -> dict[str, str] | None:
+        """Update participant memo inside in-memory event config_json['info']."""
+        ev = self.events.get(event_id)
+        if not ev:
+            return None
+        clean = {
+            k: str(info.get(k, "") or "").strip()
+            for k in ("dates", "location", "packing_list", "contacts", "notes")
+        }
+        cfg = dict(ev.get("config_json") or {})
+        cfg["info"] = clean
+        ev["config_json"] = cfg
+        return clean
+
+    async def register_file_record(
+        self,
+        file_id: UUID,
+        file_class: str,
+        owner_gid: UUID,
+        event_id: UUID,
+        storage_key: str,
+        mime_type: str,
+        size_bytes: int,
+        is_encrypted: bool,
+        key_version: int | None,
+        ttl_days: int | None = None,
+    ) -> UUID:
+        """Persist a FileVaultDriver object record in memory."""
+        self.files[file_id] = {
+            "file_id": file_id,
+            "file_class": file_class,
+            "owner_gid": owner_gid,
+            "event_id": event_id,
+            "storage_key": storage_key,
+            "mime_type": mime_type,
+            "size_bytes": size_bytes,
+            "is_encrypted": is_encrypted,
+            "key_version": key_version,
+            "ttl_days": ttl_days,
+        }
+        return file_id
+
+    async def get_file_record(self, file_id: UUID) -> dict[str, Any] | None:
+        """Fetch an in-memory file record by file_id."""
+        rec = self.files.get(file_id)
+        return dict(rec) if rec else None
+
+    async def get_field_descriptions(self) -> dict[str, str]:
+        """Return field_key -> description map from in-memory field_registry."""
+        return {k: item.description for k, item in self.field_registry.items()}

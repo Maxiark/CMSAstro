@@ -15,65 +15,63 @@
 </div>
 {% endif %}
 
-<div class="grid-2">
-  <div class="card">
-    <h2>Мой профиль</h2>
-    <p style="margin:0 0 8px;font-size:13.5px;"><strong>Роль:</strong> <span class="badge b-core">{{ profile.role }}</span></p>
-    <p style="margin:0 0 8px;font-size:13.5px;"><strong>Класс:</strong> {{ profile.grade or "не указан" }} · <strong>Регион:</strong> {{ profile.region or "не указан" }}</p>
-    <p style="margin:0 0 12px;font-size:12.5px;color:var(--muted);">Показаны только ваши открытые поля (внутренние заметки и глобальный gid скрыты).</p>
-    {% if human.subject_gid %}
-      <button type="button" class="btn btn--sm" hx-post="/me/parent-invite" hx-target="#parent-invite-box">
-        Пригласить родителя (ссылка на 24ч)
-      </button>
-      <div id="parent-invite-box" style="margin-top:8px;font-size:12.5px;color:var(--core);"></div>
-    {% endif %}
-  </div>
-
-  <div class="card">
-    <h2>Доступные анкеты модулей</h2>
-    {% if forms %}
-      <div style="display:flex;flex-direction:column;gap:8px;">
-        {% for f in forms %}
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-            <span><strong>{{ f.display_name }}</strong> — <code>{{ f.form_id }}</code></span>
-            <a class="btn btn--sm btn--primary" href="/me/forms/{{ f.form_id }}">Открыть форму</a>
-          </div>
-        {% endfor %}
-      </div>
-    {% else %}
-      <p style="margin:0;color:var(--muted);font-size:13px;">Активных анкет пока нет.</p>
-    {% endif %}
-  </div>
+<div class="card">
+  <h2>Мой профиль</h2>
+  <p style="margin:0 0 8px;font-size:13.5px;"><strong>Статус:</strong> <span class="badge b-core">{{ profile.role }}</span></p>
+  <p style="margin:0 0 10px;font-size:13.5px;"><strong>Класс:</strong> {{ profile.grade or "не указан" }} · <strong>Регион:</strong> {{ profile.region or "не указан" }}</p>
+  {% if human.subject_gid %}
+    <button type="button" class="btn btn--sm" hx-post="/me/parent-invite" hx-target="#parent-invite-box">
+      Пригласить родителя (ссылка на 24ч)
+    </button>
+    <div id="parent-invite-box" style="margin-top:8px;font-size:12.5px;color:var(--core);"></div>
+  {% endif %}
 </div>
 
 <div class="card">
   <h2>Мои мероприятия</h2>
   {% if my_events %}
     <table>
-      <thead><tr><th>Мероприятие</th><th>Модуль</th><th>Статус</th></tr></thead>
+      <thead><tr><th>Мероприятие</th><th>Тип</th><th>Статус</th><th>Действие</th></tr></thead>
       <tbody>
         {% for ev in my_events %}
           <tr>
             <td><strong>{{ ev.title }}</strong></td>
-            <td><code>{{ ev.module_id }}</code></td>
-            <td><span class="badge {% if ev.status == 'FROZEN' %}b-red{% else %}b-ok{% endif %}">{{ ev.status }}</span> <a class="btn btn--sm" href="/me/camps/{{ ev.event_id }}" style="margin-left:6px;">Анкета / Документы</a></td>
+            <td>{{ module_labels.get(ev.module_id, "Мероприятие") }}</td>
+            <td>
+              {% if ev.module_id == 'camp' and ev.application_status %}
+                <span class="badge {% if ev.application_status in ['CONFIRMED', 'CHECKED_IN'] %}b-ok{% elif ev.application_status in ['DOCS_REJECTED', 'DECLINED', 'DEPARTED'] %}b-red{% elif ev.application_status in ['DOCS_UPLOADED', 'INVITED', 'REMINDED'] %}b-warn{% else %}b-core{% endif %}">
+                  {{ camp_status_labels.get(ev.application_status, ev.application_status) }}
+                </span>
+              {% else %}
+                <span class="badge {% if ev.status == 'FROZEN' %}b-muted{% else %}b-ok{% endif %}">
+                  {% if ev.status == 'FROZEN' %}Завершено{% else %}Активно{% endif %}
+                </span>
+              {% endif %}
+            </td>
+            <td>
+              {% if ev.module_id == 'camp' %}
+                <a class="btn btn--sm btn--primary" href="/me/camps/{{ ev.event_id }}">Анкета, документы и памятка</a>
+              {% else %}
+                <span style="font-size:12px;color:var(--muted);">Вы в списке участников</span>
+              {% endif %}
+            </td>
           </tr>
         {% endfor %}
       </tbody>
     </table>
   {% else %}
-    <p style="margin:0;color:var(--muted);font-size:13px;">Вы пока не записаны ни на одно мероприятие.</p>
+    <p style="margin:0;color:var(--muted);font-size:13px;">Вы пока не приглашены ни на одно мероприятие. Как только вас включат в список сборов или тура, оно появится здесь.</p>
   {% endif %}
 </div>
 
 <div class="card">
-  <h2>Мои видимые результаты и статусы</h2>
+  <h2>Мои результаты</h2>
   {% if profile.visible_facts %}
     <table>
       <thead><tr><th>Показатель</th><th>Значение</th></tr></thead>
       <tbody>
         {% for k, v in profile.visible_facts.items() %}
-          <tr><td><code>{{ k }}</code></td><td><strong>{{ v }}</strong></td></tr>
+          <tr><td>{{ field_descriptions.get(k, k) }}</td><td><strong>{{ v }}</strong></td></tr>
         {% endfor %}
       </tbody>
     </table>

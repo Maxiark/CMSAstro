@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import base64
 import html
 import json
+import os
+import tempfile
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
-from uuid import UUID
+from urllib.parse import quote_plus, urlparse
+from uuid import UUID, uuid4
 
 import yaml
 from fastapi import APIRouter, Cookie, Depends, File, Form, HTTPException, Request, UploadFile, status
@@ -25,7 +28,55 @@ from src.core.importer import (
     parse_student_roster_rows,
     parse_tabular_bytes,
 )
-from src.ui.form_renderer import render_form_html
+from src.drivers.file_vault import FileVaultDriver
+
+ALLOWED_SCAN_EXTS: dict[str, str] = {
+    ".pdf": "application/pdf",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+}
+MIME_TO_EXT: dict[str, str] = {
+    "application/pdf": ".pdf",
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+}
+MAX_SCAN_BYTES = 10 * 1024 * 1024  # 10 MB
+
+CAMP_DOC_SLOTS: list[tuple[str, str, str]] = [
+    ("passport_scan", "file_passport", "Паспорт / свидетельство о рождении"),
+    ("school_cert", "file_school", "Справка из школы"),
+    ("medical_cert", "file_medical", "Медицинская справка (079/у)"),
+    ("parent_consent", "file_consent", "Согласие родителя на участие и ПДн"),
+]
+
+
+def _build_default_file_vault() -> FileVaultDriver:
+    """Initialize FileVaultDriver from env (FILE_VAULT_ROOT + PII_MASTER_KEY_V1) with safe fallback."""
+    raw_root = os.environ.get("FILE_VAULT_ROOT", "").strip()
+    vault_root: Path | None = None
+    if raw_root:
+        candidate = Path(raw_root)
+        try:
+            candidate.mkdir(parents=True, exist_ok=True)
+            vault_root = candidate
+        except OSError:
+            vault_root = None
+    if vault_root is None:
+        vault_root = Path(tempfile.mkdtemp(prefix="olympiad_vault_"))
+
+    master_key: bytes | None = None
+    raw_key = os.environ.get("PII_MASTER_KEY_V1", "").strip()
+    if raw_key and not raw_key.startswith("REPLACE_"):
+        try:
+            decoded = base64.b64decode(raw_key)
+            if len(decoded) == 32:
+                master_key = decoded
+        except Exception:
+            master_key = None
+    if master_key is None:
+        master_key = secrets.token_bytes(32)
+    return FileVaultDriver(vault_root=vault_root, master_key=master_key)
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -50,6 +101,73 @@ def _is_admin(human: HumanPrincipal) -> bool:
 
 def _is_support(human: HumanPrincipal) -> bool:
     return "SUPPORT" in human.global_roles or human.role == "SUPPORT"
+
+
+STAFF_MANAGE_ROLES: set[str] = {
+    "EVENT_ORGANIZER",
+    "CAMP_CURATOR",
+    "TEAM_LEADER",
+    "LEADER_MODERATOR",
+}
+
+ROLE_LABELS: dict[str, str] = {
+    "APPLICANT": "Ученик",
+    "STUDENT": "Ученик",
+    "PARENT": "Родитель",
+    "TEAM_LEADER": "Руководитель / Тренер",
+    "CAMP_CURATOR": "Куратор сборов",
+    "JURY": "Член жюри",
+    "JURY_CHAIR": "Председатель жюри",
+    "EVENT_ORGANIZER": "Организатор",
+    "LEADER_MODERATOR": "Модератор",
+    "VENUE_ADMIN": "Администратор площадки",
+    "SUPPORT": "Поддержка",
+    "ADMIN": "Администратор",
+    "SYSTEM_ADMIN": "Администратор",
+}
+
+CAMP_STATUS_LABELS: dict[str, str] = {
+    "SELECTED": "Вы в списке отобранных (ожидайте приглашения)",
+    "INVITED": "Приглашены — заполните анкету и загрузите документы",
+    "REMINDED": "Напоминание: заполните анкету и загрузите документы",
+    "DOCS_UPLOADED": "Документы отправлены на проверку",
+    "DOCS_REJECTED": "Нужно исправить документы (см. замечание)",
+    "CONFIRMED": "Участие подтверждено",
+    "CHECKED_IN": "На сборах",
+    "DEPARTED": "Уехал со сборов",
+    "DECLINED": "Вы отказались от участия",
+}
+
+MODULE_LABELS: dict[str, str] = {
+    "camp": "Учебные сборы",
+    "probnik": "Пробный тур",
+}
+
+
+def _human_role_label(human: HumanPrincipal | None) -> str:
+    if not human:
+        return ""
+    for rc in (
+        "SYSTEM_ADMIN",
+        "ADMIN",
+        "SUPPORT",
+        "EVENT_ORGANIZER",
+        "CAMP_CURATOR",
+        "TEAM_LEADER",
+        "JURY_CHAIR",
+        "JURY",
+        "LEADER_MODERATOR",
+        "VENUE_ADMIN",
+        "PARENT",
+        "STUDENT",
+    ):
+        if rc in human.global_roles or human.role == rc:
+            return ROLE_LABELS.get(rc, rc)
+    return ROLE_LABELS.get(human.role, human.role)
+
+
+def _flash_redirect(path: str, msg: str) -> RedirectResponse:
+    return RedirectResponse(f"{path}?msg={quote_plus(msg)}", status_code=status.HTTP_303_SEE_OTHER)
 
 
 def _is_safe_app_url(url: str) -> bool:
@@ -83,10 +201,12 @@ def build_ui_router(
     cookie_secure: bool = True,
     cookie_domain: str | None = None,
     pii_cipher: Any = None,
+    file_vault: FileVaultDriver | None = None,
 ) -> APIRouter:
     """Create SSR/HTMX portal router bound to CoreStore and LogPortEmitter."""
     router = APIRouter(include_in_schema=False)
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+    vault = file_vault or _build_default_file_vault()
     rejected_batches: dict[str, bytes] = {}
     credentials_batches: dict[str, bytes] = {}
 
@@ -119,6 +239,11 @@ def build_ui_router(
         rendered = templates.get_template(template_name).render(context)
         return HTMLResponse(content=rendered, status_code=status_code)
 
+    async def _can_manage_event(human: HumanPrincipal, event_id: UUID) -> bool:
+        if _is_admin(human):
+            return True
+        return await store.has_event_role(human.user_id, event_id, STAFF_MANAGE_ROLES)
+
     async def _ctx(
         request: Request,
         human: HumanPrincipal | None,
@@ -126,24 +251,32 @@ def build_ui_router(
         **extra: Any,
     ) -> dict[str, Any]:
         site = await store.get_site_settings()
+        has_staff = bool(await store.list_staff_events(human.user_id)) if human else False
         return {
             "request": request,
             "human": human,
+            "human_role_label": _human_role_label(human),
+            "role_labels": ROLE_LABELS,
+            "camp_status_labels": CAMP_STATUS_LABELS,
+            "module_labels": MODULE_LABELS,
             "site": site,
             "visible_nav_apps": _visible_nav_apps(site, human),
             "is_admin": _is_admin(human) if human else False,
             "is_support": _is_support(human) if human else False,
+            "has_staff_events": has_staff,
             "active_nav": active_nav,
             **extra,
         }
 
     @router.get("/")
     async def index(human: HumanPrincipal | None = Depends(current_human_optional)) -> RedirectResponse:
-        """Redirect visitors to /admin, /me, or /login based on session and role."""
+        """Redirect visitors to /admin, /staff/events, /me, or /login based on session and role."""
         if human is None:
             return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
         if _is_admin(human) or _is_support(human):
             return RedirectResponse("/admin", status_code=status.HTTP_303_SEE_OTHER)
+        if await store.list_staff_events(human.user_id):
+            return RedirectResponse("/staff/events", status_code=status.HTTP_303_SEE_OTHER)
         return RedirectResponse("/me", status_code=status.HTTP_303_SEE_OTHER)
 
     @router.get("/login", response_class=HTMLResponse)
@@ -168,7 +301,12 @@ def build_ui_router(
             )
         principal, session_id, _exp = res
         log_port.emit(f"user:{principal.user_id}", "auth.login_ui", "core.sessions", "ALLOW")
-        target = "/admin" if (_is_admin(principal) or _is_support(principal)) else "/me"
+        if _is_admin(principal) or _is_support(principal):
+            target = "/admin"
+        elif await store.list_staff_events(principal.user_id):
+            target = "/staff/events"
+        else:
+            target = "/me"
         resp = RedirectResponse(target, status_code=status.HTTP_303_SEE_OTHER)
         resp.set_cookie(
             key="olympiad_session",
@@ -265,7 +403,7 @@ def build_ui_router(
     async def me_page(
         request: Request, human: HumanPrincipal | None = Depends(current_human_optional)
     ) -> Any:
-        """Render Student Personal Cabinet (own visible fields, events, forms, and parent invite)."""
+        """Render Student Personal Cabinet (profile, invited events, humanized results, parent invite)."""
         if human is None:
             return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
         profile_data = (
@@ -273,16 +411,19 @@ def build_ui_router(
             if human.subject_gid
             else {"grade": None, "region": None, "visible_facts": {}}
         )
-        profile = {"role": human.role, **profile_data}
+        profile = {"role": _human_role_label(human), **profile_data}
         my_events = await store.list_my_events(human.subject_gid) if human.subject_gid else []
-        modules = await store.list_modules()
-        forms: list[dict[str, str]] = []
-        for m in modules:
-            for f in m.get("manifest", {}).get("forms", []):
-                forms.append({"display_name": m["display_name"], "form_id": f["form_id"]})
+        field_descriptions = await store.get_field_descriptions()
         return _render(
             "me.html",
-            await _ctx(request, human, active_nav="me", profile=profile, my_events=my_events, forms=forms),
+            await _ctx(
+                request,
+                human,
+                active_nav="me",
+                profile=profile,
+                my_events=my_events,
+                field_descriptions=field_descriptions,
+            ),
         )
 
     @router.post("/me/parent-invite", response_class=HTMLResponse)
@@ -311,16 +452,18 @@ def build_ui_router(
             f"</div>"
         )
 
-    @router.get("/me/forms/{form_id}", response_class=HTMLResponse)
-    async def render_module_form(
-        form_id: str, human: HumanPrincipal = Depends(require_ui_human)
-    ) -> HTMLResponse:
-        """Render declarative form.schema.json for a registered module inside the portal."""
-        for candidate in (REPO_ROOT / "src/modules").rglob(f"{form_id}.json"):
-            schema = json.loads(candidate.read_text("utf-8"))
-            if schema.get("form_id") == form_id:
-                return HTMLResponse(render_form_html(schema, submit_url=f"/me/forms/{form_id}"))
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Form schema not found")
+    @router.get("/staff/events", response_class=HTMLResponse)
+    async def staff_events_page(
+        request: Request, human: HumanPrincipal | None = Depends(current_human_optional)
+    ) -> Any:
+        """Render assigned events dashboard for coaches, curators, organizers, and jury."""
+        if human is None:
+            return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
+        staff_events = await store.list_staff_events(human.user_id)
+        return _render(
+            "staff_events.html",
+            await _ctx(request, human, active_nav="staff_events", staff_events=staff_events),
+        )
 
     @router.get("/admin", response_class=HTMLResponse)
     async def admin_page(
@@ -529,7 +672,7 @@ def build_ui_router(
             "ALLOW",
             {"role": preset_global_role, "max_uses": max_u},
         )
-        return RedirectResponse("/admin/users?msg=Инвайт+создан", status_code=status.HTTP_303_SEE_OTHER)
+        return _flash_redirect("/admin/users", "Инвайт создан")
 
     @router.post("/admin/invites/{code}/revoke")
     async def admin_revoke_invite(code: str, human: HumanPrincipal = Depends(require_ui_human)) -> RedirectResponse:
@@ -538,7 +681,7 @@ def build_ui_router(
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
         await store.revoke_invite(code)
         log_port.emit(f"user:{human.user_id}", "invites.revoke", code, "ALLOW")
-        return RedirectResponse("/admin/users?msg=Инвайт+отозван", status_code=status.HTTP_303_SEE_OTHER)
+        return _flash_redirect("/admin/users", "Инвайт отозван")
 
     @router.post("/admin/users/{user_id}/status")
     async def admin_set_user_status(
@@ -555,7 +698,7 @@ def build_ui_router(
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot block yourself")
         await store.set_user_status(user_id, status_val)
         log_port.emit(f"user:{human.user_id}", "users.status", str(user_id), "ALLOW", {"status": status_val})
-        return RedirectResponse("/admin/users?msg=Статус+обновлён", status_code=status.HTTP_303_SEE_OTHER)
+        return _flash_redirect("/admin/users", "Статус обновлён")
 
     @router.post("/admin/users/{user_id}/role")
     async def admin_update_user_role(
@@ -575,7 +718,7 @@ def build_ui_router(
             "ALLOW",
             {"role_code": role_code, "action": action},
         )
-        return RedirectResponse("/admin/users?msg=Роли+обновлены", status_code=status.HTTP_303_SEE_OTHER)
+        return _flash_redirect("/admin/users", "Роли обновлены")
 
     @router.post("/admin/users/{user_id}/delete")
     async def admin_delete_user(
@@ -589,7 +732,7 @@ def build_ui_router(
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot delete yourself")
         ok, info = await store.delete_user_if_clean(user_id)
         log_port.emit(f"user:{human.user_id}", "users.delete", str(user_id), "ALLOW" if ok else "DENY")
-        return RedirectResponse(f"/admin/users?msg={info}", status_code=status.HTTP_303_SEE_OTHER)
+        return _flash_redirect("/admin/users", info)
 
     @router.post("/admin/events/create")
     async def admin_create_event(
@@ -670,7 +813,9 @@ def build_ui_router(
         if gid is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Expired pick_uid")
         lid = await store.manual_add_subject(event_id, gid)
-        await store.add_camp_application(event_id, gid, source="manual")
+        ev_match = next((e for e in await store.list_events() if e["event_id"] == event_id), None)
+        if ev_match and ev_match.get("module_id") == "camp":
+            await store.add_camp_application(event_id, gid, source="manual")
         log_port.emit(
             f"user:{human.user_id}", "cohort.manual_add", str(event_id), "ALLOW", {"local_id": lid, "reason": reason}
         )
@@ -974,11 +1119,12 @@ def build_ui_router(
         msg: str = "",
         human: HumanPrincipal | None = Depends(current_human_optional),
     ) -> Any:
-        """Render Training Camp control console: rating selection, invitations, reminders, doc moderation."""
+        """Render Training Camp control console for admins and assigned camp staff."""
         if human is None:
             return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
-        if not _is_admin(human):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        if not await _can_manage_event(human, event_id):
+            log_port.emit(f"user:{human.user_id}", "camp.view", str(event_id), "DENY")
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
         events = await store.list_events()
         ev = next((e for e in events if e["event_id"] == event_id), None)
         if ev is None:
@@ -1004,15 +1150,17 @@ def build_ui_router(
             )
         }
         staff = await store.list_event_staff(event_id)
-        all_users = await store.list_users_admin()
+        all_users = await store.list_users_admin() if _is_admin(human) else []
+        event_info = await store.get_event_info(event_id)
         staff_roles = ["TEAM_LEADER", "CAMP_CURATOR", "JURY", "JURY_CHAIR", "VENUE_ADMIN", "EVENT_ORGANIZER"]
         return _render(
             "admin_camp.html",
             await _ctx(
                 request,
                 human,
-                active_nav="admin",
+                active_nav="admin" if _is_admin(human) else "staff_events",
                 event=ev,
+                event_info=event_info,
                 apps=apps,
                 counts=counts,
                 staff=staff,
@@ -1021,6 +1169,34 @@ def build_ui_router(
                 msg=msg,
             ),
         )
+
+    @router.post("/admin/camps/{event_id}/info")
+    async def admin_camp_update_info(
+        event_id: UUID,
+        dates: str = Form(default=""),
+        location: str = Form(default=""),
+        packing_list: str = Form(default=""),
+        contacts: str = Form(default=""),
+        notes: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Save participant memo (dates, location, packing_list, contacts, notes) into event config_json."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
+        updated = await store.update_event_info(
+            event_id,
+            {
+                "dates": dates,
+                "location": location,
+                "packing_list": packing_list,
+                "contacts": contacts,
+                "notes": notes,
+            },
+        )
+        if updated is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found")
+        log_port.emit(f"user:{human.user_id}", "camp.info_update", str(event_id), "ALLOW")
+        return _flash_redirect(f"/admin/camps/{event_id}", "Памятка участника сохранена")
 
     @router.post("/admin/camps/{event_id}/operational-status")
     async def admin_camp_operational_status(
@@ -1031,8 +1207,8 @@ def build_ui_router(
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
         """Update on-camp operational status (CHECKED_IN, DEPARTED, CONFIRMED, DECLINED)."""
-        if not _is_admin(human):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
         res = await store.set_camp_operational_status(event_id, local_id, status_val, comment)
         if res is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Camp application not found")
@@ -1043,7 +1219,7 @@ def build_ui_router(
             "ALLOW",
             {"local_id": local_id, "status": res["status"]},
         )
-        return RedirectResponse(f"/admin/camps/{event_id}?msg=Статус+участника:+{res['status']}", status_code=status.HTTP_303_SEE_OTHER)
+        return _flash_redirect(f"/admin/camps/{event_id}", f"Статус участника: {res['status']}")
 
     @router.post("/admin/camps/{event_id}/record-score")
     async def admin_camp_record_score(
@@ -1054,14 +1230,11 @@ def build_ui_router(
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
         """Record an internal camp test score into core.facts."""
-        if not _is_admin(human):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
         res = await store.record_camp_score(event_id, local_id, tour_key, score, actor_user_id=human.user_id)
         if res is None:
-            return RedirectResponse(
-                f"/admin/camps/{event_id}?msg=Не+удалось+записать+балл+(возможно,+мероприятие+заморожено)",
-                status_code=status.HTTP_303_SEE_OTHER,
-            )
+            return _flash_redirect(f"/admin/camps/{event_id}", "Не удалось записать балл (возможно, мероприятие заморожено)")
         log_port.emit(
             f"user:{human.user_id}",
             "camp.record_score",
@@ -1069,10 +1242,7 @@ def build_ui_router(
             "ALLOW",
             {"local_id": local_id, "field_key": res["field_key"], "score": score},
         )
-        return RedirectResponse(
-            f"/admin/camps/{event_id}?msg=Записан+балл+{score}+в+{res['field_key']}",
-            status_code=status.HTTP_303_SEE_OTHER,
-        )
+        return _flash_redirect(f"/admin/camps/{event_id}", f"Записан балл {score} в {res['field_key']}")
 
     @router.post("/admin/camps/{event_id}/staff/add")
     async def admin_camp_staff_add(
@@ -1086,7 +1256,7 @@ def build_ui_router(
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
         await store.assign_event_role(event_id, user_id, role_code.strip(), {}, human.user_id)
         log_port.emit(f"user:{human.user_id}", "event.staff_add", str(event_id), "ALLOW", {"role_code": role_code})
-        return RedirectResponse(f"/admin/camps/{event_id}?msg=Преподаватель+назначен+({role_code})", status_code=status.HTTP_303_SEE_OTHER)
+        return _flash_redirect(f"/admin/camps/{event_id}", f"Преподаватель назначен ({role_code})")
 
     @router.post("/admin/camps/{event_id}/staff/remove")
     async def admin_camp_staff_remove(
@@ -1100,7 +1270,7 @@ def build_ui_router(
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
         await store.remove_event_role(event_id, user_id, role_code.strip())
         log_port.emit(f"user:{human.user_id}", "event.staff_remove", str(event_id), "ALLOW", {"role_code": role_code})
-        return RedirectResponse(f"/admin/camps/{event_id}?msg=Роль+сотрудника+снята", status_code=status.HTTP_303_SEE_OTHER)
+        return _flash_redirect(f"/admin/camps/{event_id}", "Роль сотрудника снята")
 
     @router.post("/admin/camps/{event_id}/select-rating")
     async def admin_camp_select_rating(
@@ -1111,8 +1281,8 @@ def build_ui_router(
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
         """Auto-select subjects meeting rating threshold into camp (SELECTED)."""
-        if not _is_admin(human):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
         grade_int = int(grade_filter.strip()) if grade_filter.strip() else None
         added = await store.select_camp_by_rating(event_id, metric_key.strip(), min_score, grade_int)
         log_port.emit(
@@ -1122,7 +1292,7 @@ def build_ui_router(
             "ALLOW",
             {"metric_key": metric_key, "min_score": min_score, "added": added},
         )
-        return RedirectResponse(f"/admin/camps/{event_id}?msg=Отобрано+участников:+{added}", status_code=status.HTTP_303_SEE_OTHER)
+        return _flash_redirect(f"/admin/camps/{event_id}", f"Отобрано участников: {added}")
 
     @router.post("/admin/camps/{event_id}/invite")
     async def admin_camp_send_invites(
@@ -1132,12 +1302,12 @@ def build_ui_router(
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
         """Transition SELECTED -> INVITED and enqueue delivery tickets."""
-        if not _is_admin(human):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
         portal_url = f"{str(request.base_url).rstrip('/')}/me/camps/{event_id}"
         count = await store.send_camp_invitations(event_id, portal_url, deadline_text.strip())
         log_port.emit(f"user:{human.user_id}", "camp.invite", str(event_id), "ALLOW", {"count": count})
-        return RedirectResponse(f"/admin/camps/{event_id}?msg=Приглашений+поставлено+в+очередь:+{count}", status_code=status.HTTP_303_SEE_OTHER)
+        return _flash_redirect(f"/admin/camps/{event_id}", f"Приглашений поставлено в очередь: {count}")
 
     @router.post("/admin/camps/{event_id}/remind")
     async def admin_camp_send_reminders(
@@ -1147,12 +1317,12 @@ def build_ui_router(
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
         """Remind invited participants who did not respond within stale_hours."""
-        if not _is_admin(human):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
         portal_url = f"{str(request.base_url).rstrip('/')}/me/camps/{event_id}"
         count = await store.send_camp_reminders(event_id, stale_hours, portal_url)
         log_port.emit(f"user:{human.user_id}", "camp.remind", str(event_id), "ALLOW", {"count": count, "stale_hours": stale_hours})
-        return RedirectResponse(f"/admin/camps/{event_id}?msg=Напоминаний+поставлено+в+очередь:+{count}", status_code=status.HTTP_303_SEE_OTHER)
+        return _flash_redirect(f"/admin/camps/{event_id}", f"Напоминаний поставлено в очередь: {count}")
 
     @router.post("/admin/camps/{event_id}/moderate")
     async def admin_camp_moderate(
@@ -1164,8 +1334,8 @@ def build_ui_router(
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
         """Approve (CONFIRMED) or reject (DOCS_REJECTED) camp documents by local_id."""
-        if not _is_admin(human):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
         portal_url = f"{str(request.base_url).rstrip('/')}/me/camps/{event_id}"
         res = await store.moderate_camp_application(event_id, local_id, decision, comment, portal_url)
         if res is None:
@@ -1177,15 +1347,15 @@ def build_ui_router(
             "ALLOW",
             {"local_id": local_id, "status": res["status"]},
         )
-        return RedirectResponse(f"/admin/camps/{event_id}?msg=Статус+обновлён:+{res['status']}", status_code=status.HTTP_303_SEE_OTHER)
+        return _flash_redirect(f"/admin/camps/{event_id}", f"Статус обновлён: {res['status']}")
 
     @router.get("/admin/camps/{event_id}/export.csv")
     async def admin_camp_export_csv(
         event_id: UUID, human: HumanPrincipal = Depends(require_ui_human)
     ) -> Response:
         """Export camp roster CSV with anti-formula-injection protection."""
-        if not _is_admin(human):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
         apps = await store.list_camp_applications(event_id)
         rows = [
             {
@@ -1232,6 +1402,37 @@ def build_ui_router(
             await _ctx(request, human, active_nav="me", app=app_data, msg=msg),
         )
 
+    @router.get("/admin/camps/{event_id}/files/{file_id}")
+    async def admin_camp_view_file(
+        event_id: UUID,
+        file_id: UUID,
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> Response:
+        """Decrypt and stream a student's Class 1 scan from FileVaultDriver for authorized camp staff."""
+        if not await _can_manage_event(human, event_id):
+            log_port.emit(f"user:{human.user_id}", "camp.file_view", str(file_id), "DENY", {"event_id": str(event_id)})
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
+        rec = await store.get_file_record(file_id)
+        if rec is None or rec.get("event_id") != event_id:
+            log_port.emit(f"user:{human.user_id}", "camp.file_view", str(file_id), "DENY", {"reason": "not_found_or_wrong_event"})
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found for this event")
+        try:
+            raw_bytes = vault.read_file(str(file_id), rec["file_class"])
+        except FileNotFoundError:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Encrypted file missing from vault") from None
+        log_port.emit(f"user:{human.user_id}", "camp.file_view", str(file_id), "ALLOW", {"event_id": str(event_id)})
+        mime = str(rec.get("mime_type") or "application/octet-stream")
+        ext = MIME_TO_EXT.get(mime, "")
+        return Response(
+            content=raw_bytes,
+            media_type=mime,
+            headers={
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Disposition": f'inline; filename="doc_{str(file_id)[:8]}{ext}"',
+            },
+        )
+
     @router.post("/me/camps/{event_id}/submit")
     async def me_camp_submit(
         event_id: UUID,
@@ -1239,32 +1440,85 @@ def build_ui_router(
         tshirt_size: str = Form(default="M"),
         dietary_notes: str = Form(default=""),
         emergency_contact: str = Form(default=""),
-        doc_passport: str = Form(default=""),
-        doc_school: str = Form(default=""),
-        doc_medical: str = Form(default=""),
-        doc_consent: str = Form(default=""),
+        file_passport: UploadFile | None = File(default=None),
+        file_school: UploadFile | None = File(default=None),
+        file_medical: UploadFile | None = File(default=None),
+        file_consent: UploadFile | None = File(default=None),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
-        """Submit student's camp questionnaire/docs (DOCS_UPLOADED) or decline participation (DECLINED)."""
+        """Submit student's camp questionnaire & encrypted scans (DOCS_UPLOADED) or decline (DECLINED)."""
         if human.subject_gid is None:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No subject profile")
+        existing = await store.get_my_camp_application(event_id, human.subject_gid)
+        if existing is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Camp application not found")
+
         questionnaire = {
             "tshirt_size": tshirt_size.strip(),
             "dietary_notes": dietary_notes.strip(),
             "emergency_contact": emergency_contact.strip(),
         }
-        docs = {
-            "passport_scan": bool(doc_passport),
-            "school_cert": bool(doc_school),
-            "medical_cert": bool(doc_medical),
-            "parent_consent": bool(doc_consent),
+        docs: dict[str, Any] = dict(existing.get("docs") or {})
+        uploads = {
+            "passport_scan": file_passport,
+            "school_cert": file_school,
+            "medical_cert": file_medical,
+            "parent_consent": file_consent,
         }
+        uploaded_count = 0
+        if action != "decline":
+            for slot_key, upload in uploads.items():
+                if upload is None or not (upload.filename or "").strip():
+                    continue
+                orig_name = Path(upload.filename).name
+                ext = Path(orig_name).suffix.lower()
+                if ext not in ALLOWED_SCAN_EXTS:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"Неподдерживаемый формат файла '{orig_name}'. Разрешены: PDF, JPG, PNG.",
+                    )
+                content = await upload.read()
+                if not content:
+                    continue
+                if len(content) > MAX_SCAN_BYTES:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"Файл '{orig_name}' превышает лимит 10 МБ.",
+                    )
+                fid = uuid4()
+                mime = ALLOWED_SCAN_EXTS[ext]
+                vault.store_file(str(fid), "pii_vault", content)
+                await store.register_file_record(
+                    file_id=fid,
+                    file_class="pii_vault",
+                    owner_gid=human.subject_gid,
+                    event_id=event_id,
+                    storage_key=f"pii/{fid}.enc",
+                    mime_type=mime,
+                    size_bytes=len(content),
+                    is_encrypted=True,
+                    key_version=1,
+                )
+                docs[slot_key] = {
+                    "file_id": str(fid),
+                    "filename": orig_name,
+                    "mime": mime,
+                    "size_bytes": len(content),
+                }
+                uploaded_count += 1
+
         res = await store.submit_camp_student_data(event_id, human.subject_gid, action, questionnaire, docs)
         if res is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Camp application not found")
-        log_port.emit(f"user:{human.user_id}", "camp.student_submit", str(event_id), "ALLOW", {"status": res["status"]})
+        log_port.emit(
+            f"user:{human.user_id}",
+            "camp.student_submit",
+            str(event_id),
+            "ALLOW",
+            {"status": res["status"], "uploaded_files": uploaded_count},
+        )
         note = "Вы отказались от участия." if res["status"] == "DECLINED" else "Анкета и документы отправлены на проверку."
-        return RedirectResponse(f"/me/camps/{event_id}?msg={note}", status_code=status.HTTP_303_SEE_OTHER)
+        return _flash_redirect(f"/me/camps/{event_id}", note)
 
 
     # --- Wave 8: Academic Year Promotion, Deadlines Calendar, Printable Attendance Sheet ---
@@ -1325,8 +1579,8 @@ def build_ui_router(
         event_id: UUID, human: HumanPrincipal = Depends(require_ui_human)
     ) -> HTMLResponse:
         """Render printable HTML attendance & accommodation sheet (escaped, zero raw gid)."""
-        if not _is_admin(human):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
         events = await store.list_events()
         ev = next((e for e in events if e["event_id"] == event_id), None)
         if ev is None:

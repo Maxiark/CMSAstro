@@ -9,8 +9,10 @@
   <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
     <h2 style="margin:0;">Сборы: {{ event.title }}</h2>
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
-      <a class="btn btn--sm" href="/admin">← К мероприятиям</a>
-      <a class="btn btn--sm" href="/admin/import">Массовый импорт баллов (CSV/XLSX)</a>
+      <a class="btn btn--sm" href="{% if is_admin %}/admin{% else %}/staff/events{% endif %}">← К мероприятиям</a>
+      {% if is_admin %}
+        <a class="btn btn--sm" href="/admin/import">Массовый импорт баллов (CSV/XLSX)</a>
+      {% endif %}
       <a class="btn btn--sm" href="/admin/camps/{{ event.event_id }}/attendance.html" target="_blank">Печатная ведомость явки</a>
       <a class="btn btn--sm btn--primary" href="/admin/camps/{{ event.event_id }}/export.csv">Выгрузить список (CSV)</a>
     </div>
@@ -96,11 +98,17 @@
               <div>Футболка: <strong>{{ a.questionnaire.tshirt_size or "—" }}</strong> · Питание: {{ a.questionnaire.dietary_notes or "—" }}</div>
             {% endif %}
             {% if a.docs %}
-              <div>
-                Паспорт: {{ "✅" if a.docs.passport_scan else "—" }} ·
-                Школа: {{ "✅" if a.docs.school_cert else "—" }} ·
-                Мед: {{ "✅" if a.docs.medical_cert else "—" }} ·
-                Согласие: {{ "✅" if a.docs.parent_consent else "—" }}
+              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:3px;">
+                {% for slot_key, slot_title in [('passport_scan', 'Паспорт'), ('school_cert', 'Школа'), ('medical_cert', 'Медсправка'), ('parent_consent', 'Согласие')] %}
+                  {% set d = a.docs.get(slot_key) %}
+                  {% if d is mapping and d.file_id %}
+                    <a class="badge b-ok" style="text-decoration:none;" href="/admin/camps/{{ event.event_id }}/files/{{ d.file_id }}" target="_blank" rel="noopener" title="{{ d.filename or slot_title }}">{{ slot_title }} ↗</a>
+                  {% elif d %}
+                    <span class="badge b-ok">{{ slot_title }} ✓</span>
+                  {% else %}
+                    <span class="badge b-muted">{{ slot_title }} —</span>
+                  {% endif %}
+                {% endfor %}
               </div>
             {% else %}
               <span style="color:var(--muted);">Документы ещё не загружены</span>
@@ -166,7 +174,42 @@
 </div>
 
 <div class="card">
-  <h2>4. Преподаватели, кураторы и жюри мероприятия ({{ staff|length }})</h2>
+  <h2>4. Памятка участника (информация о сборах)</h2>
+  <p style="font-size:13px;color:var(--muted);margin-top:0;">
+    Краткие даты и место видны приглашённым участникам сразу, а полная памятка (список вещей, контакты, заметки) открывается после подтверждения документов.
+  </p>
+  <form method="post" action="/admin/camps/{{ event.event_id }}/info" style="display:flex;flex-direction:column;gap:10px;">
+    <div class="grid-2">
+      <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+        Даты проведения
+        <input type="text" name="dates" value="{{ event_info.dates }}" placeholder="Например: 10–20 января 2027">
+      </label>
+      <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+        Место проведения / адрес
+        <input type="text" name="location" value="{{ event_info.location }}" placeholder="Например: Кампус ОЦ «Сириус», корп. А">
+      </label>
+    </div>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+      Что взять с собой (список вещей и оригиналов документов)
+      <textarea name="packing_list" rows="2" placeholder="Оригинал паспорта, справка 079/у, тетради, калькулятор...">{{ event_info.packing_list }}</textarea>
+    </label>
+    <div class="grid-2">
+      <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+        Контакты кураторов / организаторов
+        <input type="text" name="contacts" value="{{ event_info.contacts }}" placeholder="Telegram @camp_astro, тел. +7 ...">
+      </label>
+      <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+        Дополнительные заметки (заезд, трансфер)
+        <input type="text" name="notes" value="{{ event_info.notes }}" placeholder="Заезд с 14:00, трансфер от вокзала">
+      </label>
+    </div>
+    <div><button type="submit" class="btn btn--primary">Сохранить памятку</button></div>
+  </form>
+</div>
+
+<div class="card">
+  <h2>5. Преподаватели, кураторы и жюри мероприятия ({{ staff|length }})</h2>
+{% if is_admin %}
   <form method="post" action="/admin/camps/{{ event.event_id }}/staff/add" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center;">
     <select name="user_id" required style="min-width:200px;">
       {% for u in all_users %}
@@ -180,6 +223,7 @@
     </select>
     <button type="submit" class="btn btn--primary">Назначить на мероприятие</button>
   </form>
+  {% endif %}
   <table>
     <thead><tr><th>Логин сотрудника</th><th>Роль на мероприятии</th><th>Действие</th></tr></thead>
     <tbody>
@@ -188,11 +232,13 @@
           <td><strong>{{ st.login }}</strong></td>
           <td><span class="badge b-core">{{ st.role_code }}</span></td>
           <td>
+{% if is_admin %}
             <form method="post" action="/admin/camps/{{ event.event_id }}/staff/remove" style="margin:0;">
               <input type="hidden" name="user_id" value="{{ st.user_id }}">
               <input type="hidden" name="role_code" value="{{ st.role_code }}">
               <button type="submit" class="btn btn--sm btn--danger">Снять</button>
             </form>
+            {% else %}<span style="color:var(--muted);">—</span>{% endif %}
           </td>
         </tr>
       {% else %}

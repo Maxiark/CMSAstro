@@ -115,6 +115,9 @@
     <div class="nav-links">
       {% if human %}
         <a class="nav-link {% if active_nav == 'me' %}is-active{% endif %}" href="/me">Личный кабинет</a>
+        {% if has_staff_events %}
+          <a class="nav-link {% if active_nav == 'staff_events' %}is-active{% endif %}" href="/staff/events">Мои мероприятия (штаб)</a>
+        {% endif %}
         {% if is_admin or is_support %}
           <a class="nav-link {% if active_nav == 'admin' %}is-active{% endif %}" href="/admin">Управление</a>
         {% endif %}
@@ -126,7 +129,7 @@
         {% for app in visible_nav_apps %}
           <a class="nav-link nav-link--ext" href="{{ app.url }}" {% if app.open_in_new_tab %}target="_blank" rel="noopener"{% endif %}>{{ app.title }} ↗</a>
         {% endfor %}
-        <span class="badge b-muted">{{ human.role }}</span>
+        <span class="badge b-muted">{{ human_role_label }}</span>
         <form method="post" action="/logout" style="margin:0">
           <button type="submit" class="btn btn--sm">Выйти</button>
         </form>

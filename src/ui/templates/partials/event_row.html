@@ -8,7 +8,9 @@
   </td>
   <td style="display:flex;gap:6px;flex-wrap:wrap;">
     {% if is_admin %}
-      <a class="btn btn--sm btn--primary" href="/admin/camps/{{ ev.event_id }}">Сборы / Участники</a>
+      {% if ev.module_id == 'camp' %}
+        <a class="btn btn--sm btn--primary" href="/admin/camps/{{ ev.event_id }}">Сборы / Участники</a>
+      {% endif %}
       <button type="button" class="btn btn--sm"
         hx-post="/admin/events/{{ ev.event_id }}/audit-level"
         hx-vals='{"audit_level": "{{ "STANDARD" if ev.audit_level == "PROTOCOL" else "PROTOCOL" }}"}'
