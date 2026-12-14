@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import secrets
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import yaml
 
@@ -73,12 +76,12 @@ async def main() -> None:
                 continue
             sc = demo_scores[idx % len(demo_scores)]
             await store.write_fact(
-                event_id=probnik_ev["event_id"],
                 gid=cand["gid"],
+                event_id=probnik_ev["event_id"],
                 field_key="mod.probnik_autumn_2026.score",
                 value=sc,
-                grade_at_event=cand["grade"],
-                recorded_by=None,
+                idempotency_key=f"demo-probnik-{probnik_ev['event_id']}-{cand['gid']}",
+                created_by="script:seed_demo_cohort",
             )
             scored += 1
         print(f"[+] Recorded autumn probnik scores for {scored} students (range 28–76)")
@@ -91,10 +94,11 @@ async def main() -> None:
 
         all_users = await store.list_users_admin()
         login_to_uid = {u["login"]: u["user_id"] for u in all_users}
+        admin_uid = next((u["user_id"] for u in all_users if "SYSTEM_ADMIN" in u["global_roles"] or u["role"] == "ADMIN"), None)
         if "teacher_astro" in login_to_uid:
-            await store.assign_event_role(camp_ev["event_id"], login_to_uid["teacher_astro"], "TEAM_LEADER", {}, None)
+            await store.assign_event_role(camp_ev["event_id"], login_to_uid["teacher_astro"], "TEAM_LEADER", {}, admin_uid)
         if "curator_astro" in login_to_uid:
-            await store.assign_event_role(camp_ev["event_id"], login_to_uid["curator_astro"], "CAMP_CURATOR", {}, None)
+            await store.assign_event_role(camp_ev["event_id"], login_to_uid["curator_astro"], "CAMP_CURATOR", {}, admin_uid)
         print("[+] Demo stand is ready! Open /admin -> Зимние учебно-тренировочные сборы 2026.")
     finally:
         await store.close()

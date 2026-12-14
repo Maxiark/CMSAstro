@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import secrets
 from dataclasses import dataclass
@@ -603,27 +604,41 @@ class PostgresCoreStore:
         """Register a module manifest in Postgres module_registry and register its field writes."""
         mod_id = str(manifest["module_id"])
         version = str(manifest.get("version", "1.0.0"))
+        display_name = str(manifest.get("display_name") or mod_id)
+        manifest_json_str = json.dumps(manifest, ensure_ascii=False)
+        manifest_sha = hashlib.sha256(
+            json.dumps(manifest, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
         async with self._pool.acquire() as conn:
             async with conn.transaction():
                 await conn.execute(
-                    "INSERT INTO core.module_registry (module_id, version, manifest_json, api_key_hash, is_active) "
-                    "VALUES ($1, $2, $3::jsonb, $4, TRUE) "
-                    "ON CONFLICT (module_id, version) DO UPDATE SET manifest_json = EXCLUDED.manifest_json, is_active = TRUE",
+                    "INSERT INTO core.module_registry "
+                    "(module_id, version, display_name, manifest_json, manifest_sha256, api_key_hash, is_active) "
+                    "VALUES ($1, $2, $3, $4::jsonb, $5, $6, TRUE) "
+                    "ON CONFLICT (module_id, version) DO UPDATE SET "
+                    "display_name = EXCLUDED.display_name, manifest_json = EXCLUDED.manifest_json, "
+                    "manifest_sha256 = EXCLUDED.manifest_sha256, is_active = TRUE",
                     mod_id,
                     version,
-                    json.dumps(manifest, ensure_ascii=False),
+                    display_name,
+                    manifest_json_str,
+                    manifest_sha,
                     api_key_hash,
                 )
-                for w in manifest.get("writes") or []:
-                    if isinstance(w, dict) and w.get("field"):
+                metrics = (manifest.get("facts_write") or {}).get("metrics") or []
+                for m in metrics:
+                    if isinstance(m, dict) and m.get("key"):
                         await conn.execute(
-                            "INSERT INTO core.field_registry (field_key, owner_module, data_type, visibility, description) "
-                            "VALUES ($1, $2, $3, $4, $5) ON CONFLICT (field_key) DO NOTHING",
-                            str(w["field"]),
+                            "INSERT INTO core.field_registry "
+                            "(field_key, namespace, owner_module, data_type, visibility, description) "
+                            "VALUES ($1, $2, $3, $4, $5::core.field_visibility, $6) "
+                            "ON CONFLICT (field_key) DO NOTHING",
+                            str(m["key"]),
+                            f"mod.{mod_id}",
                             mod_id,
-                            str(w.get("type", "string")),
-                            "public_to_modules",
-                            str(w.get("description", w["field"])),
+                            str(m.get("data_type", "string")),
+                            str(m.get("visibility", "public_to_modules")),
+                            str(m.get("description", m["key"])),
                         )
 
     async def list_modules(self) -> list[dict[str, Any]]:
@@ -1612,21 +1627,24 @@ class PostgresCoreStore:
                 return None
             grade = await conn.fetchval("SELECT grade FROM core.subjects WHERE gid = $1", gid)
             await conn.execute(
-                "INSERT INTO core.field_registry (field_key, owner_module, data_type, visibility, description) "
-                "VALUES ($1, 'camp', 'number', 'public_to_modules', $2) ON CONFLICT (field_key) DO NOTHING",
+                "INSERT INTO core.field_registry (field_key, namespace, owner_module, data_type, visibility, description) "
+                "VALUES ($1, 'mod.camp_training', 'camp', 'decimal', 'public_to_modules'::core.field_visibility, $2) "
+                "ON CONFLICT (field_key) DO NOTHING",
                 field_key,
                 f"Балл за внутренний тур сборов ({clean_tour})",
             )
+            created_by = f"user:{actor_user_id}" if actor_user_id else "user:admin"
+            idem_key = f"camp-score-{event_id}-{gid}-{clean_tour}-{secrets.token_hex(6)}"
             await conn.execute(
-                "INSERT INTO core.facts (event_id, gid, field_key, value_json, grade_at_event, recorded_by) "
-                "VALUES ($1, $2, $3, $4::jsonb, $5, $6) "
-                "ON CONFLICT (event_id, gid, field_key) DO UPDATE SET value_json = EXCLUDED.value_json, recorded_at = NOW()",
-                event_id,
+                "INSERT INTO core.facts (gid, event_id, field_key, value_json, grade_at_event, idempotency_key, created_by) "
+                "VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7) ON CONFLICT (idempotency_key) DO NOTHING",
                 gid,
+                event_id,
                 field_key,
                 json.dumps(score),
                 grade,
-                actor_user_id,
+                idem_key,
+                created_by,
             )
         return {"local_id": local_id, "field_key": field_key, "score": score}
 
@@ -1635,11 +1653,11 @@ class PostgresCoreStore:
         out: dict[str, dict[str, Any]] = {}
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
-                "SELECT m.local_id, f.field_key, f.value_json "
+                "SELECT DISTINCT ON (m.local_id, f.field_key) m.local_id, f.field_key, f.value_json "
                 "FROM core.facts f "
                 "JOIN core.id_map m ON m.event_id = f.event_id AND m.gid = f.gid "
                 "WHERE f.event_id = $1 AND f.field_key LIKE 'mod.camp_training.%' "
-                "ORDER BY f.field_key",
+                "ORDER BY m.local_id, f.field_key, f.created_at DESC",
                 event_id,
             )
             for r in rows:
