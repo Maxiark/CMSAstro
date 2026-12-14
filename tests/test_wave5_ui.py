@@ -84,7 +84,7 @@ class TestWave5UiPortal(unittest.TestCase):
     def test_admin_console_htmx_search_freeze_and_manifest_builder(self) -> None:
         r = self.client.post("/login", data={"login": "admin", "password": "Adm1!"}, follow_redirects=True)
         self.assertEqual(r.status_code, 200)
-        self.assertIn("Каталог полей", r.text)
+        self.assertIn("Каталог полей", self.client.get("/admin/settings").text)
         self.assertIn("Осенний пробник №1", r.text)
 
         # HTMX search returns pick_uid, never gid

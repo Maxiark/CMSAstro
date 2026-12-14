@@ -1,12 +1,65 @@
 {% extends "base.html" %}
-{% block title %}Импорт результатов — {{ site.site_title }}{% endblock %}
+{% block title %}Импорт — {{ site.site_title }}{% endblock %}
 {% block content %}
 <div class="card">
-  <h2>Загрузка результатов испытаний (CSV / XLSX)</h2>
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+    <h2 style="margin:0;">1. Массовый импорт учеников (CSV / XLSX)</h2>
+    <a class="btn btn--sm" href="/admin/import/sample-students.csv">Скачать тестовый пример (20 учеников, CSV)</a>
+  </div>
   <p style="margin:0 0 12px;font-size:13px;color:var(--muted);">
-    Загрузите единую таблицу (CSV с разделителем <code>;</code> или <code>,</code>, либо Excel <code>.xlsx</code>).
-    Ожидаемые колонки: <code>ФИО</code> (или <code>login</code>), <code>Балл</code> (или <code>score</code>), опционально <code>Класс</code> и <code>Регион</code> для уточнения тёзок.
-    Ненайденные и неоднозначные строки попадут в отдельный CSV-файл брака с указанием причины.
+    Загрузите список учеников: обязательна колонка <code>full_name</code> (или <code>ФИО</code>), опционально <code>grade</code> (Класс), <code>region</code> (Регион), <code>school</code>, <code>email</code>, <code>telegram</code>, <code>login</code>, <code>password</code>.
+    Если логин или пароль не указаны, система сгенерирует их автоматически и отдаст CSV-файл с учётными данными. Повторная загрузка обновляет существующих без дублей.
+  </p>
+
+  {% if roster_summary %}
+    <div class="alert-ok">
+      Файл <strong>{{ roster_summary.filename }}</strong> обработан:
+      всего строк <strong>{{ roster_summary.total_rows }}</strong> ·
+      создано <strong>{{ roster_summary.created }}</strong> ·
+      обновлено <strong>{{ roster_summary.updated }}</strong> ·
+      отклонено <strong>{{ roster_summary.rejected }}</strong>.
+      <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
+        <a class="btn btn--sm btn--primary" href="/admin/import/credentials/{{ roster_summary.cred_batch_id }}">
+          Скачать логины и пароли (CSV)
+        </a>
+        {% if roster_summary.rej_batch_id %}
+          <a class="btn btn--sm btn--danger" href="/admin/import/rejected/{{ roster_summary.rej_batch_id }}">
+            Скачать отклонённые строки (CSV)
+          </a>
+        {% endif %}
+      </div>
+    </div>
+    {% if roster_summary.preview %}
+      <table style="margin-bottom:14px;">
+        <thead><tr><th>ФИО</th><th>Класс</th><th>Регион</th><th>Логин</th><th>Пароль</th><th>Статус</th></tr></thead>
+        <tbody>
+          {% for r in roster_summary.preview %}
+            <tr>
+              <td><strong>{{ r.full_name }}</strong></td>
+              <td>{{ r.grade or "—" }}</td>
+              <td>{{ r.region or "—" }}</td>
+              <td><code>{{ r.login }}</code></td>
+              <td><code>{{ r.password }}</code></td>
+              <td><span class="badge {% if r.status == 'CREATED' %}b-ok{% else %}b-core{% endif %}">{{ r.status }}</span></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% endif %}
+  {% endif %}
+
+  <form method="post" action="/admin/import/students" enctype="multipart/form-data" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+    <input type="file" name="file" accept=".csv,.xlsx" required>
+    <button type="submit" class="btn btn--primary">Импортировать учеников</button>
+  </form>
+</div>
+
+<div class="card">
+  <h2>2. Загрузка результатов испытаний и внутренних пробников (CSV / XLSX)</h2>
+  <p style="margin:0 0 12px;font-size:13px;color:var(--muted);">
+    Загрузите таблицу баллов (CSV <code>;</code>/<code>,</code> или Excel <code>.xlsx</code>).
+    Колонки: <code>ФИО</code> (или <code>login</code>), <code>Балл</code> (или <code>score</code>), опционально <code>Класс</code> и <code>Регион</code>.
+    Для внутренних туров сборов используйте ключ вида <code>mod.camp_training.tour_1</code>.
   </p>
 
   {% if error %}
@@ -72,7 +125,7 @@
 {% endif %}
 
 <div class="card">
-  <h2>История загрузок ({{ batches|length }})</h2>
+  <h2>История загрузок результатов ({{ batches|length }})</h2>
   <table>
     <thead><tr><th>Файл</th><th>Метрика</th><th>Всего</th><th>Записано</th><th>Брак</th></tr></thead>
     <tbody>

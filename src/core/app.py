@@ -47,6 +47,7 @@ from src.core.contracts import (
 )
 from src.core.db import CoreStore, HumanPrincipal, PostgresCoreStore
 from src.core.log_port import LogPortEmitter
+from src.core.crypto import PiiCipher
 from src.core.manifest_gate import ManifestDeniedError, ManifestGate, ModulePrincipal
 
 
@@ -62,12 +63,14 @@ def create_app(
     gate = ManifestGate(emitter)
 
     effective_cookie_domain = cookie_domain
+    pii_cipher: PiiCipher | None = None
     if store is None:
         settings = CoreSettings.from_env()
         emitter.host = settings.log_port_host
         emitter.port = settings.log_port_port
         if effective_cookie_domain is None:
             effective_cookie_domain = settings.cookie_domain
+        pii_cipher = PiiCipher(settings.pii_master_key, settings.pii_key_version)
         active_store: CoreStore = PostgresCoreStore(
             settings.database_url, session_ttl_hours=settings.session_ttl_hours
         )
@@ -597,6 +600,7 @@ def create_app(
             emitter,
             cookie_secure=cookie_secure,
             cookie_domain=effective_cookie_domain,
+            pii_cipher=pii_cipher,
         )
     )
     return app

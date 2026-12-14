@@ -101,6 +101,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `merge_subjects(self, loser_gid: UUID, winner_gid: UUID) -> int` — Non-destructively merge loser_gid into winner_gid and return moved fact count.
   - `list_events(self) -> list[dict[str, Any]]` — List all events ordered by creation time descending.
   - `create_event(self, module_id: str, module_version: str, title: str, config_json: dict[str, Any]) -> dict[str, Any]` — Create a new event instance under a registered module.
+  - `register_module(self, manifest: dict[str, Any], api_key_hash: str) -> None` — Register or update a module manifest and its declared writes in module_registry.
   - `list_modules(self) -> list[dict[str, Any]]` — List active registered modules with their display_name and manifest.
   - `list_my_events(self, gid: UUID) -> list[dict[str, Any]]` — List events where gid is registered in core.id_map.
   - `query_cohort_blind(self, event_id: UUID, filters: dict[str, Any], fields: list[str], limit: int) -> list[BlindSubjectRecord]` — Filter subjects, allocate pairwise local_id per event, and return non-PII fields.
@@ -134,6 +135,12 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `submit_camp_student_data(self, event_id: UUID, gid: UUID, action: str, questionnaire: dict[str, Any], docs: dict[str, Any]) -> dict[str, Any] | None` — Save student's camp questionnaire/docs (DOCS_UPLOADED) or decline (DECLINED).
   - `moderate_camp_application(self, event_id: UUID, local_id: str, decision: str, comment: str, portal_url: str) -> dict[str, Any] | None` — Approve (CONFIRMED) or reject (DOCS_REJECTED) student's camp docs and enqueue notification.
   - `promote_academic_year(self) -> dict[str, int]` — Increment grade (+1) for active students (<11) and mark 11th graders as GRADUATED.
+  - `bulk_import_students(self, records: list[dict[str, Any]], default_role: str, pii_cipher: Any) -> list[dict[str, Any]]` — Create or update a batch of student subjects + user accounts + optional encrypted PII.
+  - `set_camp_operational_status(self, event_id: UUID, local_id: str, status_val: str, comment: str) -> dict[str, Any] | None` — Update operational status on camp (CHECKED_IN, DEPARTED, CONFIRMED, DECLINED).
+  - `record_camp_score(self, event_id: UUID, local_id: str, tour_key: str, score: float, actor_user_id: UUID | None) -> dict[str, Any] | None` — Record an internal camp test score into core.facts under mod.camp_training.<tour_key>.
+  - `list_camp_scores(self, event_id: UUID) -> dict[str, dict[str, Any]]` — Return recorded internal camp scores and totals keyed by local_id.
+  - `list_event_staff(self, event_id: UUID) -> list[dict[str, Any]]` — List staff/teachers/jury assigned to a specific event.
+  - `remove_event_role(self, event_id: UUID, user_id: UUID, role_code: str) -> bool` — Remove a staff event role assignment.
 - **class `PostgresCoreStore`** — PostgreSQL 16 implementation using pure parameterized asyncpg SQL (no ORM).
   - `connect(self) -> None` — Open the asyncpg connection pool.
   - `close(self) -> None` — Close the asyncpg connection pool.
@@ -155,6 +162,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `merge_subjects(self, loser_gid: UUID, winner_gid: UUID) -> int` — Re-link facts, files, and relations from loser_gid to winner_gid in one ACID transaction.
   - `list_events(self) -> list[dict[str, Any]]` — Fetch all events for the Admin console.
   - `create_event(self, module_id: str, module_version: str, title: str, config_json: dict[str, Any]) -> dict[str, Any]` — Insert a new event instance in core.events.
+  - `register_module(self, manifest: dict[str, Any], api_key_hash: str) -> None` — Register a module manifest in Postgres module_registry and register its field writes.
   - `list_modules(self) -> list[dict[str, Any]]` — Fetch active registered modules.
   - `list_my_events(self, gid: UUID) -> list[dict[str, Any]]` — Fetch events linked to gid via core.id_map.
   - `query_cohort_blind(self, event_id: UUID, filters: dict[str, Any], fields: list[str], limit: int) -> list[BlindSubjectRecord]` — Select matching core.subjects, mint/reuse pairwise local_id, and return allowed fields.
@@ -188,6 +196,12 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `submit_camp_student_data(self, event_id: UUID, gid: UUID, action: str, questionnaire: dict[str, Any], docs: dict[str, Any]) -> dict[str, Any] | None` — Update student's camp questionnaire/docs (DOCS_UPLOADED) or decline (DECLINED).
   - `moderate_camp_application(self, event_id: UUID, local_id: str, decision: str, comment: str, portal_url: str) -> dict[str, Any] | None` — Approve (CONFIRMED) or reject (DOCS_REJECTED) a camp application by local_id.
   - `promote_academic_year(self) -> dict[str, int]` — Advance grades by +1 and graduate 11th graders while preserving historical grade_at_event.
+  - `bulk_import_students(self, records: list[dict[str, Any]], default_role: str, pii_cipher: Any) -> list[dict[str, Any]]` — Create or update a batch of student subjects + optional encrypted PII + accounts in Postgres.
+  - `set_camp_operational_status(self, event_id: UUID, local_id: str, status_val: str, comment: str) -> dict[str, Any] | None` — Update operational status on camp (CHECKED_IN, DEPARTED, CONFIRMED, DECLINED).
+  - `record_camp_score(self, event_id: UUID, local_id: str, tour_key: str, score: float, actor_user_id: UUID | None) -> dict[str, Any] | None` — Record an internal camp test score in core.facts under mod.camp_training.<tour_key>.
+  - `list_camp_scores(self, event_id: UUID) -> dict[str, dict[str, Any]]` — Return recorded internal camp scores and totals keyed by local_id.
+  - `list_event_staff(self, event_id: UUID) -> list[dict[str, Any]]` — List staff/teachers/jury assigned to an event in Postgres.
+  - `remove_event_role(self, event_id: UUID, user_id: UUID, role_code: str) -> bool` — Remove a staff event role assignment in Postgres.
 - **class `InMemoryCoreStore`** — Deterministic in-memory CoreStore for fast security & API unit testing without Postgres.
   - `authenticate_human(self, login: str, password: str) -> tuple[HumanPrincipal, UUID, datetime] | None` — Verify scrypt password against in-memory users table.
   - `resolve_session(self, session_id: UUID) -> HumanPrincipal | None` — Return principal if session exists and has not expired.
@@ -207,6 +221,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `merge_subjects(self, loser_gid: UUID, winner_gid: UUID) -> int` — Re-link in-memory facts from loser_gid to winner_gid and mark loser MERGED.
   - `list_events(self) -> list[dict[str, Any]]` — Return all in-memory events formatted for Admin UI.
   - `create_event(self, module_id: str, module_version: str, title: str, config_json: dict[str, Any]) -> dict[str, Any]` — Insert a new in-memory event.
+  - `register_module(self, manifest: dict[str, Any], api_key_hash: str) -> None` — Register a module manifest in memory.
   - `list_modules(self) -> list[dict[str, Any]]` — Return registered in-memory modules.
   - `list_my_events(self, gid: UUID) -> list[dict[str, Any]]` — Return events where gid has an id_map entry.
   - `query_cohort_blind(self, event_id: UUID, filters: dict[str, Any], fields: list[str], limit: int) -> list[BlindSubjectRecord]` — Filter in-memory subjects and mint deterministic pairwise local_id per event.
@@ -240,6 +255,12 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `submit_camp_student_data(self, event_id: UUID, gid: UUID, action: str, questionnaire: dict[str, Any], docs: dict[str, Any]) -> dict[str, Any] | None` — Update student's in-memory camp application.
   - `moderate_camp_application(self, event_id: UUID, local_id: str, decision: str, comment: str, portal_url: str) -> dict[str, Any] | None` — Approve (CONFIRMED) or reject (DOCS_REJECTED) in-memory camp application.
   - `promote_academic_year(self) -> dict[str, int]` — Advance in-memory active student grades by +1 and graduate 11th graders.
+  - `bulk_import_students(self, records: list[dict[str, Any]], default_role: str, pii_cipher: Any) -> list[dict[str, Any]]` — Create or update a batch of student subjects and accounts in memory.
+  - `set_camp_operational_status(self, event_id: UUID, local_id: str, status_val: str, comment: str) -> dict[str, Any] | None` — Update in-memory operational status on camp.
+  - `record_camp_score(self, event_id: UUID, local_id: str, tour_key: str, score: float, actor_user_id: UUID | None) -> dict[str, Any] | None` — Record an internal camp test score in memory.
+  - `list_camp_scores(self, event_id: UUID) -> dict[str, dict[str, Any]]` — Return in-memory internal camp scores and totals keyed by local_id.
+  - `list_event_staff(self, event_id: UUID) -> list[dict[str, Any]]` — List staff assigned to an in-memory event.
+  - `remove_event_role(self, event_id: UUID, user_id: UUID, role_code: str) -> bool` — Remove an in-memory event role assignment.
 
 ## `src/core/importer.py`
 Tabular results importer (CSV/XLSX) with FIO/login matching and safe rejected-rows CSV export.
@@ -249,6 +270,9 @@ Tabular results importer (CSV/XLSX) with FIO/login matching and safe rejected-ro
 - **class `ImportMatchResult`** — Structured outcome of matching tabular rows against Core subjects.
 - **`match_rows_to_subjects(rows: list[dict[str, str]], candidates: list[dict[str, Any]]) -> ImportMatchResult`** — Match tabular rows against candidate subjects by login or normalized FIO (+ grade/region disambiguation).
 - **`build_rejected_csv(headers: list[str], rejected_rows: list[dict[str, Any]]) -> bytes`** — Serialize rejected import rows with error_reason column and anti-formula-injection protection.
+- **`generate_login_from_fio(full_name: str, grade: int | None) -> str`** — Generate a deterministic ASCII login from Russian/Latin FIO (e.g. 'abramov_a_11').
+- **`parse_student_roster_rows(rows: list[dict[str, str]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]`** — Parse bulk student roster rows into validated student specs and rejected rows.
+- **`build_credentials_csv(created_rows: list[dict[str, Any]]) -> bytes`** — Build a safe downloadable CSV of newly created student credentials.
 
 ## `src/core/log_port.py`
 Sanitized, hash-chained Log Port stream for local collectors and external auditors.
@@ -376,4 +400,4 @@ Universal strictly-escaped HTML form renderer for declarative form.schema.json f
 ## `src/ui/router.py`
 Thin Unified Web Portal router (Jinja2 SSR + HTMX) over Minimal Core.
 
-- **`build_ui_router(store: CoreStore, log_port: LogPortEmitter, cookie_secure: bool, cookie_domain: str | None) -> APIRouter`** — Create SSR/HTMX portal router bound to CoreStore and LogPortEmitter.
+- **`build_ui_router(store: CoreStore, log_port: LogPortEmitter, cookie_secure: bool, cookie_domain: str | None, pii_cipher: Any) -> APIRouter`** — Create SSR/HTMX portal router bound to CoreStore and LogPortEmitter.

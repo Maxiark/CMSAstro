@@ -189,3 +189,84 @@ def build_rejected_csv(headers: list[str], rejected_rows: list[dict[str, Any]]) 
     for row in rejected_rows:
         writer.writerow([_sanitize_csv_cell(row.get(c, "")) for c in cols])
     return buf.getvalue().encode("utf-8-sig")
+
+
+_PASSWORD_ALIASES = ("password", "пароль", "pass")
+_EMAIL_ALIASES = ("email", "почта", "e-mail")
+_TELEGRAM_ALIASES = ("telegram", "tg", "телеграм")
+_SCHOOL_ALIASES = ("school", "школа", "учебное заведение")
+
+_CYR_MAP: dict[str, str] = {
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
+    "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m",
+    "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+    "ф": "f", "х": "h", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "sch",
+    "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+}
+
+
+def generate_login_from_fio(full_name: str, grade: int | None = None) -> str:
+    """Generate a deterministic ASCII login from Russian/Latin FIO (e.g. 'abramov_a_11')."""
+    parts = normalize_fio(full_name).split()
+    if not parts:
+        return "student"
+    trans = []
+    for i, part in enumerate(parts[:2]):
+        raw = "".join(_CYR_MAP.get(ch, ch if ch.isalnum() else "") for ch in part)
+        trans.append(raw if i == 0 else raw[:1])
+    base = "_".join(p for p in trans if p) or "student"
+    if grade is not None:
+        base = f"{base}_{grade}"
+    return base[:32]
+
+
+def parse_student_roster_rows(
+    rows: list[dict[str, str]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Parse bulk student roster rows into validated student specs and rejected rows."""
+    valid: list[dict[str, Any]] = []
+    rejected: list[dict[str, Any]] = []
+    for idx, row in enumerate(rows, start=1):
+        fio_val = _pick_col(row, _FIO_ALIASES)
+        login_val = _pick_col(row, _LOGIN_ALIASES)
+        if not fio_val and not login_val:
+            rejected.append({**row, "error_reason": "Не указаны ни ФИО (full_name), ни логин (login)"})
+            continue
+        grade_raw = _pick_col(row, _GRADE_ALIASES)
+        parsed_grade: int | None = None
+        if grade_raw:
+            try:
+                g_num = int(float(grade_raw.replace(",", ".")))
+                if 1 <= g_num <= 12:
+                    parsed_grade = g_num
+                else:
+                    rejected.append({**row, "error_reason": f"Некорректный класс: {grade_raw} (допустимо 1–12)"})
+                    continue
+            except ValueError:
+                rejected.append({**row, "error_reason": f"Класс должен быть числом: {grade_raw}"})
+                continue
+        valid.append(
+            {
+                "row_num": idx,
+                "full_name": fio_val or login_val,
+                "login": login_val or generate_login_from_fio(fio_val, parsed_grade),
+                "password": _pick_col(row, _PASSWORD_ALIASES) or None,
+                "grade": parsed_grade,
+                "region": _pick_col(row, _REGION_ALIASES) or None,
+                "school": _pick_col(row, _SCHOOL_ALIASES) or None,
+                "email": _pick_col(row, _EMAIL_ALIASES) or None,
+                "telegram": _pick_col(row, _TELEGRAM_ALIASES) or None,
+            }
+        )
+    return valid, rejected
+
+
+def build_credentials_csv(created_rows: list[dict[str, Any]]) -> bytes:
+    """Build a safe downloadable CSV of newly created student credentials."""
+    cols = ["full_name", "grade", "region", "login", "password", "status"]
+    buf = io.StringIO()
+    writer = csv.writer(buf, delimiter=";")
+    writer.writerow(cols)
+    for row in created_rows:
+        writer.writerow([_sanitize_csv_cell(row.get(c, "")) for c in cols])
+    return buf.getvalue().encode("utf-8-sig")

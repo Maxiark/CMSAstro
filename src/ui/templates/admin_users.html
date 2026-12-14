@@ -37,7 +37,10 @@
     <tbody>
       {% for inv in invites %}
         <tr>
-          <td><code>/register?invite={{ inv.code }}</code></td>
+          <td style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <code>/register?invite={{ inv.code }}</code>
+            <button type="button" class="btn btn--sm" onclick="copyInviteUrl(this, '/register?invite={{ inv.code }}')">Копировать</button>
+          </td>
           <td>{{ inv.label or "—" }} <span class="badge b-core">{{ inv.preset_global_role }}</span></td>
           <td>{{ inv.used_count }} / {{ inv.max_uses if inv.max_uses else "∞" }}</td>
           <td>{% if inv.requires_approval %}<span class="badge b-warn">PENDING</span>{% else %}<span class="badge b-muted">Сразу ACTIVE</span>{% endif %}</td>

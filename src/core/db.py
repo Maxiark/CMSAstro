@@ -36,6 +36,20 @@ class HumanPrincipal:
     session_id: UUID | None = None
 
 
+
+def _map_legacy_role(preset_role: str) -> str:
+    """Map global role_code to a valid core.users.role CHECK value."""
+    if preset_role == "SYSTEM_ADMIN":
+        return "ADMIN"
+    if preset_role == "VENUE_ADMIN":
+        return "VENUE_ADMIN"
+    if preset_role == "TEAM_LEADER":
+        return "TRAINER"
+    if preset_role in ("JURY", "JURY_CHAIR"):
+        return "REVIEWER"
+    return "APPLICANT"
+
+
 class CoreStore(Protocol):
     """Minimal data-access interface separating Core HTTP routes from storage details."""
 
@@ -98,6 +112,9 @@ class CoreStore(Protocol):
         self, module_id: str, module_version: str, title: str, config_json: dict[str, Any]
     ) -> dict[str, Any]:
         """Create a new event instance under a registered module."""
+
+    async def register_module(self, manifest: dict[str, Any], api_key_hash: str) -> None:
+        """Register or update a module manifest and its declared writes in module_registry."""
 
     async def list_modules(self) -> list[dict[str, Any]]:
         """List active registered modules with their display_name and manifest."""
@@ -272,6 +289,35 @@ class CoreStore(Protocol):
 
     async def promote_academic_year(self) -> dict[str, int]:
         """Increment grade (+1) for active students (<11) and mark 11th graders as GRADUATED."""
+
+    async def bulk_import_students(
+        self, records: list[dict[str, Any]], default_role: str = "STUDENT", pii_cipher: Any = None
+    ) -> list[dict[str, Any]]:
+        """Create or update a batch of student subjects + user accounts + optional encrypted PII."""
+
+    async def set_camp_operational_status(
+        self, event_id: UUID, local_id: str, status_val: str, comment: str = ""
+    ) -> dict[str, Any] | None:
+        """Update operational status on camp (CHECKED_IN, DEPARTED, CONFIRMED, DECLINED)."""
+
+    async def record_camp_score(
+        self,
+        event_id: UUID,
+        local_id: str,
+        tour_key: str,
+        score: float,
+        actor_user_id: UUID | None = None,
+    ) -> dict[str, Any] | None:
+        """Record an internal camp test score into core.facts under mod.camp_training.<tour_key>."""
+
+    async def list_camp_scores(self, event_id: UUID) -> dict[str, dict[str, Any]]:
+        """Return recorded internal camp scores and totals keyed by local_id."""
+
+    async def list_event_staff(self, event_id: UUID) -> list[dict[str, Any]]:
+        """List staff/teachers/jury assigned to a specific event."""
+
+    async def remove_event_role(self, event_id: UUID, user_id: UUID, role_code: str) -> bool:
+        """Remove a staff event role assignment."""
 
 
 class PostgresCoreStore:
@@ -552,6 +598,33 @@ class PostgresCoreStore:
                 json.dumps(config_json, ensure_ascii=False),
             )
             return dict(row)
+
+    async def register_module(self, manifest: dict[str, Any], api_key_hash: str) -> None:
+        """Register a module manifest in Postgres module_registry and register its field writes."""
+        mod_id = str(manifest["module_id"])
+        version = str(manifest.get("version", "1.0.0"))
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute(
+                    "INSERT INTO core.module_registry (module_id, version, manifest_json, api_key_hash, is_active) "
+                    "VALUES ($1, $2, $3::jsonb, $4, TRUE) "
+                    "ON CONFLICT (module_id, version) DO UPDATE SET manifest_json = EXCLUDED.manifest_json, is_active = TRUE",
+                    mod_id,
+                    version,
+                    json.dumps(manifest, ensure_ascii=False),
+                    api_key_hash,
+                )
+                for w in manifest.get("writes") or []:
+                    if isinstance(w, dict) and w.get("field"):
+                        await conn.execute(
+                            "INSERT INTO core.field_registry (field_key, owner_module, data_type, visibility, description) "
+                            "VALUES ($1, $2, $3, $4, $5) ON CONFLICT (field_key) DO NOTHING",
+                            str(w["field"]),
+                            mod_id,
+                            str(w.get("type", "string")),
+                            "public_to_modules",
+                            str(w.get("description", w["field"])),
+                        )
 
     async def list_modules(self) -> list[dict[str, Any]]:
         """Fetch active registered modules."""
@@ -872,7 +945,7 @@ class PostgresCoreStore:
                 requires_approval = bool(inv["requires_approval"]) if inv else False
                 user_status = "PENDING" if requires_approval else "ACTIVE"
                 is_active = not requires_approval
-                legacy_role = "ADMIN" if preset_role == "SYSTEM_ADMIN" else ("SUPPORT" if preset_role == "SUPPORT" else "USER")
+                legacy_role = _map_legacy_role(preset_role)
 
                 gid = await conn.fetchval(
                     "INSERT INTO core.subjects (grade, region) VALUES ($1, $2) RETURNING gid",
@@ -1391,6 +1464,216 @@ class PostgresCoreStore:
         promoted = int(str(prom_res).split()[-1]) if str(prom_res).split()[-1].isdigit() else 0
         return {"promoted": promoted, "graduated": graduated}
 
+    async def bulk_import_students(
+        self, records: list[dict[str, Any]], default_role: str = "STUDENT", pii_cipher: Any = None
+    ) -> list[dict[str, Any]]:
+        """Create or update a batch of student subjects + optional encrypted PII + accounts in Postgres."""
+        results: list[dict[str, Any]] = []
+        legacy_role = _map_legacy_role(default_role)
+        async with self._pool.acquire() as conn:
+            for rec in records:
+                full_name = str(rec["full_name"]).strip()
+                base_login = str(rec["login"]).strip().lower()
+                grade = rec.get("grade")
+                region = rec.get("region")
+                pii_payload: dict[str, Any] = {"full_name": full_name}
+                for opt_k in ("school", "email", "telegram"):
+                    if rec.get(opt_k):
+                        pii_payload[opt_k] = str(rec[opt_k]).strip()
+
+                async with conn.transaction():
+                    existing = await conn.fetchrow(
+                        "SELECT u.user_id, u.login, u.subject_gid FROM core.users u WHERE LOWER(u.login) = $1",
+                        base_login,
+                    )
+                    if existing and existing["subject_gid"]:
+                        gid = existing["subject_gid"]
+                        await conn.execute(
+                            "UPDATE core.subjects SET grade = COALESCE($2, grade), region = COALESCE($3, region), updated_at = NOW() WHERE gid = $1",
+                            gid,
+                            grade,
+                            region,
+                        )
+                        if pii_cipher is not None:
+                            ct, nonce = pii_cipher.encrypt_pii(pii_payload, aad_gid=str(gid))
+                            id_hash = pii_cipher.identity_hash(f"{full_name.lower()}|{grade or ''}|{existing['login']}")
+                            await conn.execute(
+                                "INSERT INTO pii_vault.subject_pii (gid, ciphertext, nonce, key_version, identity_hash) "
+                                "VALUES ($1, $2, $3, $4, $5) "
+                                "ON CONFLICT (gid) DO UPDATE SET ciphertext = EXCLUDED.ciphertext, nonce = EXCLUDED.nonce, updated_at = NOW()",
+                                gid,
+                                ct,
+                                nonce,
+                                getattr(pii_cipher, "key_version", 1),
+                                id_hash,
+                            )
+                        results.append(
+                            {
+                                "full_name": full_name,
+                                "grade": grade,
+                                "region": region or "",
+                                "login": existing["login"],
+                                "password": "(уже существует)",
+                                "status": "UPDATED",
+                            }
+                        )
+                        continue
+
+                    login = base_login
+                    suffix = 2
+                    while await conn.fetchval("SELECT 1 FROM core.users WHERE LOWER(login) = $1", login):
+                        login = f"{base_login}_{suffix}"
+                        suffix += 1
+
+                    raw_pw = str(rec.get("password") or "").strip() or secrets.token_urlsafe(8)
+                    pw_hash = hash_password(raw_pw)
+                    gid = await conn.fetchval(
+                        "INSERT INTO core.subjects (grade, region) VALUES ($1, $2) RETURNING gid",
+                        grade,
+                        region,
+                    )
+                    if pii_cipher is not None:
+                        ct, nonce = pii_cipher.encrypt_pii(pii_payload, aad_gid=str(gid))
+                        id_hash = pii_cipher.identity_hash(f"{full_name.lower()}|{grade or ''}|{login}")
+                        await conn.execute(
+                            "INSERT INTO pii_vault.subject_pii (gid, ciphertext, nonce, key_version, identity_hash) "
+                            "VALUES ($1, $2, $3, $4, $5) ON CONFLICT (identity_hash) DO NOTHING",
+                            gid,
+                            ct,
+                            nonce,
+                            getattr(pii_cipher, "key_version", 1),
+                            id_hash,
+                        )
+                    uid = await conn.fetchval(
+                        "INSERT INTO core.users (login, password_hash, role, subject_gid, is_active, status) "
+                        "VALUES ($1, $2, $3, $4, TRUE, 'ACTIVE') RETURNING user_id",
+                        login,
+                        pw_hash,
+                        legacy_role,
+                        gid,
+                    )
+                    await conn.execute(
+                        "INSERT INTO core.user_global_roles (user_id, role_code) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+                        uid,
+                        default_role,
+                    )
+                    results.append(
+                        {
+                            "full_name": full_name,
+                            "grade": grade,
+                            "region": region or "",
+                            "login": login,
+                            "password": raw_pw,
+                            "status": "CREATED",
+                        }
+                    )
+        return results
+
+    async def set_camp_operational_status(
+        self, event_id: UUID, local_id: str, status_val: str, comment: str = ""
+    ) -> dict[str, Any] | None:
+        """Update operational status on camp (CHECKED_IN, DEPARTED, CONFIRMED, DECLINED)."""
+        if status_val not in {"CONFIRMED", "CHECKED_IN", "DEPARTED", "DECLINED"}:
+            return None
+        gid = await self.resolve_gid(event_id, local_id)
+        if gid is None:
+            return None
+        async with self._pool.acquire() as conn:
+            res = await conn.execute(
+                "UPDATE core.camp_applications SET status = $3, "
+                "moderator_comment = CASE WHEN $4 <> '' THEN $4 ELSE moderator_comment END, updated_at = NOW() "
+                "WHERE event_id = $1 AND gid = $2",
+                event_id,
+                gid,
+                status_val,
+                comment.strip(),
+            )
+            if not str(res).endswith("1"):
+                return None
+        return {"local_id": local_id, "status": status_val}
+
+    async def record_camp_score(
+        self,
+        event_id: UUID,
+        local_id: str,
+        tour_key: str,
+        score: float,
+        actor_user_id: UUID | None = None,
+    ) -> dict[str, Any] | None:
+        """Record an internal camp test score in core.facts under mod.camp_training.<tour_key>."""
+        gid = await self.resolve_gid(event_id, local_id)
+        if gid is None:
+            return None
+        clean_tour = "".join(ch for ch in tour_key.strip().lower() if ch.isalnum() or ch == "_") or "tour_1"
+        field_key = f"mod.camp_training.{clean_tour}"
+        async with self._pool.acquire() as conn:
+            ev_frozen = await conn.fetchval("SELECT frozen_at IS NOT NULL FROM core.events WHERE event_id = $1", event_id)
+            if ev_frozen:
+                return None
+            grade = await conn.fetchval("SELECT grade FROM core.subjects WHERE gid = $1", gid)
+            await conn.execute(
+                "INSERT INTO core.field_registry (field_key, owner_module, data_type, visibility, description) "
+                "VALUES ($1, 'camp', 'number', 'public_to_modules', $2) ON CONFLICT (field_key) DO NOTHING",
+                field_key,
+                f"Балл за внутренний тур сборов ({clean_tour})",
+            )
+            await conn.execute(
+                "INSERT INTO core.facts (event_id, gid, field_key, value_json, grade_at_event, recorded_by) "
+                "VALUES ($1, $2, $3, $4::jsonb, $5, $6) "
+                "ON CONFLICT (event_id, gid, field_key) DO UPDATE SET value_json = EXCLUDED.value_json, recorded_at = NOW()",
+                event_id,
+                gid,
+                field_key,
+                json.dumps(score),
+                grade,
+                actor_user_id,
+            )
+        return {"local_id": local_id, "field_key": field_key, "score": score}
+
+    async def list_camp_scores(self, event_id: UUID) -> dict[str, dict[str, Any]]:
+        """Return recorded internal camp scores and totals keyed by local_id."""
+        out: dict[str, dict[str, Any]] = {}
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT m.local_id, f.field_key, f.value_json "
+                "FROM core.facts f "
+                "JOIN core.id_map m ON m.event_id = f.event_id AND m.gid = f.gid "
+                "WHERE f.event_id = $1 AND f.field_key LIKE 'mod.camp_training.%' "
+                "ORDER BY f.field_key",
+                event_id,
+            )
+            for r in rows:
+                lid = str(r["local_id"])
+                tour = str(r["field_key"]).removeprefix("mod.camp_training.")
+                val = json.loads(r["value_json"]) if isinstance(r["value_json"], str) else r["value_json"]
+                entry = out.setdefault(lid, {"tours": {}, "total": 0.0})
+                entry["tours"][tour] = val
+                if isinstance(val, (int, float)):
+                    entry["total"] = round(entry["total"] + float(val), 2)
+        return out
+
+    async def list_event_staff(self, event_id: UUID) -> list[dict[str, Any]]:
+        """List staff/teachers/jury assigned to an event in Postgres."""
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT er.user_id, u.login, er.role_code "
+                "FROM core.event_roles er JOIN core.users u ON u.user_id = er.user_id "
+                "WHERE er.event_id = $1 ORDER BY er.role_code, u.login",
+                event_id,
+            )
+            return [{"user_id": r["user_id"], "login": r["login"], "role_code": r["role_code"]} for r in rows]
+
+    async def remove_event_role(self, event_id: UUID, user_id: UUID, role_code: str) -> bool:
+        """Remove a staff event role assignment in Postgres."""
+        async with self._pool.acquire() as conn:
+            res = await conn.execute(
+                "DELETE FROM core.event_roles WHERE event_id = $1 AND user_id = $2 AND role_code = $3",
+                event_id,
+                user_id,
+                role_code,
+            )
+            return str(res).endswith("1")
+
 
 class InMemoryCoreStore:
     """Deterministic in-memory CoreStore for fast security & API unit testing without Postgres."""
@@ -1646,6 +1929,12 @@ class InMemoryCoreStore:
             "frozen": False,
         }
 
+    async def register_module(self, manifest: dict[str, Any], api_key_hash: str) -> None:
+        """Register a module manifest in memory."""
+        mod_id = str(manifest["module_id"])
+        version = str(manifest.get("version", "1.0.0"))
+        self.modules[mod_id] = (version, manifest, api_key_hash)
+
     async def list_modules(self) -> list[dict[str, Any]]:
         """Return registered in-memory modules."""
         return [
@@ -1877,7 +2166,7 @@ class InMemoryCoreStore:
         preset_role = inv["preset_global_role"] if inv else "STUDENT"
         requires_approval = bool(inv["requires_approval"]) if inv else False
         user_status = "PENDING" if requires_approval else "ACTIVE"
-        legacy_role = "ADMIN" if preset_role == "SYSTEM_ADMIN" else ("SUPPORT" if preset_role == "SUPPORT" else "USER")
+        legacy_role = _map_legacy_role(preset_role)
 
         gid = uuid4()
         uid = uuid4()
@@ -2277,3 +2566,164 @@ class InMemoryCoreStore:
                 s["grade"] = g + 1
                 promoted += 1
         return {"promoted": promoted, "graduated": graduated}
+
+    async def bulk_import_students(
+        self, records: list[dict[str, Any]], default_role: str = "STUDENT", pii_cipher: Any = None
+    ) -> list[dict[str, Any]]:
+        """Create or update a batch of student subjects and accounts in memory."""
+        _ = pii_cipher
+        results: list[dict[str, Any]] = []
+        legacy_role = _map_legacy_role(default_role)
+        for rec in records:
+            full_name = str(rec["full_name"]).strip()
+            base_login = str(rec["login"]).strip().lower()
+            grade = rec.get("grade")
+            region = rec.get("region")
+            if base_login in self.users and self.users[base_login].get("subject_gid"):
+                gid = self.users[base_login]["subject_gid"]
+                subj = self.subjects[gid]
+                if grade is not None:
+                    subj["grade"] = grade
+                if region:
+                    subj["region"] = region
+                subj["full_name"] = full_name
+                results.append(
+                    {
+                        "full_name": full_name,
+                        "grade": grade,
+                        "region": region or "",
+                        "login": base_login,
+                        "password": "(уже существует)",
+                        "status": "UPDATED",
+                    }
+                )
+                continue
+            login = base_login
+            suffix = 2
+            while login in self.users:
+                login = f"{base_login}_{suffix}"
+                suffix += 1
+            raw_pw = str(rec.get("password") or "").strip() or secrets.token_urlsafe(8)
+            gid = uuid4()
+            uid = uuid4()
+            self.subjects[gid] = {
+                "grade": grade,
+                "region": region,
+                "full_name": full_name,
+                "school": rec.get("school"),
+                "email": rec.get("email"),
+                "telegram": rec.get("telegram"),
+                "status": "ACTIVE",
+            }
+            self.users[login] = {
+                "user_id": uid,
+                "login": login,
+                "password_hash": hash_password(raw_pw),
+                "role": legacy_role,
+                "subject_gid": gid,
+                "global_roles": {default_role},
+                "status": "ACTIVE",
+                "invited_by_code": None,
+                "created_at": datetime.now(timezone.utc),
+            }
+            results.append(
+                {
+                    "full_name": full_name,
+                    "grade": grade,
+                    "region": region or "",
+                    "login": login,
+                    "password": raw_pw,
+                    "status": "CREATED",
+                }
+            )
+        return results
+
+    async def set_camp_operational_status(
+        self, event_id: UUID, local_id: str, status_val: str, comment: str = ""
+    ) -> dict[str, Any] | None:
+        """Update in-memory operational status on camp."""
+        if status_val not in {"CONFIRMED", "CHECKED_IN", "DEPARTED", "DECLINED"}:
+            return None
+        gid = await self.resolve_gid(event_id, local_id)
+        if gid is None or (event_id, gid) not in self.camp_applications:
+            return None
+        app = self.camp_applications[(event_id, gid)]
+        app["status"] = status_val
+        if comment.strip():
+            app["moderator_comment"] = comment.strip()
+        app["updated_at"] = datetime.now(timezone.utc)
+        return {"local_id": local_id, "status": status_val}
+
+    async def record_camp_score(
+        self,
+        event_id: UUID,
+        local_id: str,
+        tour_key: str,
+        score: float,
+        actor_user_id: UUID | None = None,
+    ) -> dict[str, Any] | None:
+        """Record an internal camp test score in memory."""
+        ev = self.events.get(event_id)
+        if not ev or ev.get("frozen"):
+            return None
+        gid = await self.resolve_gid(event_id, local_id)
+        if gid is None:
+            return None
+        clean_tour = "".join(ch for ch in tour_key.strip().lower() if ch.isalnum() or ch == "_") or "tour_1"
+        field_key = f"mod.camp_training.{clean_tour}"
+        self.facts = [
+            f for f in self.facts if not (f["event_id"] == event_id and f["gid"] == gid and f["field_key"] == field_key)
+        ]
+        self.facts.append(
+            {
+                "event_id": event_id,
+                "gid": gid,
+                "field_key": field_key,
+                "value": score,
+                "grade_at_event": self.subjects.get(gid, {}).get("grade"),
+                "recorded_by": actor_user_id,
+            }
+        )
+        return {"local_id": local_id, "field_key": field_key, "score": score}
+
+    async def list_camp_scores(self, event_id: UUID) -> dict[str, dict[str, Any]]:
+        """Return in-memory internal camp scores and totals keyed by local_id."""
+        out: dict[str, dict[str, Any]] = {}
+        for f in self.facts:
+            if f["event_id"] != event_id or not str(f["field_key"]).startswith("mod.camp_training."):
+                continue
+            lid = self.rev_id_map.get((event_id, f["gid"]))
+            if not lid:
+                continue
+            tour = str(f["field_key"]).removeprefix("mod.camp_training.")
+            val = f["value"]
+            entry = out.setdefault(lid, {"tours": {}, "total": 0.0})
+            entry["tours"][tour] = val
+            if isinstance(val, (int, float)):
+                entry["total"] = round(entry["total"] + float(val), 2)
+        return out
+
+    async def list_event_staff(self, event_id: UUID) -> list[dict[str, Any]]:
+        """List staff assigned to an in-memory event."""
+        uid_to_login = {u["user_id"]: login for login, u in self.users.items()}
+        out = []
+        for er in self.event_roles:
+            if er["event_id"] == event_id:
+                out.append(
+                    {
+                        "user_id": er["user_id"],
+                        "login": uid_to_login.get(er["user_id"], "user"),
+                        "role_code": er["role_code"],
+                    }
+                )
+        return sorted(out, key=lambda x: (x["role_code"], x["login"]))
+
+    async def remove_event_role(self, event_id: UUID, user_id: UUID, role_code: str) -> bool:
+        """Remove an in-memory event role assignment."""
+        before = len(self.event_roles)
+        self.event_roles = [
+            er
+            for er in self.event_roles
+            if not (er["event_id"] == event_id and er["user_id"] == user_id and er["role_code"] == role_code)
+        ]
+        return len(self.event_roles) < before

@@ -147,5 +147,22 @@
   {% if site.support_contact %}
     <footer class="footer">Поддержка: {{ site.support_contact }}</footer>
   {% endif %}
+  <script>
+    function copyInviteUrl(btn, path) {
+      const fullUrl = window.location.origin + path;
+      const done = () => {
+        const orig = btn.textContent;
+        btn.textContent = "Скопировано ✓";
+        setTimeout(() => { btn.textContent = orig; }, 1800);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(fullUrl).then(done).catch(() => {
+          window.prompt("Скопируйте ссылку:", fullUrl);
+        });
+      } else {
+        window.prompt("Скопируйте ссылку:", fullUrl);
+      }
+    }
+  </script>
 </body>
 </html>

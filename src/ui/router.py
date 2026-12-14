@@ -16,7 +16,15 @@ from fastapi.templating import Jinja2Templates
 
 from src.core.db import CoreStore, HumanPrincipal
 from src.core.log_port import LogPortEmitter
-from src.core.importer import build_rejected_csv, match_rows_to_subjects, parse_tabular_bytes
+import secrets
+from src.core.crypto import hash_api_key
+from src.core.importer import (
+    build_credentials_csv,
+    build_rejected_csv,
+    match_rows_to_subjects,
+    parse_student_roster_rows,
+    parse_tabular_bytes,
+)
 from src.ui.form_renderer import render_form_html
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
@@ -74,11 +82,13 @@ def build_ui_router(
     log_port: LogPortEmitter,
     cookie_secure: bool = True,
     cookie_domain: str | None = None,
+    pii_cipher: Any = None,
 ) -> APIRouter:
     """Create SSR/HTMX portal router bound to CoreStore and LogPortEmitter."""
     router = APIRouter(include_in_schema=False)
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
     rejected_batches: dict[str, bytes] = {}
+    credentials_batches: dict[str, bytes] = {}
 
     async def current_human_optional(
         olympiad_session: str | None = Cookie(default=None),
@@ -293,9 +303,12 @@ def build_ui_router(
             link_relation_type="PARENT_OF",
         )
         log_port.emit(f"user:{human.user_id}", "invites.parent_create", inv["code"], "ALLOW")
+        inv_path = f"/register?invite={inv['code']}"
         return HTMLResponse(
-            f"Одноразовая ссылка для родителя (действует 24 часа): "
-            f"<code>/register?invite={inv['code']}</code>"
+            f'<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px;">'
+            f'<span>Одноразовая ссылка для родителя (24ч): <code>{inv_path}</code></span>'
+            f'<button type="button" class="btn btn--sm" onclick="copyInviteUrl(this, \'{inv_path}\')">Копировать</button>'
+            f"</div>"
         )
 
     @router.get("/me/forms/{form_id}", response_class=HTMLResponse)
@@ -339,6 +352,7 @@ def build_ui_router(
         if not _is_admin(human):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
         modules = await store.list_modules()
+        catalog = await store.list_field_catalog()
         return _render(
             "admin_settings.html",
             await _ctx(
@@ -347,9 +361,34 @@ def build_ui_router(
                 active_nav="admin_settings",
                 saved=bool(saved),
                 modules=modules,
+                catalog=catalog,
                 known_roles=KNOWN_GLOBAL_ROLES,
             ),
         )
+
+    @router.post("/admin/settings/sync-builtin-modules")
+    async def admin_sync_builtin_modules(
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Register all built-in module manifests from src/modules/*/manifest.yaml (ADMIN only)."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        existing = {(m["module_id"], m["version"]) for m in await store.list_modules()}
+        registered = 0
+        modules_dir = REPO_ROOT / "src" / "modules"
+        if modules_dir.exists():
+            for mf in sorted(modules_dir.glob("*/manifest.yaml")):
+                manifest = yaml.safe_load(mf.read_text(encoding="utf-8"))
+                if not isinstance(manifest, dict) or not manifest.get("module_id"):
+                    continue
+                key = (str(manifest["module_id"]), str(manifest.get("version", "1.0.0")))
+                if key in existing:
+                    continue
+                raw_key = "mod_" + secrets.token_urlsafe(24)
+                await store.register_module(manifest, hash_api_key(raw_key))
+                registered += 1
+        log_port.emit(f"user:{human.user_id}", "modules.sync_builtin", "module_registry", "ALLOW", {"registered": registered})
+        return RedirectResponse("/admin/settings?saved=1", status_code=status.HTTP_303_SEE_OTHER)
 
     @router.post("/admin/settings")
     async def admin_settings_save(
@@ -801,6 +840,7 @@ def build_ui_router(
                 events=events,
                 batches=batches,
                 summary=summary,
+                roster_summary=None,
                 rejected_preview=preview,
                 error=None,
             ),
@@ -822,6 +862,109 @@ def build_ui_router(
             headers={"Content-Disposition": f'attachment; filename="rejected_{batch_id[:8]}.csv"'},
         )
 
+    @router.get("/admin/import/sample-students.csv")
+    async def admin_import_sample_students(human: HumanPrincipal = Depends(require_ui_human)) -> Response:
+        """Download ready-to-use sample CSV of 20 fictional students."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        sample_path = REPO_ROOT / "docs" / "sample_students_roster.csv"
+        content = sample_path.read_bytes() if sample_path.exists() else (
+            "full_name,grade,region,school,email,telegram\n"
+            "Иванов Иван Иванович,10,Москва,Школа 179,ivanov@example.org,@ivanov\n"
+        ).encode("utf-8-sig")
+        return Response(
+            content=content,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="sample_students_roster.csv"'},
+        )
+
+    @router.post("/admin/import/students", response_class=HTMLResponse)
+    async def admin_import_students_submit(
+        request: Request,
+        file: UploadFile = File(...),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> HTMLResponse:
+        """Bulk import student roster (CSV/XLSX) creating subjects, accounts, and encrypted PII."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        events = await store.list_events()
+        batches = await store.list_import_batches()
+        filename = (file.filename or "students.csv").strip()
+        raw = await file.read()
+        if not raw:
+            return _render(
+                "admin_import.html",
+                await _ctx(
+                    request,
+                    human,
+                    active_nav="admin_import",
+                    events=events,
+                    batches=batches,
+                    summary=None,
+                    roster_summary=None,
+                    rejected_preview=[],
+                    error="Загруженный файл пуст.",
+                ),
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        headers, rows = parse_tabular_bytes(filename, raw)
+        valid_specs, rejected_rows = parse_student_roster_rows(rows)
+        imported = await store.bulk_import_students(valid_specs, default_role="STUDENT", pii_cipher=pii_cipher)
+        cred_batch_id = secrets.token_hex(8)
+        credentials_batches[cred_batch_id] = build_credentials_csv(imported)
+        rej_batch_id: str | None = None
+        if rejected_rows:
+            rej_batch_id = secrets.token_hex(8)
+            rejected_batches[rej_batch_id] = build_rejected_csv(headers, rejected_rows)
+        created_cnt = sum(1 for r in imported if r["status"] == "CREATED")
+        updated_cnt = sum(1 for r in imported if r["status"] == "UPDATED")
+        log_port.emit(
+            f"user:{human.user_id}",
+            "import.students",
+            filename,
+            "ALLOW",
+            {"created": created_cnt, "updated": updated_cnt, "rejected": len(rejected_rows)},
+        )
+        return _render(
+            "admin_import.html",
+            await _ctx(
+                request,
+                human,
+                active_nav="admin_import",
+                events=events,
+                batches=batches,
+                summary=None,
+                roster_summary={
+                    "filename": filename,
+                    "total_rows": len(rows),
+                    "created": created_cnt,
+                    "updated": updated_cnt,
+                    "rejected": len(rejected_rows),
+                    "cred_batch_id": cred_batch_id,
+                    "rej_batch_id": rej_batch_id,
+                    "preview": imported[:10],
+                },
+                rejected_preview=[],
+                error=None,
+            ),
+        )
+
+    @router.get("/admin/import/credentials/{batch_id}")
+    async def admin_import_credentials_csv(
+        batch_id: str, human: HumanPrincipal = Depends(require_ui_human)
+    ) -> Response:
+        """Download generated student logins & temporary passwords CSV."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        csv_bytes = credentials_batches.get(batch_id)
+        if csv_bytes is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Credentials CSV not found")
+        return Response(
+            content=csv_bytes,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="student_credentials_{batch_id[:8]}.csv"'},
+        )
+
     # --- Wave 7: Training Camp Lifecycle (/admin/camps/{event_id} & /me/camps/{event_id}) ---
 
     @router.get("/admin/camps/{event_id}", response_class=HTMLResponse)
@@ -841,14 +984,123 @@ def build_ui_router(
         if ev is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found")
         apps = await store.list_camp_applications(event_id)
+        scores_map = await store.list_camp_scores(event_id)
+        for a in apps:
+            sc = scores_map.get(a["local_id"], {"tours": {}, "total": 0.0})
+            a["scores"] = sc["tours"]
+            a["total_score"] = sc["total"]
         counts = {
             st: sum(1 for a in apps if a["status"] == st)
-            for st in ("SELECTED", "INVITED", "REMINDED", "DOCS_UPLOADED", "DOCS_REJECTED", "CONFIRMED", "DECLINED")
+            for st in (
+                "SELECTED",
+                "INVITED",
+                "REMINDED",
+                "DOCS_UPLOADED",
+                "DOCS_REJECTED",
+                "CONFIRMED",
+                "CHECKED_IN",
+                "DEPARTED",
+                "DECLINED",
+            )
         }
+        staff = await store.list_event_staff(event_id)
+        all_users = await store.list_users_admin()
+        staff_roles = ["TEAM_LEADER", "CAMP_CURATOR", "JURY", "JURY_CHAIR", "VENUE_ADMIN", "EVENT_ORGANIZER"]
         return _render(
             "admin_camp.html",
-            await _ctx(request, human, active_nav="admin", event=ev, apps=apps, counts=counts, msg=msg),
+            await _ctx(
+                request,
+                human,
+                active_nav="admin",
+                event=ev,
+                apps=apps,
+                counts=counts,
+                staff=staff,
+                all_users=all_users,
+                staff_roles=staff_roles,
+                msg=msg,
+            ),
         )
+
+    @router.post("/admin/camps/{event_id}/operational-status")
+    async def admin_camp_operational_status(
+        event_id: UUID,
+        local_id: str = Form(...),
+        status_val: str = Form(...),
+        comment: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Update on-camp operational status (CHECKED_IN, DEPARTED, CONFIRMED, DECLINED)."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        res = await store.set_camp_operational_status(event_id, local_id, status_val, comment)
+        if res is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Camp application not found")
+        log_port.emit(
+            f"user:{human.user_id}",
+            "camp.operational_status",
+            str(event_id),
+            "ALLOW",
+            {"local_id": local_id, "status": res["status"]},
+        )
+        return RedirectResponse(f"/admin/camps/{event_id}?msg=Статус+участника:+{res['status']}", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.post("/admin/camps/{event_id}/record-score")
+    async def admin_camp_record_score(
+        event_id: UUID,
+        local_id: str = Form(...),
+        tour_key: str = Form(...),
+        score: float = Form(...),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Record an internal camp test score into core.facts."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        res = await store.record_camp_score(event_id, local_id, tour_key, score, actor_user_id=human.user_id)
+        if res is None:
+            return RedirectResponse(
+                f"/admin/camps/{event_id}?msg=Не+удалось+записать+балл+(возможно,+мероприятие+заморожено)",
+                status_code=status.HTTP_303_SEE_OTHER,
+            )
+        log_port.emit(
+            f"user:{human.user_id}",
+            "camp.record_score",
+            str(event_id),
+            "ALLOW",
+            {"local_id": local_id, "field_key": res["field_key"], "score": score},
+        )
+        return RedirectResponse(
+            f"/admin/camps/{event_id}?msg=Записан+балл+{score}+в+{res['field_key']}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+
+    @router.post("/admin/camps/{event_id}/staff/add")
+    async def admin_camp_staff_add(
+        event_id: UUID,
+        user_id: UUID = Form(...),
+        role_code: str = Form(...),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Assign a teacher, curator, or jury member to an event."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        await store.assign_event_role(event_id, user_id, role_code.strip(), {}, human.user_id)
+        log_port.emit(f"user:{human.user_id}", "event.staff_add", str(event_id), "ALLOW", {"role_code": role_code})
+        return RedirectResponse(f"/admin/camps/{event_id}?msg=Преподаватель+назначен+({role_code})", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.post("/admin/camps/{event_id}/staff/remove")
+    async def admin_camp_staff_remove(
+        event_id: UUID,
+        user_id: UUID = Form(...),
+        role_code: str = Form(...),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Remove a teacher/jury event role assignment."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        await store.remove_event_role(event_id, user_id, role_code.strip())
+        log_port.emit(f"user:{human.user_id}", "event.staff_remove", str(event_id), "ALLOW", {"role_code": role_code})
+        return RedirectResponse(f"/admin/camps/{event_id}?msg=Роль+сотрудника+снята", status_code=status.HTTP_303_SEE_OTHER)
 
     @router.post("/admin/camps/{event_id}/select-rating")
     async def admin_camp_select_rating(
