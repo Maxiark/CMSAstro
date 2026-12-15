@@ -10,6 +10,10 @@
     {% if is_admin %}
       {% if ev.module_id == 'camp' %}
         <a class="btn btn--sm btn--primary" href="/admin/camps/{{ ev.event_id }}">Сборы / Участники</a>
+      {% elif ev.module_id == 'rating' %}
+        <a class="btn btn--sm btn--primary" href="/admin/ratings/{{ ev.event_id }}">Рейтинг / Веса</a>
+      {% else %}
+        <a class="btn btn--sm btn--primary" href="/admin/events/{{ ev.event_id }}">Управлять / Баллы</a>
       {% endif %}
       <button type="button" class="btn btn--sm"
         hx-post="/admin/events/{{ ev.event_id }}/audit-level"

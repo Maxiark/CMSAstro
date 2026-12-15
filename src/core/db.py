@@ -26,6 +26,98 @@ DEFAULT_SITE_SETTINGS: dict[str, Any] = {
 }
 
 
+DEFAULT_CAMP_FORM_CONFIG: dict[str, Any] = {
+    "questions": [
+        {
+            "key": "tshirt_size",
+            "label": "Размер футболки",
+            "type": "select",
+            "options": ["XS", "S", "M", "L", "XL"],
+            "required": True,
+        },
+        {
+            "key": "dietary_notes",
+            "label": "Особенности питания / аллергии",
+            "type": "text",
+            "options": [],
+            "required": True,
+        },
+        {
+            "key": "emergency_contact",
+            "label": "Экстренный контакт родителя (имя и телефон)",
+            "type": "text",
+            "options": [],
+            "required": True,
+        },
+    ],
+    "documents": [
+        {"key": "passport_scan", "label": "Скан паспорта / свидетельства о рождении", "required": True},
+        {"key": "school_cert", "label": "Справка из школы", "required": True},
+        {"key": "medical_cert", "label": "Медицинская справка (079/у)", "required": True},
+        {"key": "parent_consent", "label": "Согласие родителя на участие", "required": True},
+    ],
+}
+
+
+def _rating_output_key(event_id: UUID, existing_key: str = "") -> str:
+    clean = str(existing_key or "").strip()
+    if clean.startswith("mod.rating.") and len(clean) > len("mod.rating."):
+        return clean
+    return f"mod.rating.r_{str(event_id).replace('-', '')[:8]}"
+
+
+def _normalize_rating_config(event_id: UUID, raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raw = {}
+    comps_out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for c in raw.get("components") or []:
+        if not isinstance(c, dict):
+            continue
+        fk = str(c.get("field_key", "") or "").strip()
+        if not fk or fk in seen:
+            continue
+        try:
+            w = float(c.get("weight", 0.0))
+        except (TypeError, ValueError):
+            w = 0.0
+        seen.add(fk)
+        comps_out.append({"field_key": fk, "weight": w, "label": str(c.get("label") or fk).strip()})
+    return {
+        "output_field_key": _rating_output_key(event_id, str(raw.get("output_field_key", ""))),
+        "components": comps_out,
+    }
+
+
+def _normalize_camp_form_config(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        return {
+            "questions": [dict(q) for q in DEFAULT_CAMP_FORM_CONFIG["questions"]],
+            "documents": [dict(d) for d in DEFAULT_CAMP_FORM_CONFIG["documents"]],
+        }
+    qs = raw.get("questions")
+    ds = raw.get("documents")
+    return {
+        "questions": [dict(q) for q in qs] if isinstance(qs, list) else [dict(q) for q in DEFAULT_CAMP_FORM_CONFIG["questions"]],
+        "documents": [dict(d) for d in ds] if isinstance(ds, list) else [dict(d) for d in DEFAULT_CAMP_FORM_CONFIG["documents"]],
+    }
+
+
+def _norm_search(value: str) -> str:
+    return " ".join(value.strip().lower().replace("ё", "е").split())
+
+
+def _mask_full_name(name: str) -> str:
+    parts = [p for p in name.strip().split() if p]
+    if not parts:
+        return ""
+    first = parts[0]
+    masked_first = (first[:2] + "***") if len(first) > 2 else (first[:1] + "***")
+    if len(parts) > 1:
+        return f"{masked_first} {parts[1][:1]}."
+    return masked_first
+
+
 @dataclass(frozen=True)
 class HumanPrincipal:
     """Authenticated human user identity resolved from session or credentials."""
@@ -93,9 +185,9 @@ class CoreStore(Protocol):
         """Grant a local role on event_id to user_id."""
 
     async def search_subjects_pick(
-        self, session_id: UUID, query: str, masked: bool, limit: int = 10
+        self, session_id: UUID, query: str, masked: bool, limit: int = 15, pii_cipher: Any = None
     ) -> list[dict[str, Any]]:
-        """Search subjects and return temporary session-bound pick_uid items (never gid)."""
+        """Search subjects by decrypted full_name/login/region/grade returning stable session-bound pick_uid."""
 
     async def resolve_pick_uid(self, session_id: UUID, pick_uid: str) -> UUID | None:
         """Translate a session-scoped pick_uid back to internal gid inside Core."""
@@ -260,7 +352,7 @@ class CoreStore(Protocol):
     async def add_camp_application(self, event_id: UUID, gid: UUID, source: str = "manual") -> dict[str, Any]:
         """Bind gid to camp event and ensure a camp_applications row exists."""
 
-    async def list_camp_applications(self, event_id: UUID) -> list[dict[str, Any]]:
+    async def list_camp_applications(self, event_id: UUID, pii_cipher: Any = None) -> list[dict[str, Any]]:
         """List camp applications keyed by local_id (never exposes raw gid to UI)."""
 
     async def get_my_camp_application(self, event_id: UUID, gid: UUID) -> dict[str, Any] | None:
@@ -355,6 +447,55 @@ class CoreStore(Protocol):
     async def get_field_descriptions(self) -> dict[str, str]:
         """Return mapping of field_key -> human-readable Russian description from core.field_registry."""
 
+    async def list_available_rating_metrics(self) -> list[dict[str, Any]]:
+        """List conducted numeric rating/score metrics ordered by recency with human-readable labels."""
+
+    async def preview_camp_by_rating(
+        self,
+        session_id: UUID,
+        event_id: UUID,
+        metric_key: str,
+        min_score: float,
+        grade_filter: int | None = None,
+        pii_cipher: Any = None,
+    ) -> list[dict[str, Any]]:
+        """Preview candidates meeting metric_key >= min_score (excluding already added) with stable pick_uid."""
+
+    async def get_camp_form_config(self, event_id: UUID) -> dict[str, Any]:
+        """Return customizable questionnaire fields & required documents for a camp event."""
+
+    async def update_camp_form_config(self, event_id: UUID, form_config: dict[str, Any]) -> dict[str, Any] | None:
+        """Persist customized questionnaire fields & document slots in core.events.config_json['form_schema']."""
+
+    async def list_event_participants(self, event_id: UUID, pii_cipher: Any = None) -> list[dict[str, Any]]:
+        """List all participants enrolled in any event with their recorded facts/scores."""
+
+    async def record_event_score(
+        self,
+        event_id: UUID,
+        local_id: str,
+        field_key: str,
+        score: float,
+        actor_user_id: UUID | None = None,
+        description: str = "",
+    ) -> dict[str, Any] | None:
+        """Record a numeric score fact for an event participant by local_id."""
+
+    async def get_rating_config(self, event_id: UUID) -> dict[str, Any]:
+        """Return weighted rating configuration (components & output_field_key) stored in event config_json."""
+
+    async def update_rating_config(self, event_id: UUID, rating_cfg: dict[str, Any]) -> dict[str, Any] | None:
+        """Persist weighted rating configuration in core.events.config_json['weights']."""
+
+    async def compute_weighted_rating(
+        self,
+        event_id: UUID,
+        actor_user_id: UUID | None = None,
+        pii_cipher: Any = None,
+        persist: bool = True,
+    ) -> dict[str, Any] | None:
+        """Compute weighted rating leaderboard and optionally persist totals into core.facts & field_registry."""
+
 
 class PostgresCoreStore:
     """PostgreSQL 16 implementation using pure parameterized asyncpg SQL (no ORM)."""
@@ -365,6 +506,7 @@ class PostgresCoreStore:
         self._session_ttl_hours = session_ttl_hours
         self._pool: Any = None
         self._pick_cache: dict[tuple[UUID, str], UUID] = {}
+        self._rev_pick_cache: dict[tuple[UUID, UUID], str] = {}
 
     async def connect(self) -> None:
         """Open the asyncpg connection pool."""
@@ -553,21 +695,68 @@ class PostgresCoreStore:
             )
             return {"event_id": event_id, "user_id": user_id, "role_code": role_code, "scope": scope}
 
+    def _mint_pick_uid(self, session_id: UUID, gid: UUID) -> str:
+        existing = self._rev_pick_cache.get((session_id, gid))
+        if existing:
+            return existing
+        pick_uid = "pick_" + secrets.token_hex(6)
+        self._rev_pick_cache[(session_id, gid)] = pick_uid
+        self._pick_cache[(session_id, pick_uid)] = gid
+        return pick_uid
+
     async def search_subjects_pick(
-        self, session_id: UUID, query: str, masked: bool, limit: int = 10
+        self, session_id: UUID, query: str, masked: bool, limit: int = 15, pii_cipher: Any = None
     ) -> list[dict[str, Any]]:
-        """Return active subjects bound to temporary session-scoped pick_uid tokens."""
+        """Filter active subjects by decrypted full_name, login, region, or grade with stable pick_uid."""
+        q = _norm_search(query)
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
-                "SELECT gid, grade, region FROM core.subjects WHERE merged_into_gid IS NULL ORDER BY created_at DESC LIMIT $1",
-                limit,
+                "SELECT s.gid, s.grade, s.region, u.login, p.ciphertext, p.nonce "
+                "FROM core.subjects s "
+                "LEFT JOIN core.users u ON u.subject_gid = s.gid "
+                "LEFT JOIN pii_vault.subject_pii p ON p.gid = s.gid "
+                "WHERE s.merged_into_gid IS NULL "
+                "ORDER BY s.created_at DESC LIMIT 500"
             )
             items: list[dict[str, Any]] = []
             for r in rows:
-                pick_uid = "pick_" + secrets.token_hex(6)
-                self._pick_cache[(session_id, pick_uid)] = r["gid"]
-                label = f"Участник ({r['region'] or '—'}, {r['grade'] or '—'} кл.)"
-                items.append({"pick_uid": pick_uid, "display_label": label, "grade": r["grade"], "region": r["region"]})
+                gid = r["gid"]
+                full_name = ""
+                if pii_cipher is not None and r["ciphertext"] is not None and r["nonce"] is not None:
+                    try:
+                        pii_data = pii_cipher.decrypt_pii(bytes(r["ciphertext"]), bytes(r["nonce"]), str(gid))
+                        full_name = str(pii_data.get("full_name", "") or "").strip()
+                    except Exception:
+                        full_name = ""
+                login = str(r["login"] or "").strip()
+                region = str(r["region"] or "").strip()
+                grade_str = str(r["grade"] or "")
+                haystack = _norm_search(f"{full_name} {login} {region} {grade_str}")
+                if q and q not in haystack:
+                    continue
+                pick_uid = self._mint_pick_uid(session_id, gid)
+                if masked:
+                    label = _mask_full_name(full_name) or login or f"Участник ({region or '—'}, {grade_str or '—'} кл.)"
+                else:
+                    if full_name and login:
+                        label = f"{full_name} ({login})"
+                    elif full_name:
+                        label = full_name
+                    elif login:
+                        label = login
+                    else:
+                        label = f"Участник ({region or '—'}, {grade_str or '—'} кл.)"
+                items.append(
+                    {
+                        "pick_uid": pick_uid,
+                        "display_label": label,
+                        "login": login,
+                        "grade": r["grade"],
+                        "region": r["region"],
+                    }
+                )
+                if len(items) >= limit:
+                    break
             return items
 
     async def resolve_pick_uid(self, session_id: UUID, pick_uid: str) -> UUID | None:
@@ -1327,28 +1516,42 @@ class PostgresCoreStore:
             )
         return {"event_id": event_id, "local_id": lid, "status": "SELECTED"}
 
-    async def list_camp_applications(self, event_id: UUID) -> list[dict[str, Any]]:
-        """List camp applications keyed by local_id without exposing raw gid."""
+    async def list_camp_applications(self, event_id: UUID, pii_cipher: Any = None) -> list[dict[str, Any]]:
+        """List camp applications keyed by local_id without exposing raw gid (decrypts full_name when pii_cipher given)."""
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
-                "SELECT m.local_id, s.grade, s.region, COALESCE(u.login, m.local_id) AS display_label, "
+                "SELECT a.gid, m.local_id, s.grade, s.region, u.login, "
+                "p.ciphertext, p.nonce, "
                 "a.status, a.selection_source, a.questionnaire_json, a.docs_json, a.moderator_comment, "
                 "a.invited_at, a.reminded_at, a.updated_at "
                 "FROM core.camp_applications a "
                 "JOIN core.id_map m ON m.event_id = a.event_id AND m.gid = a.gid "
                 "JOIN core.subjects s ON s.gid = a.gid "
                 "LEFT JOIN core.users u ON u.subject_gid = a.gid "
+                "LEFT JOIN pii_vault.subject_pii p ON p.gid = a.gid "
                 "WHERE a.event_id = $1 ORDER BY a.updated_at DESC",
                 event_id,
             )
             out: list[dict[str, Any]] = []
             for r in rows:
+                full_name = ""
+                if pii_cipher is not None and r["ciphertext"] is not None and r["nonce"] is not None:
+                    try:
+                        pii = pii_cipher.decrypt_pii(bytes(r["ciphertext"]), bytes(r["nonce"]), str(r["gid"]))
+                        full_name = str(pii.get("full_name", "") or "").strip()
+                    except Exception:
+                        full_name = ""
+                login = str(r["login"] or "").strip()
+                if full_name and login:
+                    label = f"{full_name} ({login})"
+                else:
+                    label = full_name or login or str(r["local_id"])
                 q_json = json.loads(r["questionnaire_json"]) if isinstance(r["questionnaire_json"], str) else dict(r["questionnaire_json"] or {})
                 d_json = json.loads(r["docs_json"]) if isinstance(r["docs_json"], str) else dict(r["docs_json"] or {})
                 out.append(
                     {
                         "local_id": r["local_id"],
-                        "display_label": r["display_label"],
+                        "display_label": label,
                         "grade": r["grade"],
                         "region": r["region"],
                         "status": r["status"],
@@ -1388,6 +1591,7 @@ class PostgresCoreStore:
                 "docs": json.loads(r["docs_json"]) if isinstance(r["docs_json"], str) else dict(r["docs_json"] or {}),
                 "moderator_comment": r["moderator_comment"] or "",
                 "event_info": event_info,
+                "form_config": _normalize_camp_form_config(cfg.get("form_schema")),
             }
 
     async def send_camp_invitations(self, event_id: UUID, portal_url: str, deadline_text: str) -> int:
@@ -1865,6 +2069,348 @@ class PostgresCoreStore:
             rows = await conn.fetch("SELECT field_key, description FROM core.field_registry")
             return {str(r["field_key"]): str(r["description"]) for r in rows}
 
+    async def list_available_rating_metrics(self) -> list[dict[str, Any]]:
+        """List conducted numeric metrics ordered by recency with human-readable labels."""
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT f.field_key, COALESCE(fr.description, f.field_key) AS description, "
+                "COUNT(DISTINCT f.gid) AS cnt, MAX(f.created_at) AS latest_at, "
+                "(ARRAY_AGG(e.title ORDER BY f.created_at DESC))[1] AS event_title "
+                "FROM core.facts f "
+                "LEFT JOIN core.field_registry fr ON fr.field_key = f.field_key "
+                "LEFT JOIN core.events e ON e.event_id = f.event_id "
+                "WHERE jsonb_typeof(f.value_json) = 'number' "
+                "GROUP BY f.field_key, fr.description "
+                "ORDER BY MAX(f.created_at) DESC"
+            )
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                ev_title = str(r["event_title"] or "").strip()
+                desc = str(r["description"] or r["field_key"]).strip()
+                dt_str = r["latest_at"].strftime("%d.%m.%Y") if r["latest_at"] else ""
+                base_label = f"{ev_title} — {desc}" if (ev_title and ev_title.lower() not in desc.lower()) else desc
+                suffix = f" ({r['cnt']} чел.{', ' + dt_str if dt_str else ''})"
+                out.append(
+                    {
+                        "field_key": str(r["field_key"]),
+                        "label": base_label + suffix,
+                        "count": int(r["cnt"]),
+                        "latest_at": dt_str,
+                    }
+                )
+            return out
+
+    async def preview_camp_by_rating(
+        self,
+        session_id: UUID,
+        event_id: UUID,
+        metric_key: str,
+        min_score: float,
+        grade_filter: int | None = None,
+        pii_cipher: Any = None,
+    ) -> list[dict[str, Any]]:
+        """Preview candidates meeting metric_key >= min_score (excluding existing camp members)."""
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT DISTINCT ON (f.gid) f.gid, f.value_json, s.grade, s.region, u.login, p.ciphertext, p.nonce "
+                "FROM core.facts f "
+                "JOIN core.subjects s ON s.gid = f.gid "
+                "LEFT JOIN core.users u ON u.subject_gid = s.gid "
+                "LEFT JOIN pii_vault.subject_pii p ON p.gid = s.gid "
+                "WHERE f.field_key = $1 AND s.merged_into_gid IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM core.camp_applications ca WHERE ca.event_id = $2 AND ca.gid = f.gid) "
+                "ORDER BY f.gid, f.created_at DESC",
+                metric_key,
+                event_id,
+            )
+            candidates: list[dict[str, Any]] = []
+            for r in rows:
+                if grade_filter is not None and r["grade"] != grade_filter:
+                    continue
+                raw_val = json.loads(r["value_json"]) if isinstance(r["value_json"], str) else r["value_json"]
+                try:
+                    score = float(raw_val)
+                except (TypeError, ValueError):
+                    continue
+                if score < min_score:
+                    continue
+                gid = r["gid"]
+                full_name = ""
+                if pii_cipher is not None and r["ciphertext"] is not None and r["nonce"] is not None:
+                    try:
+                        pii_data = pii_cipher.decrypt_pii(bytes(r["ciphertext"]), bytes(r["nonce"]), str(gid))
+                        full_name = str(pii_data.get("full_name", "") or "").strip()
+                    except Exception:
+                        full_name = ""
+                login = str(r["login"] or "").strip()
+                label = f"{full_name} ({login})" if (full_name and login) else (full_name or login or "Участник")
+                candidates.append(
+                    {
+                        "pick_uid": self._mint_pick_uid(session_id, gid),
+                        "display_label": label,
+                        "grade": r["grade"],
+                        "region": r["region"],
+                        "score": score,
+                    }
+                )
+            candidates.sort(key=lambda x: (-x["score"], x["display_label"]))
+            return candidates
+
+    async def get_camp_form_config(self, event_id: UUID) -> dict[str, Any]:
+        """Read customizable camp form_schema from core.events.config_json."""
+        async with self._pool.acquire() as conn:
+            raw_cfg = await conn.fetchval("SELECT config_json FROM core.events WHERE event_id = $1", event_id)
+            cfg = json.loads(raw_cfg) if isinstance(raw_cfg, str) else dict(raw_cfg or {})
+            return _normalize_camp_form_config(cfg.get("form_schema"))
+
+    async def update_camp_form_config(self, event_id: UUID, form_config: dict[str, Any]) -> dict[str, Any] | None:
+        """Persist customized camp form_schema in core.events.config_json."""
+        clean = _normalize_camp_form_config(form_config)
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "UPDATE core.events "
+                "SET config_json = jsonb_set(COALESCE(config_json, '{}'::jsonb), '{form_schema}', $2::jsonb, true) "
+                "WHERE event_id = $1 RETURNING event_id",
+                event_id,
+                json.dumps(clean, ensure_ascii=False),
+            )
+            return clean if row else None
+
+    async def list_event_participants(self, event_id: UUID, pii_cipher: Any = None) -> list[dict[str, Any]]:
+        """List all participants enrolled in any event (via id_map) with their recorded facts/scores."""
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT m.gid, m.local_id, s.grade, s.region, u.login, p.ciphertext, p.nonce "
+                "FROM core.id_map m "
+                "JOIN core.subjects s ON s.gid = m.gid "
+                "LEFT JOIN core.users u ON u.subject_gid = m.gid "
+                "LEFT JOIN pii_vault.subject_pii p ON p.gid = m.gid "
+                "WHERE m.event_id = $1 ORDER BY m.local_id ASC",
+                event_id,
+            )
+            fact_rows = await conn.fetch(
+                "SELECT DISTINCT ON (f.gid, f.field_key) f.gid, f.field_key, f.value_json, f.created_at "
+                "FROM core.facts f WHERE f.event_id = $1 "
+                "ORDER BY f.gid, f.field_key, f.created_at DESC",
+                event_id,
+            )
+            facts_by_gid: dict[UUID, dict[str, Any]] = {}
+            for fr in fact_rows:
+                val = json.loads(fr["value_json"]) if isinstance(fr["value_json"], str) else fr["value_json"]
+                facts_by_gid.setdefault(fr["gid"], {})[str(fr["field_key"])] = val
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                full_name = ""
+                if pii_cipher is not None and r["ciphertext"] is not None and r["nonce"] is not None:
+                    try:
+                        pii = pii_cipher.decrypt_pii(bytes(r["ciphertext"]), bytes(r["nonce"]), str(r["gid"]))
+                        full_name = str(pii.get("full_name", "") or "").strip()
+                    except Exception:
+                        full_name = ""
+                login = str(r["login"] or "").strip()
+                if full_name and login:
+                    label = f"{full_name} ({login})"
+                else:
+                    label = full_name or login or str(r["local_id"])
+                scores = facts_by_gid.get(r["gid"], {})
+                numeric_vals = [float(v) for v in scores.values() if isinstance(v, (int, float))]
+                out.append(
+                    {
+                        "local_id": str(r["local_id"]),
+                        "display_label": label,
+                        "grade": r["grade"],
+                        "region": r["region"],
+                        "scores": scores,
+                        "primary_score": numeric_vals[0] if numeric_vals else None,
+                    }
+                )
+            out.sort(key=lambda x: (-(x["primary_score"] if x["primary_score"] is not None else -1e9), x["display_label"]))
+            return out
+
+    async def record_event_score(
+        self,
+        event_id: UUID,
+        local_id: str,
+        field_key: str,
+        score: float,
+        actor_user_id: UUID | None = None,
+        description: str = "",
+    ) -> dict[str, Any] | None:
+        """Record a numeric score fact for an event participant by local_id."""
+        gid = await self.resolve_gid(event_id, local_id)
+        if gid is None:
+            return None
+        async with self._pool.acquire() as conn:
+            ev = await conn.fetchrow(
+                "SELECT module_id, title, frozen_at FROM core.events WHERE event_id = $1",
+                event_id,
+            )
+            if not ev or ev["frozen_at"] is not None:
+                return None
+            mod_id = str(ev["module_id"])
+            clean_fk = field_key.strip()
+            if not clean_fk.startswith("mod."):
+                suffix = "".join(ch for ch in clean_fk.lower() if ch.isalnum() or ch == "_") or "score"
+                clean_fk = f"mod.{mod_id}.{suffix}"
+            ns = ".".join(clean_fk.split(".")[:2])
+            desc = description.strip() or f"{ev['title']} ({clean_fk})"
+            grade = await conn.fetchval("SELECT grade FROM core.subjects WHERE gid = $1", gid)
+            await conn.execute(
+                "INSERT INTO core.field_registry (field_key, namespace, owner_module, data_type, visibility, description) "
+                "VALUES ($1, $2, $3, 'decimal', 'public_to_modules'::core.field_visibility, $4) "
+                "ON CONFLICT (field_key) DO UPDATE SET description = EXCLUDED.description",
+                clean_fk,
+                ns,
+                mod_id,
+                desc,
+            )
+            created_by = f"user:{actor_user_id}" if actor_user_id else "user:admin"
+            idem_key = f"ev-score-{event_id}-{gid}-{clean_fk}-{secrets.token_hex(6)}"
+            await conn.execute(
+                "INSERT INTO core.facts (gid, event_id, field_key, value_json, grade_at_event, idempotency_key, created_by) "
+                "VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7) ON CONFLICT (idempotency_key) DO NOTHING",
+                gid,
+                event_id,
+                clean_fk,
+                json.dumps(float(score)),
+                grade,
+                idem_key,
+                created_by,
+            )
+        return {"local_id": local_id, "field_key": clean_fk, "score": float(score)}
+
+    async def get_rating_config(self, event_id: UUID) -> dict[str, Any]:
+        """Return weighted rating configuration stored in core.events.config_json['weights']."""
+        async with self._pool.acquire() as conn:
+            raw = await conn.fetchval("SELECT config_json FROM core.events WHERE event_id = $1", event_id)
+        cfg = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
+        return _normalize_rating_config(event_id, cfg.get("weights"))
+
+    async def update_rating_config(self, event_id: UUID, rating_cfg: dict[str, Any]) -> dict[str, Any] | None:
+        """Persist weighted rating configuration in core.events.config_json['weights']."""
+        clean = _normalize_rating_config(event_id, rating_cfg)
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "UPDATE core.events "
+                "SET config_json = jsonb_set(COALESCE(config_json, '{}'::jsonb), '{weights}', $2::jsonb, true) "
+                "WHERE event_id = $1 RETURNING event_id",
+                event_id,
+                json.dumps(clean, ensure_ascii=False),
+            )
+            return clean if row else None
+
+    async def compute_weighted_rating(
+        self,
+        event_id: UUID,
+        actor_user_id: UUID | None = None,
+        pii_cipher: Any = None,
+        persist: bool = True,
+    ) -> dict[str, Any] | None:
+        """Compute weighted rating leaderboard in Postgres and optionally persist into core.facts."""
+        async with self._pool.acquire() as conn:
+            ev = await conn.fetchrow(
+                "SELECT title, config_json, frozen_at FROM core.events WHERE event_id = $1",
+                event_id,
+            )
+            if not ev:
+                return None
+            cfg = json.loads(ev["config_json"]) if isinstance(ev["config_json"], str) else dict(ev["config_json"] or {})
+            rcfg = _normalize_rating_config(event_id, cfg.get("weights"))
+            active = [c for c in rcfg["components"] if abs(float(c["weight"])) > 1e-12]
+            if not active:
+                return {"output_field_key": rcfg["output_field_key"], "components": [], "leaderboard": []}
+            keys = [c["field_key"] for c in active]
+            rows = await conn.fetch(
+                "SELECT DISTINCT ON (f.gid, f.field_key) f.gid, f.field_key, f.value_json, "
+                "s.grade, s.region, u.login, p.ciphertext, p.nonce "
+                "FROM core.facts f "
+                "JOIN core.subjects s ON s.gid = f.gid "
+                "LEFT JOIN core.users u ON u.subject_gid = f.gid "
+                "LEFT JOIN pii_vault.subject_pii p ON p.gid = f.gid "
+                "WHERE f.field_key = ANY($1::text[]) AND s.merged_into_gid IS NULL "
+                "ORDER BY f.gid, f.field_key, f.created_at DESC",
+                keys,
+            )
+            by_gid: dict[UUID, dict[str, Any]] = {}
+            for r in rows:
+                val = json.loads(r["value_json"]) if isinstance(r["value_json"], str) else r["value_json"]
+                if not isinstance(val, (int, float)):
+                    continue
+                gid = r["gid"]
+                entry = by_gid.get(gid)
+                if entry is None:
+                    full_name = ""
+                    if pii_cipher is not None and r["ciphertext"] is not None and r["nonce"] is not None:
+                        try:
+                            pii = pii_cipher.decrypt_pii(bytes(r["ciphertext"]), bytes(r["nonce"]), str(gid))
+                            full_name = str(pii.get("full_name", "") or "").strip()
+                        except Exception:
+                            full_name = ""
+                    login = str(r["login"] or "").strip()
+                    label = f"{full_name} ({login})" if (full_name and login) else (full_name or login or str(gid)[:8])
+                    entry = {
+                        "gid": gid,
+                        "display_label": label,
+                        "grade": r["grade"],
+                        "region": r["region"],
+                        "components": {},
+                    }
+                    by_gid[gid] = entry
+                entry["components"][str(r["field_key"])] = float(val)
+
+            leaderboard: list[dict[str, Any]] = []
+            for gid, entry in by_gid.items():
+                total = round(
+                    sum(float(entry["components"].get(c["field_key"], 0.0)) * float(c["weight"]) for c in active),
+                    2,
+                )
+                lid = await self.manual_add_subject(event_id, gid) if persist else (
+                    await conn.fetchval(
+                        "SELECT local_id FROM core.id_map WHERE event_id = $1 AND gid = $2", event_id, gid
+                    ) or str(gid)[:8]
+                )
+                leaderboard.append(
+                    {
+                        "gid": gid,
+                        "local_id": str(lid),
+                        "display_label": entry["display_label"],
+                        "grade": entry["grade"],
+                        "region": entry["region"],
+                        "components": entry["components"],
+                        "total": total,
+                    }
+                )
+            leaderboard.sort(key=lambda x: (-x["total"], x["display_label"]))
+            for idx, item in enumerate(leaderboard, start=1):
+                item["rank"] = idx
+
+            if persist and ev["frozen_at"] is None:
+                out_fk = rcfg["output_field_key"]
+                await conn.execute(
+                    "INSERT INTO core.field_registry (field_key, namespace, owner_module, data_type, visibility, description) "
+                    "VALUES ($1, 'mod.rating', 'rating', 'decimal', 'public_to_modules'::core.field_visibility, $2) "
+                    "ON CONFLICT (field_key) DO UPDATE SET description = EXCLUDED.description",
+                    out_fk,
+                    f"{ev['title']} (сводный рейтинг)",
+                )
+                created_by = f"user:{actor_user_id}" if actor_user_id else "user:admin"
+                for item in leaderboard:
+                    idem = f"rating-{event_id}-{item['gid']}-{out_fk}-{secrets.token_hex(6)}"
+                    await conn.execute(
+                        "INSERT INTO core.facts (gid, event_id, field_key, value_json, grade_at_event, idempotency_key, created_by) "
+                        "VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7) ON CONFLICT (idempotency_key) DO NOTHING",
+                        item["gid"],
+                        event_id,
+                        out_fk,
+                        json.dumps(item["total"]),
+                        item["grade"],
+                        idem,
+                        created_by,
+                    )
+            for item in leaderboard:
+                item.pop("gid", None)
+            return {"output_field_key": rcfg["output_field_key"], "components": active, "leaderboard": leaderboard}
+
 
 class InMemoryCoreStore:
     """Deterministic in-memory CoreStore for fast security & API unit testing without Postgres."""
@@ -1910,6 +2456,7 @@ class InMemoryCoreStore:
         self.files: dict[UUID, dict[str, Any]] = {}
         self.event_roles: list[dict[str, Any]] = []
         self.pick_cache: dict[tuple[UUID, str], UUID] = {}
+        self.rev_pick_cache: dict[tuple[UUID, UUID], str] = {}
         self.site_settings: dict[str, Any] = dict(DEFAULT_SITE_SETTINGS)
         self.invites: dict[str, dict[str, Any]] = {}
         self.sso_tickets: dict[str, dict[str, Any]] = {}
@@ -2032,22 +2579,46 @@ class InMemoryCoreStore:
         self.event_roles.append(entry)
         return entry
 
+    def _mint_pick_uid(self, session_id: UUID, gid: UUID) -> str:
+        existing = self.rev_pick_cache.get((session_id, gid))
+        if existing:
+            return existing
+        pick_uid = "pick_" + secrets.token_hex(6)
+        self.rev_pick_cache[(session_id, gid)] = pick_uid
+        self.pick_cache[(session_id, pick_uid)] = gid
+        return pick_uid
+
     async def search_subjects_pick(
-        self, session_id: UUID, query: str, masked: bool, limit: int = 10
+        self, session_id: UUID, query: str, masked: bool, limit: int = 15, pii_cipher: Any = None
     ) -> list[dict[str, Any]]:
-        """Filter in-memory subjects by query and mint session-bound pick_uid."""
-        q = query.strip().lower()
+        """Filter in-memory subjects by full_name/login/region/grade with stable session-bound pick_uid."""
+        q = _norm_search(query)
+        gid_to_login = {u.get("subject_gid"): login for login, u in self.users.items() if u.get("subject_gid")}
         out: list[dict[str, Any]] = []
         for gid, subj in self.subjects.items():
-            if subj.get("status") == "MERGED":
+            if subj.get("status") == "MERGED" or subj.get("merged_into_gid"):
                 continue
-            name = str(subj.get("full_name", ""))
-            if q and q not in name.lower():
+            name = str(subj.get("full_name", "") or "").strip()
+            login = str(gid_to_login.get(gid, "") or "").strip()
+            region = str(subj.get("region", "") or "").strip()
+            grade_str = str(subj.get("grade", "") or "")
+            haystack = _norm_search(f"{name} {login} {region} {grade_str}")
+            if q and q not in haystack:
                 continue
-            pick_uid = "pick_" + secrets.token_hex(6)
-            self.pick_cache[(session_id, pick_uid)] = gid
-            display = (name[:1] + "***" + name[-1:]) if (masked and len(name) >= 2) else name
-            out.append({"pick_uid": pick_uid, "display_label": display, "grade": subj.get("grade"), "region": subj.get("region")})
+            pick_uid = self._mint_pick_uid(session_id, gid)
+            if masked:
+                display = _mask_full_name(name) or login or "Участник"
+            else:
+                display = f"{name} ({login})" if (name and login) else (name or login or "Участник")
+            out.append(
+                {
+                    "pick_uid": pick_uid,
+                    "display_label": display,
+                    "login": login,
+                    "grade": subj.get("grade"),
+                    "region": subj.get("region"),
+                }
+            )
             if len(out) >= limit:
                 break
         return out
@@ -2625,7 +3196,7 @@ class InMemoryCoreStore:
             }
         return {"event_id": event_id, "local_id": lid, "status": self.camp_applications[(event_id, gid)]["status"]}
 
-    async def list_camp_applications(self, event_id: UUID) -> list[dict[str, Any]]:
+    async def list_camp_applications(self, event_id: UUID, pii_cipher: Any = None) -> list[dict[str, Any]]:
         """List in-memory camp applications keyed by local_id (no gid)."""
         out: list[dict[str, Any]] = []
         for (eid, gid), app in self.camp_applications.items():
@@ -2670,6 +3241,7 @@ class InMemoryCoreStore:
             "docs": dict(app["docs"]),
             "moderator_comment": app["moderator_comment"],
             "event_info": event_info,
+            "form_config": _normalize_camp_form_config(cfg.get("form_schema")),
         }
 
     async def send_camp_invitations(self, event_id: UUID, portal_url: str, deadline_text: str) -> int:
@@ -3024,3 +3596,275 @@ class InMemoryCoreStore:
     async def get_field_descriptions(self) -> dict[str, str]:
         """Return field_key -> description map from in-memory field_registry."""
         return {k: item.description for k, item in self.field_registry.items()}
+
+    async def list_available_rating_metrics(self) -> list[dict[str, Any]]:
+        """List conducted numeric metrics in memory ordered newest first."""
+        stats: dict[str, dict[str, Any]] = {}
+        for idx, f in enumerate(self.facts):
+            val = f.get("value")
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                continue
+            fk = str(f["field_key"])
+            entry = stats.setdefault(fk, {"gids": set(), "last_idx": idx, "event_id": f.get("event_id")})
+            entry["gids"].add(f["gid"])
+            entry["last_idx"] = idx
+            if f.get("event_id"):
+                entry["event_id"] = f.get("event_id")
+        ordered = sorted(stats.items(), key=lambda kv: -kv[1]["last_idx"])
+        out: list[dict[str, Any]] = []
+        for fk, info in ordered:
+            desc = self.field_registry[fk].description if fk in self.field_registry else fk
+            ev = self.events.get(info["event_id"], {}) if info["event_id"] else {}
+            ev_title = str(ev.get("title", "") or "").strip()
+            base_label = f"{ev_title} — {desc}" if (ev_title and ev_title.lower() not in desc.lower()) else desc
+            cnt = len(info["gids"])
+            out.append({"field_key": fk, "label": f"{base_label} ({cnt} чел.)", "count": cnt, "latest_at": ""})
+        return out
+
+    async def preview_camp_by_rating(
+        self,
+        session_id: UUID,
+        event_id: UUID,
+        metric_key: str,
+        min_score: float,
+        grade_filter: int | None = None,
+        pii_cipher: Any = None,
+    ) -> list[dict[str, Any]]:
+        """Preview in-memory candidates meeting metric_key >= min_score."""
+        latest_by_gid: dict[UUID, Any] = {}
+        for f in self.facts:
+            if f["field_key"] == metric_key:
+                latest_by_gid[f["gid"]] = f["value"]
+        gid_to_login = {u.get("subject_gid"): login for login, u in self.users.items() if u.get("subject_gid")}
+        candidates: list[dict[str, Any]] = []
+        for gid, val in latest_by_gid.items():
+            if (event_id, gid) in self.camp_applications:
+                continue
+            subj = self.subjects.get(gid)
+            if not subj or subj.get("merged_into_gid") or subj.get("status") == "MERGED":
+                continue
+            if grade_filter is not None and subj.get("grade") != grade_filter:
+                continue
+            try:
+                score = float(val)
+            except (TypeError, ValueError):
+                continue
+            if score < min_score:
+                continue
+            name = str(subj.get("full_name", "") or "").strip()
+            login = str(gid_to_login.get(gid, "") or "").strip()
+            label = f"{name} ({login})" if (name and login) else (name or login or "Участник")
+            candidates.append(
+                {
+                    "pick_uid": self._mint_pick_uid(session_id, gid),
+                    "display_label": label,
+                    "grade": subj.get("grade"),
+                    "region": subj.get("region"),
+                    "score": score,
+                }
+            )
+        candidates.sort(key=lambda x: (-x["score"], x["display_label"]))
+        return candidates
+
+    async def get_camp_form_config(self, event_id: UUID) -> dict[str, Any]:
+        """Read customizable camp form_schema from in-memory event config_json."""
+        ev = self.events.get(event_id) or {}
+        cfg = ev.get("config_json") or {}
+        return _normalize_camp_form_config(cfg.get("form_schema"))
+
+    async def update_camp_form_config(self, event_id: UUID, form_config: dict[str, Any]) -> dict[str, Any] | None:
+        """Persist customized camp form_schema in memory."""
+        ev = self.events.get(event_id)
+        if not ev:
+            return None
+        clean = _normalize_camp_form_config(form_config)
+        cfg = dict(ev.get("config_json") or {})
+        cfg["form_schema"] = clean
+        ev["config_json"] = cfg
+        return clean
+
+    async def list_event_participants(self, event_id: UUID, pii_cipher: Any = None) -> list[dict[str, Any]]:
+        """List all participants enrolled in any event (in-memory) with their recorded facts/scores."""
+        login_by_gid: dict[UUID, str] = {}
+        for login_key, u in self.users.items():
+            if u.get("subject_gid"):
+                login_by_gid[u["subject_gid"]] = login_key
+        facts_by_gid: dict[UUID, dict[str, Any]] = {}
+        for f in self.facts:
+            if f["event_id"] == event_id:
+                facts_by_gid.setdefault(f["gid"], {})[str(f["field_key"])] = f["value"]
+        out: list[dict[str, Any]] = []
+        for (eid, gid), lid in self.rev_id_map.items():
+            if eid != event_id:
+                continue
+            subj = self.subjects.get(gid, {})
+            full_name = str(subj.get("full_name", "") or "").strip()
+            login = login_by_gid.get(gid, "")
+            if full_name and login:
+                label = f"{full_name} ({login})"
+            else:
+                label = full_name or login or lid
+            scores = facts_by_gid.get(gid, {})
+            numeric_vals = [float(v) for v in scores.values() if isinstance(v, (int, float))]
+            out.append(
+                {
+                    "local_id": lid,
+                    "display_label": label,
+                    "grade": subj.get("grade"),
+                    "region": subj.get("region"),
+                    "scores": scores,
+                    "primary_score": numeric_vals[0] if numeric_vals else None,
+                }
+            )
+        out.sort(key=lambda x: (-(x["primary_score"] if x["primary_score"] is not None else -1e9), x["display_label"]))
+        return out
+
+    async def record_event_score(
+        self,
+        event_id: UUID,
+        local_id: str,
+        field_key: str,
+        score: float,
+        actor_user_id: UUID | None = None,
+        description: str = "",
+    ) -> dict[str, Any] | None:
+        """Record a numeric score fact for an event participant in memory."""
+        ev = self.events.get(event_id)
+        if not ev or ev.get("frozen"):
+            return None
+        gid = await self.resolve_gid(event_id, local_id)
+        if gid is None:
+            return None
+        mod_id = str(ev["module_id"])
+        clean_fk = field_key.strip()
+        if not clean_fk.startswith("mod."):
+            suffix = "".join(ch for ch in clean_fk.lower() if ch.isalnum() or ch == "_") or "score"
+            clean_fk = f"mod.{mod_id}.{suffix}"
+        ns = ".".join(clean_fk.split(".")[:2])
+        desc = description.strip() or f"{ev['title']} ({clean_fk})"
+        self.field_registry[clean_fk] = FieldCatalogItem(
+            field_key=clean_fk,
+            namespace=ns,
+            owner_module=mod_id,
+            data_type="decimal",
+            visibility="public_to_modules",
+            description=desc,
+        )
+        self.facts = [
+            f for f in self.facts if not (f["event_id"] == event_id and f["gid"] == gid and f["field_key"] == clean_fk)
+        ]
+        self.facts.append(
+            {
+                "event_id": event_id,
+                "gid": gid,
+                "field_key": clean_fk,
+                "value": float(score),
+                "grade_at_event": self.subjects.get(gid, {}).get("grade"),
+                "recorded_by": actor_user_id,
+                "created_at": datetime.now(timezone.utc),
+            }
+        )
+        return {"local_id": local_id, "field_key": clean_fk, "score": float(score)}
+
+    async def get_rating_config(self, event_id: UUID) -> dict[str, Any]:
+        """Return weighted rating configuration from in-memory event config_json['weights']."""
+        ev = self.events.get(event_id, {})
+        cfg = ev.get("config_json") or {}
+        return _normalize_rating_config(event_id, cfg.get("weights"))
+
+    async def update_rating_config(self, event_id: UUID, rating_cfg: dict[str, Any]) -> dict[str, Any] | None:
+        """Persist weighted rating configuration in in-memory event config_json['weights']."""
+        ev = self.events.get(event_id)
+        if not ev:
+            return None
+        clean = _normalize_rating_config(event_id, rating_cfg)
+        cfg = dict(ev.get("config_json") or {})
+        cfg["weights"] = clean
+        ev["config_json"] = cfg
+        return clean
+
+    async def compute_weighted_rating(
+        self,
+        event_id: UUID,
+        actor_user_id: UUID | None = None,
+        pii_cipher: Any = None,
+        persist: bool = True,
+    ) -> dict[str, Any] | None:
+        """Compute weighted rating leaderboard in memory and optionally persist into facts & field_registry."""
+        ev = self.events.get(event_id)
+        if not ev:
+            return None
+        rcfg = await self.get_rating_config(event_id)
+        active = [c for c in rcfg["components"] if abs(float(c["weight"])) > 1e-12]
+        if not active:
+            return {"output_field_key": rcfg["output_field_key"], "components": [], "leaderboard": []}
+        key_set = {c["field_key"] for c in active}
+        login_by_gid = {u.get("subject_gid"): lk for lk, u in self.users.items() if u.get("subject_gid")}
+
+        # Latest numeric fact per (gid, field_key)
+        latest: dict[tuple[UUID, str], float] = {}
+        for f in self.facts:
+            fk = str(f["field_key"])
+            if fk not in key_set:
+                continue
+            val = f.get("value")
+            if isinstance(val, (int, float)):
+                latest[(f["gid"], fk)] = float(val)
+
+        gids = {g for (g, _fk) in latest.keys() if g in self.subjects and not self.subjects[g].get("merged_into_gid")}
+        leaderboard: list[dict[str, Any]] = []
+        for gid in gids:
+            subj = self.subjects[gid]
+            full_name = str(subj.get("full_name", "") or "").strip()
+            login = login_by_gid.get(gid, "")
+            label = f"{full_name} ({login})" if (full_name and login) else (full_name or login or str(gid)[:8])
+            comps: dict[str, float] = {}
+            for c in active:
+                if (gid, c["field_key"]) in latest:
+                    comps[c["field_key"]] = latest[(gid, c["field_key"])]
+            total = round(sum(comps.get(c["field_key"], 0.0) * float(c["weight"]) for c in active), 2)
+            lid = await self.manual_add_subject(event_id, gid) if persist else (self.rev_id_map.get((event_id, gid)) or str(gid)[:8])
+            leaderboard.append(
+                {
+                    "gid": gid,
+                    "local_id": lid,
+                    "display_label": label,
+                    "grade": subj.get("grade"),
+                    "region": subj.get("region"),
+                    "components": comps,
+                    "total": total,
+                }
+            )
+        leaderboard.sort(key=lambda x: (-x["total"], x["display_label"]))
+        for idx, item in enumerate(leaderboard, start=1):
+            item["rank"] = idx
+
+        if persist and not ev.get("frozen"):
+            out_fk = rcfg["output_field_key"]
+            self.field_registry[out_fk] = FieldCatalogItem(
+                field_key=out_fk,
+                namespace="mod.rating",
+                owner_module="rating",
+                data_type="decimal",
+                visibility="public_to_modules",
+                description=f"{ev['title']} (сводный рейтинг)",
+            )
+            now = datetime.now(timezone.utc)
+            for item in leaderboard:
+                self.facts = [
+                    f for f in self.facts if not (f["event_id"] == event_id and f["gid"] == item["gid"] and f["field_key"] == out_fk)
+                ]
+                self.facts.append(
+                    {
+                        "event_id": event_id,
+                        "gid": item["gid"],
+                        "field_key": out_fk,
+                        "value": item["total"],
+                        "grade_at_event": item["grade"],
+                        "recorded_by": actor_user_id,
+                        "created_at": now,
+                    }
+                )
+        for item in leaderboard:
+            item.pop("gid", None)
+        return {"output_field_key": rcfg["output_field_key"], "components": active, "leaderboard": leaderboard}

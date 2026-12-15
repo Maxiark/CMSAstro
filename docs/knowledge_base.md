@@ -95,7 +95,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `get_my_profile(self, gid: UUID) -> dict[str, Any]` — Return own grade/region and only visible_to_subject=True facts (never gid).
   - `get_event_allowed_roles(self, event_id: UUID) -> list[str]` — Return role_code list declared in the event module's manifest.yaml.
   - `assign_event_role(self, event_id: UUID, user_id: UUID, role_code: str, scope: dict[str, Any], granted_by: UUID) -> dict[str, Any]` — Grant a local role on event_id to user_id.
-  - `search_subjects_pick(self, session_id: UUID, query: str, masked: bool, limit: int) -> list[dict[str, Any]]` — Search subjects and return temporary session-bound pick_uid items (never gid).
+  - `search_subjects_pick(self, session_id: UUID, query: str, masked: bool, limit: int, pii_cipher: Any) -> list[dict[str, Any]]` — Search subjects by decrypted full_name/login/region/grade returning stable session-bound pick_uid.
   - `resolve_pick_uid(self, session_id: UUID, pick_uid: str) -> UUID | None` — Translate a session-scoped pick_uid back to internal gid inside Core.
   - `manual_add_subject(self, event_id: UUID, gid: UUID) -> str` — Bind gid to event_id in core.id_map and return its local_id.
   - `merge_subjects(self, loser_gid: UUID, winner_gid: UUID) -> int` — Non-destructively merge loser_gid into winner_gid and return moved fact count.
@@ -128,7 +128,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `list_import_batches(self) -> list[dict[str, Any]]` — List recent tabular import batches newest first.
   - `select_camp_by_rating(self, event_id: UUID, metric_key: str, min_score: float, grade_filter: int | None) -> int` — Select subjects with latest metric_key >= min_score into camp_applications (SELECTED).
   - `add_camp_application(self, event_id: UUID, gid: UUID, source: str) -> dict[str, Any]` — Bind gid to camp event and ensure a camp_applications row exists.
-  - `list_camp_applications(self, event_id: UUID) -> list[dict[str, Any]]` — List camp applications keyed by local_id (never exposes raw gid to UI).
+  - `list_camp_applications(self, event_id: UUID, pii_cipher: Any) -> list[dict[str, Any]]` — List camp applications keyed by local_id (never exposes raw gid to UI).
   - `get_my_camp_application(self, event_id: UUID, gid: UUID) -> dict[str, Any] | None` — Return student's own camp application status, questionnaire, and docs.
   - `send_camp_invitations(self, event_id: UUID, portal_url: str, deadline_text: str) -> int` — Transition SELECTED -> INVITED and enqueue camp_invite delivery tickets.
   - `send_camp_reminders(self, event_id: UUID, stale_hours: int, portal_url: str) -> int` — Transition stale INVITED (> stale_hours) -> REMINDED and enqueue camp_reminder tickets.
@@ -148,6 +148,15 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `register_file_record(self, file_id: UUID, file_class: str, owner_gid: UUID, event_id: UUID, storage_key: str, mime_type: str, size_bytes: int, is_encrypted: bool, key_version: int | None, ttl_days: int | None) -> UUID` — Persist an already-stored FileVaultDriver object record in core.file_registry.
   - `get_file_record(self, file_id: UUID) -> dict[str, Any] | None` — Fetch metadata for an uploaded file from core.file_registry by file_id.
   - `get_field_descriptions(self) -> dict[str, str]` — Return mapping of field_key -> human-readable Russian description from core.field_registry.
+  - `list_available_rating_metrics(self) -> list[dict[str, Any]]` — List conducted numeric rating/score metrics ordered by recency with human-readable labels.
+  - `preview_camp_by_rating(self, session_id: UUID, event_id: UUID, metric_key: str, min_score: float, grade_filter: int | None, pii_cipher: Any) -> list[dict[str, Any]]` — Preview candidates meeting metric_key >= min_score (excluding already added) with stable pick_uid.
+  - `get_camp_form_config(self, event_id: UUID) -> dict[str, Any]` — Return customizable questionnaire fields & required documents for a camp event.
+  - `update_camp_form_config(self, event_id: UUID, form_config: dict[str, Any]) -> dict[str, Any] | None` — Persist customized questionnaire fields & document slots in core.events.config_json['form_schema'].
+  - `list_event_participants(self, event_id: UUID, pii_cipher: Any) -> list[dict[str, Any]]` — List all participants enrolled in any event with their recorded facts/scores.
+  - `record_event_score(self, event_id: UUID, local_id: str, field_key: str, score: float, actor_user_id: UUID | None, description: str) -> dict[str, Any] | None` — Record a numeric score fact for an event participant by local_id.
+  - `get_rating_config(self, event_id: UUID) -> dict[str, Any]` — Return weighted rating configuration (components & output_field_key) stored in event config_json.
+  - `update_rating_config(self, event_id: UUID, rating_cfg: dict[str, Any]) -> dict[str, Any] | None` — Persist weighted rating configuration in core.events.config_json['weights'].
+  - `compute_weighted_rating(self, event_id: UUID, actor_user_id: UUID | None, pii_cipher: Any, persist: bool) -> dict[str, Any] | None` — Compute weighted rating leaderboard and optionally persist totals into core.facts & field_registry.
 - **class `PostgresCoreStore`** — PostgreSQL 16 implementation using pure parameterized asyncpg SQL (no ORM).
   - `connect(self) -> None` — Open the asyncpg connection pool.
   - `close(self) -> None` — Close the asyncpg connection pool.
@@ -163,7 +172,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `get_my_profile(self, gid: UUID) -> dict[str, Any]` — Load own subject metadata and strictly visible_to_subject=TRUE facts.
   - `get_event_allowed_roles(self, event_id: UUID) -> list[str]` — Read declared event_roles from the module manifest owning event_id.
   - `assign_event_role(self, event_id: UUID, user_id: UUID, role_code: str, scope: dict[str, Any], granted_by: UUID) -> dict[str, Any]` — Upsert local role assignment in core.event_roles.
-  - `search_subjects_pick(self, session_id: UUID, query: str, masked: bool, limit: int) -> list[dict[str, Any]]` — Return active subjects bound to temporary session-scoped pick_uid tokens.
+  - `search_subjects_pick(self, session_id: UUID, query: str, masked: bool, limit: int, pii_cipher: Any) -> list[dict[str, Any]]` — Filter active subjects by decrypted full_name, login, region, or grade with stable pick_uid.
   - `resolve_pick_uid(self, session_id: UUID, pick_uid: str) -> UUID | None` — Resolve session-bound pick_uid back to internal gid.
   - `manual_add_subject(self, event_id: UUID, gid: UUID) -> str` — Allocate or reuse local_id in core.id_map for manual cohort addition.
   - `merge_subjects(self, loser_gid: UUID, winner_gid: UUID) -> int` — Re-link facts, files, and relations from loser_gid to winner_gid in one ACID transaction.
@@ -196,7 +205,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `list_import_batches(self) -> list[dict[str, Any]]` — Return recent import batches ordered newest first.
   - `select_camp_by_rating(self, event_id: UUID, metric_key: str, min_score: float, grade_filter: int | None) -> int` — Select subjects whose latest fact on metric_key >= min_score into SELECTED.
   - `add_camp_application(self, event_id: UUID, gid: UUID, source: str) -> dict[str, Any]` — Bind gid to camp event and ensure a camp_applications row exists.
-  - `list_camp_applications(self, event_id: UUID) -> list[dict[str, Any]]` — List camp applications keyed by local_id without exposing raw gid.
+  - `list_camp_applications(self, event_id: UUID, pii_cipher: Any) -> list[dict[str, Any]]` — List camp applications keyed by local_id without exposing raw gid (decrypts full_name when pii_cipher given).
   - `get_my_camp_application(self, event_id: UUID, gid: UUID) -> dict[str, Any] | None` — Fetch student's own camp application including participant memo from event config_json.
   - `send_camp_invitations(self, event_id: UUID, portal_url: str, deadline_text: str) -> int` — Transition SELECTED -> INVITED and enqueue camp_invite tickets.
   - `send_camp_reminders(self, event_id: UUID, stale_hours: int, portal_url: str) -> int` — Transition stale INVITED (> stale_hours) -> REMINDED and enqueue camp_reminder tickets.
@@ -216,6 +225,15 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `register_file_record(self, file_id: UUID, file_class: str, owner_gid: UUID, event_id: UUID, storage_key: str, mime_type: str, size_bytes: int, is_encrypted: bool, key_version: int | None, ttl_days: int | None) -> UUID` — Persist a FileVaultDriver object record in core.file_registry.
   - `get_file_record(self, file_id: UUID) -> dict[str, Any] | None` — Fetch a file record from core.file_registry by file_id.
   - `get_field_descriptions(self) -> dict[str, str]` — Return field_key -> description map from core.field_registry.
+  - `list_available_rating_metrics(self) -> list[dict[str, Any]]` — List conducted numeric metrics ordered by recency with human-readable labels.
+  - `preview_camp_by_rating(self, session_id: UUID, event_id: UUID, metric_key: str, min_score: float, grade_filter: int | None, pii_cipher: Any) -> list[dict[str, Any]]` — Preview candidates meeting metric_key >= min_score (excluding existing camp members).
+  - `get_camp_form_config(self, event_id: UUID) -> dict[str, Any]` — Read customizable camp form_schema from core.events.config_json.
+  - `update_camp_form_config(self, event_id: UUID, form_config: dict[str, Any]) -> dict[str, Any] | None` — Persist customized camp form_schema in core.events.config_json.
+  - `list_event_participants(self, event_id: UUID, pii_cipher: Any) -> list[dict[str, Any]]` — List all participants enrolled in any event (via id_map) with their recorded facts/scores.
+  - `record_event_score(self, event_id: UUID, local_id: str, field_key: str, score: float, actor_user_id: UUID | None, description: str) -> dict[str, Any] | None` — Record a numeric score fact for an event participant by local_id.
+  - `get_rating_config(self, event_id: UUID) -> dict[str, Any]` — Return weighted rating configuration stored in core.events.config_json['weights'].
+  - `update_rating_config(self, event_id: UUID, rating_cfg: dict[str, Any]) -> dict[str, Any] | None` — Persist weighted rating configuration in core.events.config_json['weights'].
+  - `compute_weighted_rating(self, event_id: UUID, actor_user_id: UUID | None, pii_cipher: Any, persist: bool) -> dict[str, Any] | None` — Compute weighted rating leaderboard in Postgres and optionally persist into core.facts.
 - **class `InMemoryCoreStore`** — Deterministic in-memory CoreStore for fast security & API unit testing without Postgres.
   - `authenticate_human(self, login: str, password: str) -> tuple[HumanPrincipal, UUID, datetime] | None` — Verify scrypt password against in-memory users table.
   - `resolve_session(self, session_id: UUID) -> HumanPrincipal | None` — Return principal if session exists and has not expired.
@@ -229,7 +247,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `get_my_profile(self, gid: UUID) -> dict[str, Any]` — Return own metadata and strictly visible_to_subject=True facts.
   - `get_event_allowed_roles(self, event_id: UUID) -> list[str]` — Read declared event_roles from module manifest in memory.
   - `assign_event_role(self, event_id: UUID, user_id: UUID, role_code: str, scope: dict[str, Any], granted_by: UUID) -> dict[str, Any]` — Store local role assignment in memory.
-  - `search_subjects_pick(self, session_id: UUID, query: str, masked: bool, limit: int) -> list[dict[str, Any]]` — Filter in-memory subjects by query and mint session-bound pick_uid.
+  - `search_subjects_pick(self, session_id: UUID, query: str, masked: bool, limit: int, pii_cipher: Any) -> list[dict[str, Any]]` — Filter in-memory subjects by full_name/login/region/grade with stable session-bound pick_uid.
   - `resolve_pick_uid(self, session_id: UUID, pick_uid: str) -> UUID | None` — Resolve session-bound pick_uid to internal gid.
   - `manual_add_subject(self, event_id: UUID, gid: UUID) -> str` — Allocate or reuse local_id for manual override.
   - `merge_subjects(self, loser_gid: UUID, winner_gid: UUID) -> int` — Re-link in-memory facts from loser_gid to winner_gid and mark loser MERGED.
@@ -262,7 +280,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `list_import_batches(self) -> list[dict[str, Any]]` — List in-memory import batches newest first.
   - `select_camp_by_rating(self, event_id: UUID, metric_key: str, min_score: float, grade_filter: int | None) -> int` — Select in-memory subjects whose latest fact on metric_key >= min_score.
   - `add_camp_application(self, event_id: UUID, gid: UUID, source: str) -> dict[str, Any]` — Bind gid to camp event and ensure an in-memory camp application exists.
-  - `list_camp_applications(self, event_id: UUID) -> list[dict[str, Any]]` — List in-memory camp applications keyed by local_id (no gid).
+  - `list_camp_applications(self, event_id: UUID, pii_cipher: Any) -> list[dict[str, Any]]` — List in-memory camp applications keyed by local_id (no gid).
   - `get_my_camp_application(self, event_id: UUID, gid: UUID) -> dict[str, Any] | None` — Fetch student's own in-memory camp application including participant memo.
   - `send_camp_invitations(self, event_id: UUID, portal_url: str, deadline_text: str) -> int` — Transition SELECTED -> INVITED and record camp_invite tickets.
   - `send_camp_reminders(self, event_id: UUID, stale_hours: int, portal_url: str) -> int` — Transition stale INVITED -> REMINDED and record camp_reminder tickets.
@@ -282,6 +300,15 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `register_file_record(self, file_id: UUID, file_class: str, owner_gid: UUID, event_id: UUID, storage_key: str, mime_type: str, size_bytes: int, is_encrypted: bool, key_version: int | None, ttl_days: int | None) -> UUID` — Persist a FileVaultDriver object record in memory.
   - `get_file_record(self, file_id: UUID) -> dict[str, Any] | None` — Fetch an in-memory file record by file_id.
   - `get_field_descriptions(self) -> dict[str, str]` — Return field_key -> description map from in-memory field_registry.
+  - `list_available_rating_metrics(self) -> list[dict[str, Any]]` — List conducted numeric metrics in memory ordered newest first.
+  - `preview_camp_by_rating(self, session_id: UUID, event_id: UUID, metric_key: str, min_score: float, grade_filter: int | None, pii_cipher: Any) -> list[dict[str, Any]]` — Preview in-memory candidates meeting metric_key >= min_score.
+  - `get_camp_form_config(self, event_id: UUID) -> dict[str, Any]` — Read customizable camp form_schema from in-memory event config_json.
+  - `update_camp_form_config(self, event_id: UUID, form_config: dict[str, Any]) -> dict[str, Any] | None` — Persist customized camp form_schema in memory.
+  - `list_event_participants(self, event_id: UUID, pii_cipher: Any) -> list[dict[str, Any]]` — List all participants enrolled in any event (in-memory) with their recorded facts/scores.
+  - `record_event_score(self, event_id: UUID, local_id: str, field_key: str, score: float, actor_user_id: UUID | None, description: str) -> dict[str, Any] | None` — Record a numeric score fact for an event participant in memory.
+  - `get_rating_config(self, event_id: UUID) -> dict[str, Any]` — Return weighted rating configuration from in-memory event config_json['weights'].
+  - `update_rating_config(self, event_id: UUID, rating_cfg: dict[str, Any]) -> dict[str, Any] | None` — Persist weighted rating configuration in in-memory event config_json['weights'].
+  - `compute_weighted_rating(self, event_id: UUID, actor_user_id: UUID | None, pii_cipher: Any, persist: bool) -> dict[str, Any] | None` — Compute weighted rating leaderboard in memory and optionally persist into facts & field_registry.
 
 ## `src/core/importer.py`
 Tabular results importer (CSV/XLSX) with FIO/login matching and safe rejected-rows CSV export.

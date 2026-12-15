@@ -1,67 +1,20 @@
 {% extends "base.html" %}
-{% block title %}Настройки портала — {{ site.site_title }}
-<div class="card" id="modules-section">
-  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
-    <h2 style="margin:0;">Зарегистрированные модули (для сисадмина)</h2>
-    <form method="post" action="/admin/settings/sync-builtin-modules" style="margin:0;">
-      <button type="submit" class="btn btn--primary">Зарегистрировать встроенные модули (Пробник + Сборы)</button>
-    </form>
-  </div>
-  <p style="margin:0 0 10px;font-size:13px;color:var(--muted);">
-    После регистрации модуль появляется в списке создания мероприятий на вкладке «Управление».
-  </p>
-  <table style="margin-bottom:14px;">
-    <thead><tr><th>Модуль</th><th>ID</th><th>Версия</th></tr></thead>
-    <tbody>
-      {% for m in modules %}
-        <tr>
-          <td><strong>{{ m.display_name }}</strong></td>
-          <td><code>{{ m.module_id }}</code></td>
-          <td><code>v{{ m.version }}</code></td>
-        </tr>
-      {% else %}
-        <tr><td colspan="3" style="color:var(--muted);">Модули ещё не зарегистрированы.</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
-
-  <details>
-    <summary style="cursor:pointer;font-weight:600;font-size:14px;margin-bottom:10px;">Каталог полей (field_registry) и Мастер manifest.yaml</summary>
-    <form hx-post="/admin/manifest-preview" hx-target="#manifest-preview-box" style="margin-top:10px;">
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-        <input type="text" name="module_id" value="new_event_2027" placeholder="module_id (snake_case)" required>
-        <input type="text" name="display_name" value="Новое мероприятие 2027" placeholder="Название модуля" required>
-        <button type="submit" class="btn btn--primary">Сгенерировать manifest.yaml</button>
-      </div>
-      <table>
-        <thead><tr><th>Взять в манифест</th><th>Ключ поля</th><th>Владелец</th><th>Тип</th><th>Видимость</th><th>Описание</th></tr></thead>
-        <tbody>
-          {% for f in catalog %}
-            <tr>
-              <td>
-                {% if f.visibility == 'public_to_modules' %}
-                  <input type="checkbox" name="selected_fields" value="{{ f.field_key }}" {% if f.field_key in ['core.grade', 'core.region'] %}checked{% endif %}>
-                {% else %}
-                  <span class="badge b-red">Закрыто</span>
-                {% endif %}
-              </td>
-              <td><code>{{ f.field_key }}</code></td>
-              <td><code>{{ f.owner_module }}</code></td>
-              <td>{{ f.data_type }}</td>
-              <td><span class="badge {% if f.visibility == 'pii_only' %}b-red{% else %}b-core{% endif %}">{{ f.visibility }}</span></td>
-              <td>{{ f.description }}</td>
-            </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </form>
-    <div id="manifest-preview-box"></div>
-  </details>
-</div>
-{% endblock %}
+{% block title %}Настройки портала — {{ site.site_title }}{% endblock %}
 {% block content %}
 {% if saved %}
   <div class="alert-ok">Настройки портала сохранены.</div>
+{% endif %}
+{% if msg %}
+  <div class="alert-ok">{{ msg }}</div>
+{% endif %}
+{% if error %}
+  <div class="alert-err">{{ error }}</div>
+{% endif %}
+{% if issued_module_key %}
+  <div class="alert-ok" style="border-color:#22c55e;">
+    <strong>Модуль зарегистрирован!</strong> Сохраните его API-ключ (<code>X-Module-Key</code>) — он показывается только один раз:<br>
+    <code style="display:inline-block;margin-top:6px;padding:6px 10px;background:#fff;border:1px solid #bbf7d0;border-radius:6px;font-size:13px;">{{ issued_module_key }}</code>
+  </div>
 {% endif %}
 
 <div class="card">
@@ -182,5 +135,94 @@
     <input type="text" name="confirm_text" placeholder="Введите PROMOTE для подтверждения" required style="width:270px;">
     <button type="submit" class="btn btn--danger">Перевести на новый учебный год</button>
   </form>
+</div>
+
+<div class="card" id="modules-section">
+  <details {% if open_modules or issued_module_key %}open{% endif %}>
+    <summary style="cursor:pointer;font-weight:700;font-size:15px;">
+      Расширенные настройки: модули и регистрация manifest.yaml (для сисадмина)
+    </summary>
+    <div style="margin-top:14px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+        <p style="margin:0;font-size:13px;color:var(--muted);">
+          После регистрации модуль появляется в выпадающем списке создания мероприятий на вкладке «Управление».
+        </p>
+        <form method="post" action="/admin/settings/sync-builtin-modules" style="margin:0;">
+          <button type="submit" class="btn btn--primary">Зарегистрировать встроенные модули (Пробник + Сборы + Рейтинг)</button>
+        </form>
+      </div>
+
+      <table style="margin-bottom:16px;">
+        <thead><tr><th>Модуль</th><th>ID</th><th>Версия</th></tr></thead>
+        <tbody>
+          {% for m in modules %}
+            <tr>
+              <td><strong>{{ m.display_name }}</strong></td>
+              <td><code>{{ m.module_id }}</code></td>
+              <td><code>v{{ m.version }}</code></td>
+            </tr>
+          {% else %}
+            <tr><td colspan="3" style="color:var(--muted);">Модули ещё не зарегистрированы.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+
+      <div style="border-top:1px solid var(--border);padding-top:14px;margin-bottom:16px;">
+        <h3 style="margin:0 0 8px;font-size:14px;">Зарегистрировать новый модуль из manifest.yaml</h3>
+        <p style="margin:0 0 10px;font-size:12.5px;color:var(--muted);">
+          Манифест проходит проверку безопасности <code>manifest_gate</code> (запрет доступа к ПДн, строгое пространство имён <code>mod.&lt;module_id&gt;.*</code>).
+          Загрузите файл <code>manifest.yaml</code> или вставьте его текст ниже.
+        </p>
+        <form method="post" action="/admin/settings/modules/register" enctype="multipart/form-data" style="display:flex;flex-direction:column;gap:10px;max-width:740px;">
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px;font-weight:600;">
+            Файл manifest.yaml (опционально, если вставляете текст ниже)
+            <input type="file" name="manifest_file" accept=".yaml,.yml,.txt">
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px;font-weight:600;">
+            Текст manifest.yaml
+            <textarea name="manifest_yaml" rows="8" placeholder="module_id: my_olympiad&#10;version: '1.0.0'&#10;display_name: 'Моя олимпиада'&#10;reads:&#10;  - core.grade&#10;  - core.region&#10;writes:&#10;  - mod.my_olympiad.*&#10;allowed_roles:&#10;  - EVENT_ORGANIZER&#10;  - JURY_CHAIR" style="font-family:monospace;font-size:12px;"></textarea>
+          </label>
+          <div>
+            <button type="submit" class="btn btn--primary">Проверить и зарегистрировать модуль</button>
+          </div>
+        </form>
+      </div>
+
+      <details style="border-top:1px solid var(--border);padding-top:12px;">
+        <summary style="cursor:pointer;font-weight:600;font-size:13.5px;margin-bottom:10px;">
+          Каталог полей (field_registry) и Мастер manifest.yaml
+        </summary>
+        <form hx-post="/admin/manifest-preview" hx-target="#manifest-preview-box" style="margin-top:10px;">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+            <input type="text" name="module_id" value="new_event_2027" placeholder="module_id (snake_case)" required>
+            <input type="text" name="display_name" value="Новое мероприятие 2027" placeholder="Название модуля" required>
+            <button type="submit" class="btn btn--primary">Сгенерировать manifest.yaml</button>
+          </div>
+          <table>
+            <thead><tr><th>Взять в манифест</th><th>Ключ поля</th><th>Владелец</th><th>Тип</th><th>Видимость</th><th>Описание</th></tr></thead>
+            <tbody>
+              {% for f in catalog %}
+                <tr>
+                  <td>
+                    {% if f.visibility == 'public_to_modules' %}
+                      <input type="checkbox" name="selected_fields" value="{{ f.field_key }}" {% if f.field_key in ['core.grade', 'core.region'] %}checked{% endif %}>
+                    {% else %}
+                      <span class="badge b-red">Закрыто</span>
+                    {% endif %}
+                  </td>
+                  <td><code>{{ f.field_key }}</code></td>
+                  <td><code>{{ f.owner_module }}</code></td>
+                  <td>{{ f.data_type }}</td>
+                  <td><span class="badge {% if f.visibility == 'pii_only' %}b-red{% else %}b-core{% endif %}">{{ f.visibility }}</span></td>
+                  <td>{{ f.description }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </form>
+        <div id="manifest-preview-box"></div>
+      </details>
+    </div>
+  </details>
 </div>
 {% endblock %}

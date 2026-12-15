@@ -1,0 +1,120 @@
+{% extends "base.html" %}
+{% block title %}Рейтинг: {{ ev.title }} — {{ site.site_title }}{% endblock %}
+{% block content %}
+{% if msg %}
+  <div class="alert-ok">{{ msg }}</div>
+{% endif %}
+{% if error %}
+  <div class="alert-err">{{ error }}</div>
+{% endif %}
+
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+    <div>
+      <h2 style="margin:0;">Сводный рейтинг: {{ ev.title }}</h2>
+      <div style="font-size:12.5px;color:var(--muted);margin-top:4px;">
+        Итоговая метрика для отбора на сборы: <code>{{ rating_cfg.output_field_key }}</code> ·
+        Участников в рейтинге: <strong>{{ leaderboard|length }}</strong>
+      </div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <a class="btn btn--sm" href="{% if is_admin %}/admin{% else %}/staff/events{% endif %}">← Назад</a>
+      {% if leaderboard %}
+        <a class="btn btn--sm btn--primary" href="/admin/ratings/{{ ev.event_id }}/export.csv">Выгрузить рейтинг (CSV)</a>
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>1. Настройка весов (интерактивная формула)</h2>
+  <p style="font-size:13px;color:var(--muted);margin:0 0 12px;">
+    Укажите вес для каждого проведённого пробника или тура (<code>0</code> — не учитывать, можно дробные числа, например <code>0.5</code> или <code>1.5</code>).
+    После нажатия «Пересчитать и сохранить» итоговые баллы запишутся в базу и сразу появятся в выборе рейтинга для авто-отбора на сборы.
+  </p>
+  <form method="post" action="/admin/ratings/{{ ev.event_id }}/compute">
+    <table>
+      <thead>
+        <tr>
+          <th>Проведённое мероприятие / метрика</th>
+          <th>Участников с баллами</th>
+          <th style="width:160px;">Вес (коэффициент)</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for m in available_metrics %}
+          <tr>
+            <td>
+              <strong>{{ m.label }}</strong><br>
+              <code style="font-size:11px;color:var(--muted);">{{ m.field_key }}</code>
+            </td>
+            <td>{{ m.participants_count }}</td>
+            <td>
+              <input type="hidden" name="metric_keys" value="{{ m.field_key }}">
+              <input type="number" step="0.05" name="weight_{{ m.field_key }}" value="{{ weights_map.get(m.field_key, 0) }}" style="width:120px;">
+            </td>
+          </tr>
+        {% else %}
+          <tr>
+            <td colspan="3" style="color:var(--muted);">
+              Пока нет проведённых пробников или загруженных баллов. Сначала внесите баллы на странице мероприятия или через импорт.
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% if available_metrics and not ev.frozen %}
+      <div style="margin-top:12px;">
+        <button type="submit" class="btn btn--primary">Пересчитать и сохранить рейтинг</button>
+      </div>
+    {% endif %}
+  </form>
+</div>
+
+<div class="card">
+  <h2>2. Таблица лидеров ({{ leaderboard|length }})</h2>
+  {% if active_components %}
+    <p style="font-size:12.5px;color:var(--muted);margin:0 0 10px;">
+      Активная формула:
+      {% for c in active_components %}
+        <span class="badge b-core" style="margin:2px;">{{ c.weight }} × {{ c.label }}</span>{% if not loop.last %} + {% endif %}
+      {% endfor %}
+    </p>
+  {% endif %}
+  <table>
+    <thead>
+      <tr>
+        <th style="width:55px;">#</th>
+        <th>Участник / Код</th>
+        <th>Класс / Регион</th>
+        {% for c in active_components %}
+          <th>{{ c.label }} (×{{ c.weight }})</th>
+        {% endfor %}
+        <th>Итоговый балл</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in leaderboard %}
+        <tr>
+          <td><strong>{{ row.rank }}</strong></td>
+          <td>
+            <strong>{{ row.display_label }}</strong><br>
+            <code style="font-size:11px;color:var(--muted);">{{ row.local_id }}</code>
+          </td>
+          <td>{{ row.grade or "—" }} кл. · {{ row.region or "—" }}</td>
+          {% for c in active_components %}
+            <td>{{ row.components.get(c.field_key, "—") }}</td>
+          {% endfor %}
+          <td><span class="badge b-ok" style="font-size:13px;"><strong>{{ row.total }}</strong></span></td>
+        </tr>
+      {% else %}
+        <tr>
+          <td colspan="{{ 4 + active_components|length }}" style="color:var(--muted);">
+            Рейтинг ещё не рассчитан. Задайте веса выше и нажмите «Пересчитать и сохранить рейтинг».
+          </td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

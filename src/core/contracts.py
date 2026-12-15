@@ -227,6 +227,7 @@ class SubjectPickItem(StrictModel):
     display_label: str
     grade: int | None = None
     region: str | None = None
+    login: str = ""
 
 
 class ManualAddRequest(StrictModel):

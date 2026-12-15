@@ -50,57 +50,61 @@
   {% endif %}
 {% endif %}
 
+{% set fcfg = app.form_config or {'questions': [], 'documents': []} %}
 <div class="card">
   <h2>Анкета участника и комплект документов</h2>
-  <form method="post" action="/me/camps/{{ app.event_id }}/submit" enctype="multipart/form-data" style="display:flex;flex-direction:column;gap:12px;max-width:680px;">
+  <form method="post" action="/me/camps/{{ app.event_id }}/submit" enctype="multipart/form-data" style="display:flex;flex-direction:column;gap:12px;max-width:700px;">
     <input type="hidden" name="action" value="submit">
-    <div class="grid-2">
-      <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
-        Размер футболки
-        <select name="tshirt_size">
-          {% for sz in ['XS', 'S', 'M', 'L', 'XL'] %}
-            <option value="{{ sz }}" {% if app.questionnaire.tshirt_size == sz %}selected{% endif %}>{{ sz }}</option>
-          {% endfor %}
-        </select>
-      </label>
-      <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
-        Особенности питания / аллергии
-        <input type="text" name="dietary_notes" value="{{ app.questionnaire.dietary_notes or '' }}" placeholder="Нет или укажите аллергии" required>
-      </label>
-    </div>
-    <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
-      Экстренный контакт родителя (имя и телефон)
-      <input type="text" name="emergency_contact" value="{{ app.questionnaire.emergency_contact or '' }}" required placeholder="Иванова Мария +7...">
-    </label>
 
-    <div style="border-top:1px solid var(--border);padding-top:12px;">
-      <strong style="font-size:13.5px;display:block;margin-bottom:4px;">Комплект документов (PDF, JPG или PNG, до 10 МБ каждый)</strong>
-      <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">
-        Если документ уже загружен, повторно прикреплять его не нужно — достаточно загрузить только недостающие или исправленные файлы.
-      </p>
+    {% if fcfg.questions %}
       <div class="grid-2">
-        {% for slot_key, input_name, slot_label in [
-          ('passport_scan', 'file_passport', 'Скан паспорта / свидетельства о рождении'),
-          ('school_cert', 'file_school', 'Справка из школы'),
-          ('medical_cert', 'file_medical', 'Медицинская справка (079/у)'),
-          ('parent_consent', 'file_consent', 'Согласие родителя на участие')
-        ] %}
-          {% set d = app.docs.get(slot_key) %}
-          <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
-            <span>
-              {{ slot_label }}
-              {% if d %}
-                <span class="badge b-ok" style="margin-left:4px;">Загружен ✓</span>
-              {% endif %}
-            </span>
-            <input type="file" name="{{ input_name }}" accept=".pdf,.jpg,.jpeg,.png" style="font-size:12.5px;">
-            {% if d is mapping and d.filename %}
-              <span style="font-size:11.5px;color:var(--muted);font-weight:400;">Файл: {{ d.filename }}</span>
+        {% for q in fcfg.questions %}
+          {% set cur_val = app.questionnaire.get(q.key, '') %}
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;{% if q.type == 'textarea' %}grid-column:1 / -1;{% endif %}">
+            <span>{{ q.label }}{% if q.required %} <span style="color:var(--red);">*</span>{% endif %}</span>
+            {% if q.type == 'select' and q.options %}
+              <select name="q_{{ q.key }}" {% if q.required %}required{% endif %}>
+                {% for opt in q.options %}
+                  <option value="{{ opt }}" {% if cur_val == opt %}selected{% endif %}>{{ opt }}</option>
+                {% endfor %}
+              </select>
+            {% elif q.type == 'textarea' %}
+              <textarea name="q_{{ q.key }}" rows="2" placeholder="{{ q.placeholder or '' }}" {% if q.required %}required{% endif %}>{{ cur_val }}</textarea>
+            {% else %}
+              <input type="text" name="q_{{ q.key }}" value="{{ cur_val }}" placeholder="{{ q.placeholder or '' }}" {% if q.required %}required{% endif %}>
             {% endif %}
           </label>
         {% endfor %}
       </div>
-    </div>
+    {% else %}
+      <p style="font-size:13px;color:var(--muted);margin:0;">Дополнительные вопросы анкеты не требуются.</p>
+    {% endif %}
+
+    {% if fcfg.documents %}
+      <div style="border-top:1px solid var(--border);padding-top:12px;">
+        <strong style="font-size:13.5px;display:block;margin-bottom:4px;">Комплект документов (PDF, JPG или PNG, до 10 МБ каждый)</strong>
+        <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">
+          Если документ уже загружен, повторно прикреплять его не нужно — достаточно загрузить только недостающие или исправленные файлы.
+        </p>
+        <div class="grid-2">
+          {% for dspec in fcfg.documents %}
+            {% set d = app.docs.get(dspec.key) %}
+            <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+              <span>
+                {{ dspec.label }}{% if dspec.required %} <span style="color:var(--red);">*</span>{% endif %}
+                {% if d %}
+                  <span class="badge b-ok" style="margin-left:4px;">Загружен ✓</span>
+                {% endif %}
+              </span>
+              <input type="file" name="file_{{ dspec.key }}" accept=".pdf,.jpg,.jpeg,.png" style="font-size:12.5px;">
+              {% if d is mapping and d.filename %}
+                <span style="font-size:11.5px;color:var(--muted);font-weight:400;">Файл: {{ d.filename }}</span>
+              {% endif %}
+            </label>
+          {% endfor %}
+        </div>
+      </div>
+    {% endif %}
 
     <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:6px;">
       <button type="submit" class="btn btn--primary">Отправить анкету и документы на проверку</button>

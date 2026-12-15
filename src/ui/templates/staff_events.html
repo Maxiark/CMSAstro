@@ -34,8 +34,10 @@
           <td>
             {% if ev.module_id == 'camp' %}
               <a class="btn btn--sm btn--primary" href="/admin/camps/{{ ev.event_id }}">Открыть панель сборов</a>
+            {% elif ev.module_id == 'rating' %}
+              <a class="btn btn--sm btn--primary" href="/admin/ratings/{{ ev.event_id }}">Открыть рейтинг</a>
             {% else %}
-              <span style="font-size:12px;color:var(--muted);">Назначено</span>
+              <a class="btn btn--sm btn--primary" href="/admin/events/{{ ev.event_id }}">Открыть мероприятие</a>
             {% endif %}
           </td>
         </tr>

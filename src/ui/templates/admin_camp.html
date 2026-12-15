@@ -33,10 +33,18 @@
 <div class="grid-2">
   <div class="card">
     <h2>1. Авто-отбор по рейтингу / результатам</h2>
-    <form method="post" action="/admin/camps/{{ event.event_id }}/select-rating" style="display:flex;flex-direction:column;gap:10px;">
+    <form hx-post="/admin/camps/{{ event.event_id }}/select-rating/preview" hx-target="#selection-preview-box" style="display:flex;flex-direction:column;gap:10px;">
       <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
-        Метрика рейтинга (field_key)
-        <input type="text" name="metric_key" value="mod.probnik_autumn_2026.score" required>
+        Проведённый рейтинг или пробник (в порядке свежести)
+        {% if rating_metrics %}
+          <select name="metric_key" required>
+            {% for rm in rating_metrics %}
+              <option value="{{ rm.field_key }}">{{ rm.label }}</option>
+            {% endfor %}
+          </select>
+        {% else %}
+          <input type="text" name="metric_key" value="mod.probnik_autumn_2026.score" placeholder="Пока нет загруженных результатов — введите ключ метрики" required>
+        {% endif %}
       </label>
       <div class="grid-2">
         <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
@@ -48,7 +56,10 @@
           <input type="number" name="grade_filter" min="1" max="11" placeholder="Все">
         </label>
       </div>
-      <div><button type="submit" class="btn btn--primary">Отобрать по порогу</button></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <button type="submit" class="btn btn--primary">Показать прошедших по порогу</button>
+        <span style="font-size:12px;color:var(--muted);">Сначала покажем список, затем вы подтвердите набор.</span>
+      </div>
     </form>
   </div>
 
@@ -64,6 +75,22 @@
       <button type="submit" class="btn">Напомнить неответившим</button>
     </form>
   </div>
+</div>
+
+<div id="selection-preview-box"></div>
+
+<div class="card">
+  <h2>Ручной поиск и добавление участника на эти сборы</h2>
+  <p style="margin:0 0 10px;font-size:13px;color:var(--muted);">
+    Поиск работает по ФИО, логину, региону или классу. После добавления обновите страницу, чтобы увидеть участника в таблице ниже.
+  </p>
+  <input type="text" name="q" placeholder="Введите фамилию, имя, логин или регион..."
+    style="width:100%;max-width:460px;"
+    hx-get="/admin/search?fixed_event_id={{ event.event_id }}"
+    hx-trigger="keyup changed delay:400ms, load"
+    hx-target="#camp-search-results">
+  <div id="manual-add-status" style="margin-top:8px;font-size:13px;color:var(--green);font-weight:600;"></div>
+  <div id="camp-search-results" style="margin-top:10px;"></div>
 </div>
 
 <div class="card">
@@ -95,18 +122,25 @@
           </td>
           <td style="font-size:12px;">
             {% if a.questionnaire %}
-              <div>Футболка: <strong>{{ a.questionnaire.tshirt_size or "—" }}</strong> · Питание: {{ a.questionnaire.dietary_notes or "—" }}</div>
+              <div style="margin-bottom:4px;">
+                {% for q in form_config.questions %}
+                  {% set val = a.questionnaire.get(q.key) %}
+                  {% if val %}
+                    <div><span style="color:var(--muted);">{{ q.label }}:</span> <strong>{{ val }}</strong></div>
+                  {% endif %}
+                {% endfor %}
+              </div>
             {% endif %}
             {% if a.docs %}
               <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:3px;">
-                {% for slot_key, slot_title in [('passport_scan', 'Паспорт'), ('school_cert', 'Школа'), ('medical_cert', 'Медсправка'), ('parent_consent', 'Согласие')] %}
-                  {% set d = a.docs.get(slot_key) %}
+                {% for dspec in form_config.documents %}
+                  {% set d = a.docs.get(dspec.key) %}
                   {% if d is mapping and d.file_id %}
-                    <a class="badge b-ok" style="text-decoration:none;" href="/admin/camps/{{ event.event_id }}/files/{{ d.file_id }}" target="_blank" rel="noopener" title="{{ d.filename or slot_title }}">{{ slot_title }} ↗</a>
+                    <a class="badge b-ok" style="text-decoration:none;" href="/admin/camps/{{ event.event_id }}/files/{{ d.file_id }}" target="_blank" rel="noopener" title="{{ d.filename or dspec.label }}">{{ dspec.label }} ↗</a>
                   {% elif d %}
-                    <span class="badge b-ok">{{ slot_title }} ✓</span>
+                    <span class="badge b-ok">{{ dspec.label }} ✓</span>
                   {% else %}
-                    <span class="badge b-muted">{{ slot_title }} —</span>
+                    <span class="badge b-muted">{{ dspec.label }} —</span>
                   {% endif %}
                 {% endfor %}
               </div>
@@ -205,6 +239,71 @@
     </div>
     <div><button type="submit" class="btn btn--primary">Сохранить памятку</button></div>
   </form>
+</div>
+
+<div class="card">
+  <details>
+    <summary style="cursor:pointer;font-weight:700;font-size:16px;">Настройка анкеты и списка документов этих сборов ({{ form_config.questions|length }} полей, {{ form_config.documents|length }} док.)</summary>
+    <div class="grid-2" style="margin-top:14px;">
+      <div>
+        <h3 style="margin:0 0 8px;font-size:14px;">Поля анкеты участника</h3>
+        <form method="post" action="/admin/camps/{{ event.event_id }}/form-config/add-question" style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px;">
+          <input type="text" name="label" placeholder="Название поля (напр. Номер рейса / поезда)" required>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <select name="field_type">
+              <option value="text">Строка текста</option>
+              <option value="textarea">Многострочный текст</option>
+              <option value="select">Выбор из списка</option>
+            </select>
+            <input type="text" name="options_csv" placeholder="Варианты через запятую (для списка)" style="flex:1;min-width:150px;">
+            <label style="font-size:12px;"><input type="checkbox" name="required" value="1" checked> Обязат.</label>
+            <button type="submit" class="btn btn--sm btn--primary">+ Поле</button>
+          </div>
+        </form>
+        <table>
+          <thead><tr><th>Поле</th><th>Тип</th><th></th></tr></thead>
+          <tbody>
+            {% for q in form_config.questions %}
+              <tr>
+                <td><strong>{{ q.label }}</strong>{% if q.required %} <span class="badge b-warn">*</span>{% endif %}</td>
+                <td>{{ q.type }}</td>
+                <td>
+                  <form method="post" action="/admin/camps/{{ event.event_id }}/form-config/remove-question" style="margin:0;">
+                    <input type="hidden" name="field_key" value="{{ q.key }}">
+                    <button type="submit" class="btn btn--sm btn--danger">Удалить</button>
+                  </form>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <div>
+        <h3 style="margin:0 0 8px;font-size:14px;">Требуемые документы (загрузка файлов)</h3>
+        <form method="post" action="/admin/camps/{{ event.event_id }}/form-config/add-document" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;align-items:center;">
+          <input type="text" name="label" placeholder="Название документа (напр. Полис ОМС)" required style="flex:1;min-width:180px;">
+          <label style="font-size:12px;"><input type="checkbox" name="required" value="1" checked> Обязат.</label>
+          <button type="submit" class="btn btn--sm btn--primary">+ Документ</button>
+        </form>
+        <table>
+          <thead><tr><th>Документ</th><th></th></tr></thead>
+          <tbody>
+            {% for dspec in form_config.documents %}
+              <tr>
+                <td><strong>{{ dspec.label }}</strong>{% if dspec.required %} <span class="badge b-warn">*</span>{% endif %}</td>
+                <td>
+                  <form method="post" action="/admin/camps/{{ event.event_id }}/form-config/remove-document" style="margin:0;">
+                    <input type="hidden" name="doc_key" value="{{ dspec.key }}">
+                    <button type="submit" class="btn btn--sm btn--danger">Удалить</button>
+                  </form>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </details>
 </div>
 
 <div class="card">

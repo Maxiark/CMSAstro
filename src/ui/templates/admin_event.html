@@ -1,0 +1,157 @@
+{% extends "base.html" %}
+{% block title %}{{ ev.title }} — {{ site.site_title }}{% endblock %}
+{% block content %}
+{% if msg %}
+  <div class="alert-ok">{{ msg }}</div>
+{% endif %}
+{% if error %}
+  <div class="alert-err">{{ error }}</div>
+{% endif %}
+
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+    <div>
+      <h2 style="margin:0;">{{ ev.title }}</h2>
+      <div style="font-size:12.5px;color:var(--muted);margin-top:4px;">
+        Модуль: <code>{{ ev.module_id }} v{{ ev.module_version }}</code> ·
+        Статус: <span class="badge {% if ev.frozen %}b-red{% else %}b-ok{% endif %}">{{ ev.status }}</span> ·
+        Участников: <strong>{{ participants|length }}</strong>
+      </div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <a class="btn btn--sm" href="{% if is_admin %}/admin{% else %}/staff/events{% endif %}">← Назад</a>
+      {% if is_admin %}
+        <a class="btn btn--sm" href="/admin/import">Общий импорт CSV/XLSX</a>
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+{% if not ev.frozen %}
+<div class="grid-2" style="margin-bottom:16px;">
+  <div class="card" style="margin-bottom:0;">
+    <h2>1. Добавить участника вручную</h2>
+    <p style="font-size:12.5px;color:var(--muted);margin:0 0 8px;">
+      Поиск работает по ФИО, логину, классу или региону. Участник сразу получит локальный код в этом мероприятии.
+    </p>
+    <input type="search" name="q" placeholder="Начните вводить ФИО, логин или регион..."
+           hx-get="/admin/search"
+           hx-vals='{"fixed_event_id": "{{ ev.event_id }}"}'
+           hx-trigger="keyup changed delay:250ms, search"
+           hx-target="#event-search-results"
+           style="width:100%;">
+    <div id="manual-add-status" style="margin-top:8px;"></div>
+    <div id="event-search-results" style="margin-top:8px;"></div>
+  </div>
+
+  <div class="card" style="margin-bottom:0;">
+    <h2>2. Загрузить ведомость баллов (CSV / XLSX)</h2>
+    <p style="font-size:12.5px;color:var(--muted);margin:0 0 8px;">
+      Файл автоматически привязывается к «<strong>{{ ev.title }}</strong>». Колонки: <code>login</code> (или <code>local_id</code> / <code>full_name</code>) и <code>score</code>.
+    </p>
+    <form method="post" action="/admin/events/{{ ev.event_id }}/import-scores" enctype="multipart/form-data" style="display:flex;flex-direction:column;gap:8px;">
+      <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px;font-weight:600;">
+        Название метрики / тура (для рейтингов и отбора на сборы)
+        <input type="text" name="metric_suffix" value="score" placeholder="Например: score или tour_1" required>
+      </label>
+      <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px;font-weight:600;">
+        Файл ведомости (.csv или .xlsx)
+        <input type="file" name="file" accept=".csv,.xlsx" required>
+      </label>
+      <div>
+        <button type="submit" class="btn btn--primary">Загрузить баллы в это мероприятие</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endif %}
+
+<div class="card">
+  <h2>3. Участники и результаты ({{ participants|length }})</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Участник / Код</th>
+        <th>Класс / Регион</th>
+        <th>Записанные баллы</th>
+        {% if not ev.frozen %}<th>Выставить / обновить балл</th>{% endif %}
+      </tr>
+    </thead>
+    <tbody>
+      {% for p in participants %}
+        <tr>
+          <td>
+            <strong>{{ p.display_label }}</strong><br>
+            <code style="font-size:11px;color:var(--muted);">{{ p.local_id }}</code>
+          </td>
+          <td>{{ p.grade or "—" }} кл. · {{ p.region or "—" }}</td>
+          <td>
+            {% if p.scores %}
+              {% for fk, val in p.scores.items() %}
+                <span class="badge b-ok" style="margin:2px;">{{ fk.split('.')[-1] }}: <strong>{{ val }}</strong></span>
+              {% endfor %}
+            {% else %}
+              <span style="color:var(--muted);font-size:12px;">Баллы не выставлены</span>
+            {% endif %}
+          </td>
+          {% if not ev.frozen %}
+            <td>
+              <form method="post" action="/admin/events/{{ ev.event_id }}/record-score" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:0;">
+                <input type="hidden" name="local_id" value="{{ p.local_id }}">
+                <input type="text" name="field_key" value="{{ default_field_key }}" placeholder="score" style="width:120px;padding:4px 6px;font-size:12px;">
+                <input type="number" step="0.1" name="score" value="{{ p.primary_score if p.primary_score is not none else '' }}" placeholder="Балл" required style="width:85px;padding:4px 6px;font-size:12px;">
+                <button type="submit" class="btn btn--sm btn--primary">Сохранить</button>
+              </form>
+            </td>
+          {% endif %}
+        </tr>
+      {% else %}
+        <tr>
+          <td colspan="4" style="color:var(--muted);">Участников пока нет. Добавьте вручную выше или загрузите ведомость CSV/XLSX.</td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>4. Преподаватели, организаторы и жюри ({{ staff|length }})</h2>
+  {% if is_admin %}
+    <form method="post" action="/admin/events/{{ ev.event_id }}/staff/add" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
+      <select name="user_id" required style="min-width:220px;">
+        {% for u in all_users %}
+          <option value="{{ u.user_id }}">{{ u.login }} ({{ u.role }})</option>
+        {% endfor %}
+      </select>
+      <select name="role_code">
+        {% for rc in event_staff_roles %}
+          <option value="{{ rc }}">{{ role_labels.get(rc, rc) }}</option>
+        {% endfor %}
+      </select>
+      <button type="submit" class="btn btn--primary">Назначить на мероприятие</button>
+    </form>
+  {% endif %}
+  <table>
+    <thead><tr><th>Сотрудник</th><th>Роль</th>{% if is_admin %}<th>Действие</th>{% endif %}</tr></thead>
+    <tbody>
+      {% for st in staff %}
+        <tr>
+          <td><strong>{{ st.login }}</strong></td>
+          <td><span class="badge b-core">{{ role_labels.get(st.role_code, st.role_code) }}</span></td>
+          {% if is_admin %}
+            <td>
+              <form method="post" action="/admin/events/{{ ev.event_id }}/staff/remove" style="margin:0;">
+                <input type="hidden" name="user_id" value="{{ st.user_id }}">
+                <input type="hidden" name="role_code" value="{{ st.role_code }}">
+                <button type="submit" class="btn btn--sm btn--danger">Снять</button>
+              </form>
+            </td>
+          {% endif %}
+        </tr>
+      {% else %}
+        <tr><td colspan="3" style="color:var(--muted);">Сотрудники пока не назначены.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}
