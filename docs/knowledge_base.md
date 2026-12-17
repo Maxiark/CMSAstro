@@ -13,7 +13,8 @@ Layer 1: Minimal Core (Auth, Manifest Gate, gid<->local_id, SQL Gate, Log Port).
 ## `src/core/app.py`
 FastAPI entrypoint for Minimal Core (9 narrow endpoints + Log Port).
 
-- **`create_app(store: CoreStore | None, log_port: LogPortEmitter | None, start_tcp_log_port: bool, cookie_secure: bool, cookie_domain: str | None) -> FastAPI`** — Assemble Minimal Core FastAPI app with explicit dependencies (testable without Postgres).
+- **`sync_builtin_modules(store: CoreStore, modules_dir: Path | None) -> int`** — Idempotently register all built-in module manifests from src/modules/*/manifest.yaml.
+- **`create_app(store: CoreStore | None, log_port: LogPortEmitter | None, start_tcp_log_port: bool, cookie_secure: bool, cookie_domain: str | None, auto_sync_builtin_modules: bool | None) -> FastAPI`** — Assemble Minimal Core FastAPI app with explicit dependencies (testable without Postgres).
 
 ## `src/core/cli.py`
 SSH-only Admin CLI for bootstrapping ADMIN user, registering modules, and offline DB export.
@@ -150,6 +151,20 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `get_field_descriptions(self) -> dict[str, str]` — Return mapping of field_key -> human-readable Russian description from core.field_registry.
   - `list_available_rating_metrics(self) -> list[dict[str, Any]]` — List conducted numeric rating/score metrics ordered by recency with human-readable labels.
   - `preview_camp_by_rating(self, session_id: UUID, event_id: UUID, metric_key: str, min_score: float, grade_filter: int | None, pii_cipher: Any) -> list[dict[str, Any]]` — Preview candidates meeting metric_key >= min_score (excluding already added) with stable pick_uid.
+  - `get_camp_headcount(self, event_id: UUID, pii_cipher: Any) -> dict[str, Any]` — Compute current on-site headcount (students + staff) and day-by-day meal forecast.
+  - `update_camp_headcount_dates(self, event_id: UUID, start_date: str, end_date: str) -> bool` — Set forecast date window for camp headcount/meals.
+  - `update_camp_headcount_person(self, event_id: UUID, kind: str, person_key: str, payload: dict[str, Any]) -> bool` — Update arrival/departure schedule, on-site status, and dietary note for a student or staff member.
+  - `get_camp_sheet(self, event_id: UUID, pii_cipher: Any) -> dict[str, Any]` — Return camp spreadsheet columns and participant rows with cells.
+  - `add_camp_sheet_column(self, event_id: UUID, col_key: str, label: str, col_type: str, visible_to_student: bool) -> dict[str, Any] | None` — Add a custom column to the camp sheet.
+  - `remove_camp_sheet_column(self, event_id: UUID, col_key: str) -> bool` — Remove a custom column from the camp sheet.
+  - `set_camp_sheet_cell(self, event_id: UUID, local_id: str, col_key: str, raw_value: str) -> dict[str, Any] | None` — Update a single cell in the camp sheet (and sync numeric cells to core.facts).
+  - `bulk_import_camp_sheet(self, event_id: UUID, rows: list[dict[str, str]], pii_cipher: Any) -> dict[str, Any]` — Import pasted TSV/CSV or uploaded table rows into the camp sheet by FIO, login, or local_id.
+  - `get_my_camp_sheet_visible(self, event_id: UUID, gid: UUID) -> list[dict[str, Any]]` — Return student-visible camp sheet column/value pairs for a participant.
+  - `list_camp_announcements(self, event_id: UUID) -> list[dict[str, Any]]` — List announcements for a camp event (pinned first, newest first).
+  - `publish_camp_announcement(self, event_id: UUID, title: str, body: str, pinned: bool, audience: str, author_login: str, notify: bool, portal_url: str) -> dict[str, Any] | None` — Publish an announcement in camp config_json and optionally enqueue delivery_tickets.
+  - `toggle_pin_camp_announcement(self, event_id: UUID, ann_id: str) -> bool` — Toggle pinned flag on a camp announcement.
+  - `delete_camp_announcement(self, event_id: UUID, ann_id: str) -> bool` — Delete a camp announcement by ID.
+  - `list_my_camp_announcements(self, gid: UUID, event_id: UUID | None) -> list[dict[str, Any]]` — List camp announcements visible to a specific student based on their camp application status.
   - `get_camp_form_config(self, event_id: UUID) -> dict[str, Any]` — Return customizable questionnaire fields & required documents for a camp event.
   - `update_camp_form_config(self, event_id: UUID, form_config: dict[str, Any]) -> dict[str, Any] | None` — Persist customized questionnaire fields & document slots in core.events.config_json['form_schema'].
   - `list_event_participants(self, event_id: UUID, pii_cipher: Any) -> list[dict[str, Any]]` — List all participants enrolled in any event with their recorded facts/scores.
@@ -227,6 +242,20 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `get_field_descriptions(self) -> dict[str, str]` — Return field_key -> description map from core.field_registry.
   - `list_available_rating_metrics(self) -> list[dict[str, Any]]` — List conducted numeric metrics ordered by recency with human-readable labels.
   - `preview_camp_by_rating(self, session_id: UUID, event_id: UUID, metric_key: str, min_score: float, grade_filter: int | None, pii_cipher: Any) -> list[dict[str, Any]]` — Preview candidates meeting metric_key >= min_score (excluding existing camp members).
+  - `get_camp_headcount(self, event_id: UUID, pii_cipher: Any) -> dict[str, Any]` — Compute on-site headcount (students + staff) and day-by-day meal forecast.
+  - `update_camp_headcount_dates(self, event_id: UUID, start_date: str, end_date: str) -> bool` — Update forecast start/end dates for camp headcount and meals.
+  - `update_camp_headcount_person(self, event_id: UUID, kind: str, person_key: str, payload: dict[str, Any]) -> bool` — Update arrival/departure schedule, on-site flag, and dietary note for a person.
+  - `get_camp_sheet(self, event_id: UUID, pii_cipher: Any) -> dict[str, Any]` — Return camp spreadsheet columns and participant rows with cell values.
+  - `add_camp_sheet_column(self, event_id: UUID, col_key: str, label: str, col_type: str, visible_to_student: bool) -> dict[str, Any] | None` — Add a custom column to the camp spreadsheet schema.
+  - `remove_camp_sheet_column(self, event_id: UUID, col_key: str) -> bool` — Remove a custom column from the camp spreadsheet schema.
+  - `set_camp_sheet_cell(self, event_id: UUID, local_id: str, col_key: str, raw_value: str) -> dict[str, Any] | None` — Set a cell in the camp spreadsheet and sync numeric columns to core.facts.
+  - `bulk_import_camp_sheet(self, event_id: UUID, rows: list[dict[str, str]], pii_cipher: Any) -> dict[str, Any]` — Bulk-import pasted TSV/CSV or table rows into the camp spreadsheet.
+  - `get_my_camp_sheet_visible(self, event_id: UUID, gid: UUID) -> list[dict[str, Any]]` — Return student-visible camp spreadsheet columns and values.
+  - `list_camp_announcements(self, event_id: UUID) -> list[dict[str, Any]]` — List camp announcements sorted by pinned flag and timestamp.
+  - `publish_camp_announcement(self, event_id: UUID, title: str, body: str, pinned: bool, audience: str, author_login: str, notify: bool, portal_url: str) -> dict[str, Any] | None` — Publish a camp announcement and optionally enqueue delivery tickets.
+  - `toggle_pin_camp_announcement(self, event_id: UUID, ann_id: str) -> bool` — Toggle pinned status on a camp announcement.
+  - `delete_camp_announcement(self, event_id: UUID, ann_id: str) -> bool` — Delete a camp announcement by ID.
+  - `list_my_camp_announcements(self, gid: UUID, event_id: UUID | None) -> list[dict[str, Any]]` — List camp announcements visible to a student by their application status.
   - `get_camp_form_config(self, event_id: UUID) -> dict[str, Any]` — Read customizable camp form_schema from core.events.config_json.
   - `update_camp_form_config(self, event_id: UUID, form_config: dict[str, Any]) -> dict[str, Any] | None` — Persist customized camp form_schema in core.events.config_json.
   - `list_event_participants(self, event_id: UUID, pii_cipher: Any) -> list[dict[str, Any]]` — List all participants enrolled in any event (via id_map) with their recorded facts/scores.
@@ -302,6 +331,20 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `get_field_descriptions(self) -> dict[str, str]` — Return field_key -> description map from in-memory field_registry.
   - `list_available_rating_metrics(self) -> list[dict[str, Any]]` — List conducted numeric metrics in memory ordered newest first.
   - `preview_camp_by_rating(self, session_id: UUID, event_id: UUID, metric_key: str, min_score: float, grade_filter: int | None, pii_cipher: Any) -> list[dict[str, Any]]` — Preview in-memory candidates meeting metric_key >= min_score.
+  - `get_camp_headcount(self, event_id: UUID, pii_cipher: Any) -> dict[str, Any]` — Compute on-site headcount (students + staff) and day-by-day meal forecast.
+  - `update_camp_headcount_dates(self, event_id: UUID, start_date: str, end_date: str) -> bool` — Update forecast start/end dates for camp headcount and meals.
+  - `update_camp_headcount_person(self, event_id: UUID, kind: str, person_key: str, payload: dict[str, Any]) -> bool` — Update arrival/departure schedule, on-site flag, and dietary note for a person.
+  - `get_camp_sheet(self, event_id: UUID, pii_cipher: Any) -> dict[str, Any]` — Return camp spreadsheet columns and participant rows with cell values.
+  - `add_camp_sheet_column(self, event_id: UUID, col_key: str, label: str, col_type: str, visible_to_student: bool) -> dict[str, Any] | None` — Add a custom column to the camp spreadsheet schema.
+  - `remove_camp_sheet_column(self, event_id: UUID, col_key: str) -> bool` — Remove a custom column from the camp spreadsheet schema.
+  - `set_camp_sheet_cell(self, event_id: UUID, local_id: str, col_key: str, raw_value: str) -> dict[str, Any] | None` — Set a cell in the camp spreadsheet and sync numeric columns to core.facts.
+  - `bulk_import_camp_sheet(self, event_id: UUID, rows: list[dict[str, str]], pii_cipher: Any) -> dict[str, Any]` — Bulk-import pasted TSV/CSV or table rows into the camp spreadsheet.
+  - `get_my_camp_sheet_visible(self, event_id: UUID, gid: UUID) -> list[dict[str, Any]]` — Return student-visible camp spreadsheet columns and values.
+  - `list_camp_announcements(self, event_id: UUID) -> list[dict[str, Any]]` — List camp announcements sorted by pinned flag and timestamp.
+  - `publish_camp_announcement(self, event_id: UUID, title: str, body: str, pinned: bool, audience: str, author_login: str, notify: bool, portal_url: str) -> dict[str, Any] | None` — Publish a camp announcement and optionally enqueue delivery tickets.
+  - `toggle_pin_camp_announcement(self, event_id: UUID, ann_id: str) -> bool` — Toggle pinned status on a camp announcement.
+  - `delete_camp_announcement(self, event_id: UUID, ann_id: str) -> bool` — Delete a camp announcement by ID.
+  - `list_my_camp_announcements(self, gid: UUID, event_id: UUID | None) -> list[dict[str, Any]]` — List camp announcements visible to a student by their application status.
   - `get_camp_form_config(self, event_id: UUID) -> dict[str, Any]` — Read customizable camp form_schema from in-memory event config_json.
   - `update_camp_form_config(self, event_id: UUID, form_config: dict[str, Any]) -> dict[str, Any] | None` — Persist customized camp form_schema in memory.
   - `list_event_participants(self, event_id: UUID, pii_cipher: Any) -> list[dict[str, Any]]` — List all participants enrolled in any event (in-memory) with their recorded facts/scores.

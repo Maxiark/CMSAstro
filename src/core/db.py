@@ -2478,6 +2478,7 @@ class PostgresCoreStore:
             return candidates
 
     async def get_camp_headcount(self, event_id: UUID, pii_cipher: Any = None) -> dict[str, Any]:
+        """Compute on-site headcount (students + staff) and day-by-day meal forecast."""
         apps = await self.list_camp_applications(event_id, pii_cipher=pii_cipher)
         staff_rows = await self.list_event_staff(event_id)
         async with self._pool.acquire() as conn:
@@ -2486,6 +2487,7 @@ class PostgresCoreStore:
         return _build_headcount_report(cfg, apps, staff_rows)
 
     async def update_camp_headcount_dates(self, event_id: UUID, start_date: str, end_date: str) -> bool:
+        """Update forecast start/end dates for camp headcount and meals."""
         async with self._pool.acquire() as conn:
             raw = await conn.fetchval("SELECT config_json FROM core.events WHERE event_id = $1", event_id)
             if raw is None:
@@ -2505,6 +2507,7 @@ class PostgresCoreStore:
     async def update_camp_headcount_person(
         self, event_id: UUID, kind: str, person_key: str, payload: dict[str, Any]
     ) -> bool:
+        """Update arrival/departure schedule, on-site flag, and dietary note for a person."""
         if kind == "student" and payload.get("status") in {"CONFIRMED", "CHECKED_IN", "DEPARTED", "DECLINED"}:
             await self.set_camp_operational_status(event_id, person_key, str(payload["status"]), "")
         async with self._pool.acquire() as conn:
@@ -2537,6 +2540,7 @@ class PostgresCoreStore:
         return True
 
     async def get_camp_sheet(self, event_id: UUID, pii_cipher: Any = None) -> dict[str, Any]:
+        """Return camp spreadsheet columns and participant rows with cell values."""
         apps = await self.list_camp_applications(event_id, pii_cipher=pii_cipher)
         async with self._pool.acquire() as conn:
             raw = await conn.fetchval("SELECT config_json FROM core.events WHERE event_id = $1", event_id)
@@ -2563,6 +2567,7 @@ class PostgresCoreStore:
     async def add_camp_sheet_column(
         self, event_id: UUID, col_key: str, label: str, col_type: str, visible_to_student: bool
     ) -> dict[str, Any] | None:
+        """Add a custom column to the camp spreadsheet schema."""
         ctype = col_type if col_type in {"text", "number"} else "text"
         async with self._pool.acquire() as conn:
             row = await conn.fetchrow("SELECT title, config_json FROM core.events WHERE event_id = $1", event_id)
@@ -2588,6 +2593,7 @@ class PostgresCoreStore:
         return col
 
     async def remove_camp_sheet_column(self, event_id: UUID, col_key: str) -> bool:
+        """Remove a custom column from the camp spreadsheet schema."""
         async with self._pool.acquire() as conn:
             raw = await conn.fetchval("SELECT config_json FROM core.events WHERE event_id = $1", event_id)
             if raw is None:
@@ -2608,6 +2614,7 @@ class PostgresCoreStore:
     async def set_camp_sheet_cell(
         self, event_id: UUID, local_id: str, col_key: str, raw_value: str
     ) -> dict[str, Any] | None:
+        """Set a cell in the camp spreadsheet and sync numeric columns to core.facts."""
         async with self._pool.acquire() as conn:
             ev = await conn.fetchrow("SELECT title, config_json FROM core.events WHERE event_id = $1", event_id)
             if ev is None:
@@ -2669,6 +2676,7 @@ class PostgresCoreStore:
     async def bulk_import_camp_sheet(
         self, event_id: UUID, rows: list[dict[str, str]], pii_cipher: Any = None
     ) -> dict[str, Any]:
+        """Bulk-import pasted TSV/CSV or table rows into the camp spreadsheet."""
         sheet = await self.get_camp_sheet(event_id, pii_cipher=pii_cipher)
         by_lid = {r["local_id"].strip().lower(): r["local_id"] for r in sheet["rows"]}
         by_login = {r["login"].strip().lower(): r["local_id"] for r in sheet["rows"] if r["login"]}
@@ -2746,6 +2754,7 @@ class PostgresCoreStore:
         }
 
     async def get_my_camp_sheet_visible(self, event_id: UUID, gid: UUID) -> list[dict[str, Any]]:
+        """Return student-visible camp spreadsheet columns and values."""
         async with self._pool.acquire() as conn:
             lid = await conn.fetchval(
                 "SELECT local_id FROM core.id_map WHERE event_id = $1 AND gid = $2",
@@ -2768,6 +2777,7 @@ class PostgresCoreStore:
         return out
 
     async def list_camp_announcements(self, event_id: UUID) -> list[dict[str, Any]]:
+        """List camp announcements sorted by pinned flag and timestamp."""
         async with self._pool.acquire() as conn:
             raw = await conn.fetchval("SELECT config_json FROM core.events WHERE event_id = $1", event_id)
         cfg = json.loads(raw) if isinstance(raw, str) else (raw if isinstance(raw, dict) else {})
@@ -2784,6 +2794,7 @@ class PostgresCoreStore:
         notify: bool,
         portal_url: str,
     ) -> dict[str, Any] | None:
+        """Publish a camp announcement and optionally enqueue delivery tickets."""
         aud = audience if audience in CAMP_ANNOUNCEMENT_AUDIENCE_STATUSES else "confirmed_and_checked_in"
         statuses = sorted(CAMP_ANNOUNCEMENT_AUDIENCE_STATUSES[aud])
         ann_id = str(uuid4())
@@ -2837,6 +2848,7 @@ class PostgresCoreStore:
         return item
 
     async def toggle_pin_camp_announcement(self, event_id: UUID, ann_id: str) -> bool:
+        """Toggle pinned status on a camp announcement."""
         async with self._pool.acquire() as conn:
             raw = await conn.fetchval("SELECT config_json FROM core.events WHERE event_id = $1", event_id)
             if raw is None:
@@ -2859,6 +2871,7 @@ class PostgresCoreStore:
             return changed
 
     async def delete_camp_announcement(self, event_id: UUID, ann_id: str) -> bool:
+        """Delete a camp announcement by ID."""
         async with self._pool.acquire() as conn:
             raw = await conn.fetchval("SELECT config_json FROM core.events WHERE event_id = $1", event_id)
             if raw is None:
@@ -2877,6 +2890,7 @@ class PostgresCoreStore:
             return True
 
     async def list_my_camp_announcements(self, gid: UUID, event_id: UUID | None = None) -> list[dict[str, Any]]:
+        """List camp announcements visible to a student by their application status."""
         async with self._pool.acquire() as conn:
             if event_id is not None:
                 rows = await conn.fetch(
@@ -4421,6 +4435,7 @@ class InMemoryCoreStore:
         return candidates
 
     async def get_camp_headcount(self, event_id: UUID, pii_cipher: Any = None) -> dict[str, Any]:
+        """Compute on-site headcount (students + staff) and day-by-day meal forecast."""
         apps = await self.list_camp_applications(event_id, pii_cipher=pii_cipher)
         staff_rows = await self.list_event_staff(event_id)
         ev = self.events.get(event_id) or {}
@@ -4428,6 +4443,7 @@ class InMemoryCoreStore:
         return _build_headcount_report(cfg, apps, staff_rows)
 
     async def update_camp_headcount_dates(self, event_id: UUID, start_date: str, end_date: str) -> bool:
+        """Update forecast start/end dates for camp headcount and meals."""
         ev = self.events.get(event_id)
         if not ev:
             return False
@@ -4442,6 +4458,7 @@ class InMemoryCoreStore:
     async def update_camp_headcount_person(
         self, event_id: UUID, kind: str, person_key: str, payload: dict[str, Any]
     ) -> bool:
+        """Update arrival/departure schedule, on-site flag, and dietary note for a person."""
         ev = self.events.get(event_id)
         if not ev:
             return False
@@ -4469,6 +4486,7 @@ class InMemoryCoreStore:
         return True
 
     async def get_camp_sheet(self, event_id: UUID, pii_cipher: Any = None) -> dict[str, Any]:
+        """Return camp spreadsheet columns and participant rows with cell values."""
         apps = await self.list_camp_applications(event_id, pii_cipher=pii_cipher)
         ev = self.events.get(event_id) or {}
         cfg = ev.get("config_json") or {}
@@ -4494,6 +4512,7 @@ class InMemoryCoreStore:
     async def add_camp_sheet_column(
         self, event_id: UUID, col_key: str, label: str, col_type: str, visible_to_student: bool
     ) -> dict[str, Any] | None:
+        """Add a custom column to the camp spreadsheet schema."""
         ev = self.events.get(event_id)
         if not ev:
             return None
@@ -4513,6 +4532,7 @@ class InMemoryCoreStore:
         return col
 
     async def remove_camp_sheet_column(self, event_id: UUID, col_key: str) -> bool:
+        """Remove a custom column from the camp spreadsheet schema."""
         ev = self.events.get(event_id)
         if not ev:
             return False
@@ -4528,6 +4548,7 @@ class InMemoryCoreStore:
     async def set_camp_sheet_cell(
         self, event_id: UUID, local_id: str, col_key: str, raw_value: str
     ) -> dict[str, Any] | None:
+        """Set a cell in the camp spreadsheet and sync numeric columns to core.facts."""
         ev = self.events.get(event_id)
         if not ev:
             return None
@@ -4579,6 +4600,7 @@ class InMemoryCoreStore:
     async def bulk_import_camp_sheet(
         self, event_id: UUID, rows: list[dict[str, str]], pii_cipher: Any = None
     ) -> dict[str, Any]:
+        """Bulk-import pasted TSV/CSV or table rows into the camp spreadsheet."""
         sheet = await self.get_camp_sheet(event_id, pii_cipher=pii_cipher)
         by_lid = {r["local_id"].strip().lower(): r["local_id"] for r in sheet["rows"]}
         by_login = {r["login"].strip().lower(): r["local_id"] for r in sheet["rows"] if r["login"]}
@@ -4656,6 +4678,7 @@ class InMemoryCoreStore:
         }
 
     async def get_my_camp_sheet_visible(self, event_id: UUID, gid: UUID) -> list[dict[str, Any]]:
+        """Return student-visible camp spreadsheet columns and values."""
         lid = self.rev_id_map.get((event_id, gid))
         if not lid:
             return []
@@ -4673,6 +4696,7 @@ class InMemoryCoreStore:
         return out
 
     async def list_camp_announcements(self, event_id: UUID) -> list[dict[str, Any]]:
+        """List camp announcements sorted by pinned flag and timestamp."""
         ev = self.events.get(event_id)
         if not ev:
             return []
@@ -4690,6 +4714,7 @@ class InMemoryCoreStore:
         notify: bool,
         portal_url: str,
     ) -> dict[str, Any] | None:
+        """Publish a camp announcement and optionally enqueue delivery tickets."""
         ev = self.events.get(event_id)
         if not ev:
             return None
@@ -4733,6 +4758,7 @@ class InMemoryCoreStore:
         return item
 
     async def toggle_pin_camp_announcement(self, event_id: UUID, ann_id: str) -> bool:
+        """Toggle pinned status on a camp announcement."""
         ev = self.events.get(event_id)
         if not ev:
             return False
@@ -4747,6 +4773,7 @@ class InMemoryCoreStore:
         return False
 
     async def delete_camp_announcement(self, event_id: UUID, ann_id: str) -> bool:
+        """Delete a camp announcement by ID."""
         ev = self.events.get(event_id)
         if not ev:
             return False
@@ -4760,6 +4787,7 @@ class InMemoryCoreStore:
         return True
 
     async def list_my_camp_announcements(self, gid: UUID, event_id: UUID | None = None) -> list[dict[str, Any]]:
+        """List camp announcements visible to a student by their application status."""
         out: list[dict[str, Any]] = []
         for (eid, g), app in self.camp_applications.items():
             if g != gid:
