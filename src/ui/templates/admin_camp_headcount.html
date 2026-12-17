@@ -1,0 +1,208 @@
+{% extends "base.html" %}
+{% block title %}На базе и питание: {{ event.title }} — {{ site.site_title }}{% endblock %}
+{% block content %}
+{% if msg %}
+  <div class="alert-ok">{{ msg }}</div>
+{% endif %}
+
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+    <div>
+      <h2 style="margin:0;">На базе и питание: {{ event.title }}</h2>
+      <p style="margin:4px 0 0;font-size:13px;color:var(--muted);">
+        Фактическое присутствие детей и преподавателей прямо сейчас + прогноз питания по дням (завтрак / обед / ужин) с учётом времени заезда и отъезда.
+      </p>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <a class="btn btn--sm" href="/admin/camps/{{ event.event_id }}">← К сборам</a>
+      <button type="button" class="btn btn--sm" onclick="window.print()">Печать</button>
+      <a class="btn btn--sm btn--primary" href="/admin/camps/{{ event.event_id }}/headcount/export.csv">Выгрузить для столовой (CSV)</a>
+    </div>
+  </div>
+</div>
+
+<!-- KPI: Сейчас на базе -->
+<div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(190px, 1fr));gap:12px;margin-bottom:16px;">
+  <div class="card" style="margin:0;border-left:4px solid #16a34a;">
+    <div style="font-size:12px;color:var(--muted);font-weight:600;">ДЕТИ СЕЙЧАС НА БАЗЕ</div>
+    <div style="font-size:28px;font-weight:800;color:#15803d;margin-top:4px;">{{ hc.now.students }}</div>
+  </div>
+  <div class="card" style="margin:0;border-left:4px solid #2563eb;">
+    <div style="font-size:12px;color:var(--muted);font-weight:600;">ПРЕПОДАВАТЕЛИ / ШТАБ НА БАЗЕ</div>
+    <div style="font-size:28px;font-weight:800;color:#1d4ed8;margin-top:4px;">{{ hc.now.staff }}</div>
+  </div>
+  <div class="card" style="margin:0;border-left:4px solid #7c3aed;">
+    <div style="font-size:12px;color:var(--muted);font-weight:600;">ИТОГО НА БАЗЕ СЕЙЧАС</div>
+    <div style="font-size:28px;font-weight:800;color:#6d28d9;margin-top:4px;">{{ hc.now.total }}</div>
+  </div>
+</div>
+
+{% if hc.dietary_alerts %}
+<div class="card" style="border-color:#f59e0b;background:#fffbeb;">
+  <h3 style="margin-top:0;color:#92400e;font-size:15px;">Особенности питания и аллергии ({{ hc.dietary_alerts|length }})</h3>
+  <div style="display:flex;flex-direction:column;gap:4px;font-size:13.5px;">
+    {% for d in hc.dietary_alerts %}
+      <div><strong>{{ d.name }}</strong> <span class="badge b-warn">{{ d.role }}</span> — {{ d.dietary }}</div>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
+<!-- Прогноз питания по дням -->
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+    <h2 style="margin:0;">Прогноз питания по дням</h2>
+    <form method="post" action="/admin/camps/{{ event.event_id }}/headcount/dates" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0;">
+      <label style="font-size:12.5px;">С <input type="date" name="start_date" value="{{ hc.dates.start_date }}" required></label>
+      <label style="font-size:12.5px;">По <input type="date" name="end_date" value="{{ hc.dates.end_date }}" required></label>
+      <button type="submit" class="btn btn--sm">Обновить период</button>
+    </form>
+  </div>
+  <p style="margin:0 0 10px;font-size:12px;color:var(--muted);">
+    Приезд «утром» — попадает на завтрак, обед и ужин; «днём» — на обед и ужин; «вечером» — только на ужин.
+    Отъезд «утром» — только завтрак; «днём» — завтрак и обед; «вечером» — завтрак, обед и ужин.
+  </p>
+  <div style="overflow-x:auto;">
+    <table>
+      <thead>
+        <tr>
+          <th>Дата</th>
+          <th>Завтрак (дети + штаб = всего)</th>
+          <th>Обед (дети + штаб = всего)</th>
+          <th>Ужин (дети + штаб = всего)</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for day in hc.forecast %}
+          <tr>
+            <td><strong>{{ day.date }}</strong></td>
+            <td>{{ day.students_breakfast }} + {{ day.staff_breakfast }} = <strong>{{ day.total_breakfast }}</strong></td>
+            <td>{{ day.students_lunch }} + {{ day.staff_lunch }} = <strong>{{ day.total_lunch }}</strong></td>
+            <td>{{ day.students_dinner }} + {{ day.staff_dinner }} = <strong>{{ day.total_dinner }}</strong></td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- График заезда/отъезда: Дети -->
+<div class="card">
+  <h2 style="margin-top:0;">Участники — статус на базе и график заезда/отъезда ({{ hc.students|length }})</h2>
+  {% if hc.students %}
+    <div style="overflow-x:auto;">
+      <table>
+        <thead>
+          <tr>
+            <th>Участник</th>
+            <th>Статус сейчас</th>
+            <th>Заезд (дата и время)</th>
+            <th>Отъезд (дата и время)</th>
+            <th>Питание / аллергии</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for st in hc.students %}
+            <tr>
+              <form method="post" action="/admin/camps/{{ event.event_id }}/headcount/person">
+                <input type="hidden" name="kind" value="student">
+                <input type="hidden" name="person_key" value="{{ st.local_id }}">
+                <td><strong>{{ st.full_name }}</strong>{% if st.grade %} <span style="font-size:12px;color:var(--muted);">({{ st.grade }} кл.)</span>{% endif %}</td>
+                <td>
+                  <select name="status" style="font-size:12.5px;padding:4px 6px;">
+                    <option value="CHECKED_IN" {% if st.status == 'CHECKED_IN' %}selected{% endif %}>На базе</option>
+                    <option value="CONFIRMED" {% if st.status == 'CONFIRMED' %}selected{% endif %}>Подтверждён (ожидается)</option>
+                    <option value="DEPARTED" {% if st.status == 'DEPARTED' %}selected{% endif %}>Уехал</option>
+                    <option value="DECLINED" {% if st.status == 'DECLINED' %}selected{% endif %}>Отказался</option>
+                    {% if st.status not in ['CHECKED_IN', 'CONFIRMED', 'DEPARTED', 'DECLINED'] %}
+                      <option value="{{ st.status }}" selected>{{ camp_status_labels.get(st.status, st.status) }}</option>
+                    {% endif %}
+                  </select>
+                </td>
+                <td style="white-space:nowrap;">
+                  <input type="date" name="arrival_date" value="{{ st.arrival_date }}" style="font-size:12px;padding:4px;">
+                  <select name="arrival_slot" style="font-size:12px;padding:4px;">
+                    <option value="morning" {% if st.arrival_slot == 'morning' %}selected{% endif %}>Утром (к завтраку)</option>
+                    <option value="day" {% if st.arrival_slot == 'day' %}selected{% endif %}>Днём (к обеду)</option>
+                    <option value="evening" {% if st.arrival_slot == 'evening' %}selected{% endif %}>Вечером (к ужину)</option>
+                  </select>
+                </td>
+                <td style="white-space:nowrap;">
+                  <input type="date" name="departure_date" value="{{ st.departure_date }}" style="font-size:12px;padding:4px;">
+                  <select name="departure_slot" style="font-size:12px;padding:4px;">
+                    <option value="morning" {% if st.departure_slot == 'morning' %}selected{% endif %}>Утром (после завтрака)</option>
+                    <option value="day" {% if st.departure_slot == 'day' %}selected{% endif %}>Днём (после обеда)</option>
+                    <option value="evening" {% if st.departure_slot == 'evening' %}selected{% endif %}>Вечером (после ужина)</option>
+                  </select>
+                </td>
+                <td><input type="text" name="dietary" value="{{ st.dietary }}" placeholder="нет" style="font-size:12px;padding:4px;width:130px;"></td>
+                <td><button type="submit" class="btn btn--sm">Сохранить</button></td>
+              </form>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p style="margin:0;color:var(--muted);font-size:13.5px;">Участников пока нет.</p>
+  {% endif %}
+</div>
+
+<!-- График заезда/отъезда: Преподаватели и кураторы -->
+<div class="card">
+  <h2 style="margin-top:0;">Преподаватели и кураторы — статус на базе и график ({{ hc.staff|length }})</h2>
+  {% if hc.staff %}
+    <div style="overflow-x:auto;">
+      <table>
+        <thead>
+          <tr>
+            <th>Сотрудник</th>
+            <th>Сейчас на базе</th>
+            <th>Заезд (дата и время)</th>
+            <th>Отъезд (дата и время)</th>
+            <th>Питание / аллергии</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for sf in hc.staff %}
+            <tr>
+              <form method="post" action="/admin/camps/{{ event.event_id }}/headcount/person">
+                <input type="hidden" name="kind" value="staff">
+                <input type="hidden" name="person_key" value="{{ sf.user_id }}">
+                <td><strong>{{ sf.login }}</strong> <span class="badge b-core">{{ sf.role_code }}</span></td>
+                <td>
+                  <label style="font-size:13px;display:flex;align-items:center;gap:4px;">
+                    <input type="checkbox" name="on_site" value="1" {% if sf.on_site %}checked{% endif %}> На базе
+                  </label>
+                </td>
+                <td style="white-space:nowrap;">
+                  <input type="date" name="arrival_date" value="{{ sf.arrival_date }}" style="font-size:12px;padding:4px;">
+                  <select name="arrival_slot" style="font-size:12px;padding:4px;">
+                    <option value="morning" {% if sf.arrival_slot == 'morning' %}selected{% endif %}>Утром (к завтраку)</option>
+                    <option value="day" {% if sf.arrival_slot == 'day' %}selected{% endif %}>Днём (к обеду)</option>
+                    <option value="evening" {% if sf.arrival_slot == 'evening' %}selected{% endif %}>Вечером (к ужину)</option>
+                  </select>
+                </td>
+                <td style="white-space:nowrap;">
+                  <input type="date" name="departure_date" value="{{ sf.departure_date }}" style="font-size:12px;padding:4px;">
+                  <select name="departure_slot" style="font-size:12px;padding:4px;">
+                    <option value="morning" {% if sf.departure_slot == 'morning' %}selected{% endif %}>Утром (после завтрака)</option>
+                    <option value="day" {% if sf.departure_slot == 'day' %}selected{% endif %}>Днём (после обеда)</option>
+                    <option value="evening" {% if sf.departure_slot == 'evening' %}selected{% endif %}>Вечером (после ужина)</option>
+                  </select>
+                </td>
+                <td><input type="text" name="dietary" value="{{ sf.dietary }}" placeholder="нет" style="font-size:12px;padding:4px;width:130px;"></td>
+                <td><button type="submit" class="btn btn--sm">Сохранить</button></td>
+              </form>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p style="margin:0;color:var(--muted);font-size:13.5px;">На эти сборы пока не назначены преподаватели или кураторы (их можно добавить внизу карточки сборов).</p>
+  {% endif %}
+</div>
+{% endblock %}

@@ -23,6 +23,35 @@
   {% endif %}
 </div>
 
+{% if announcements %}
+<div class="card" style="border-color:#f59e0b;background:#fffbeb;">
+  <h2 style="margin-top:0;color:#92400e;">Объявления смены</h2>
+  <div style="display:flex;flex-direction:column;gap:10px;">
+    {% for a in announcements %}
+      <div style="border-left:3px solid {% if a.pinned %}#d97706{% else %}var(--primary){% endif %};padding-left:10px;">
+        <div>
+          {% if a.pinned %}<span class="badge b-warn">Важно</span> {% endif %}
+          <strong>{{ a.title }}</strong>
+          <span style="font-size:12px;color:var(--muted);">· {{ a.created_at[:16].replace('T', ' ') }}</span>
+        </div>
+        <div style="margin-top:4px;white-space:pre-line;font-size:13.5px;">{{ a.body }}</div>
+      </div>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
+{% if my_sheet_items %}
+<div class="card">
+  <h2 style="margin-top:0;">Моя группа и данные смены</h2>
+  <div style="display:flex;gap:16px;flex-wrap:wrap;font-size:14px;">
+    {% for it in my_sheet_items %}
+      <div><span style="color:var(--muted);">{{ it.label }}:</span> <strong>{{ it.value }}</strong></div>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
 {% set info = app.event_info or {} %}
 {% if info.dates or info.location or info.packing_list or info.contacts or info.notes %}
   {% if app.status in ['CONFIRMED', 'CHECKED_IN'] %}

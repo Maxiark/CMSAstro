@@ -33,6 +33,11 @@ BUILTIN_TEMPLATES: dict[str, str] = {
         "Ваше участие в сборах «{{event_title}}» подтверждено! Документы проверены.\n"
         "Подробности в личном кабинете: {{portal_url}}"
     ),
+    "camp_announcement": (
+        "Объявление по сборам «{{event_title}}»: {{title}}\n\n"
+        "{{body}}\n\n"
+        "Кабинет участника: {{portal_url}}"
+    ),
 }
 
 

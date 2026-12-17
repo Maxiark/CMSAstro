@@ -51,10 +51,10 @@ DEFAULT_CAMP_FORM_CONFIG: dict[str, Any] = {
         },
     ],
     "documents": [
-        {"key": "passport_scan", "label": "Скан паспорта / свидетельства о рождении", "required": True},
-        {"key": "school_cert", "label": "Справка из школы", "required": True},
-        {"key": "medical_cert", "label": "Медицинская справка (079/у)", "required": True},
-        {"key": "parent_consent", "label": "Согласие родителя на участие", "required": True},
+        {"key": "passport_scan", "label": "Скан паспорта / свидетельства о рождении", "required": True, "storage_class": "pii_vault", "ttl_days": 0},
+        {"key": "school_cert", "label": "Справка из школы", "required": True, "storage_class": "event_ttl", "ttl_days": 90},
+        {"key": "medical_cert", "label": "Медицинская справка (079/у)", "required": True, "storage_class": "pii_vault", "ttl_days": 0},
+        {"key": "parent_consent", "label": "Согласие родителя на участие", "required": True, "storage_class": "pii_vault", "ttl_days": 0},
     ],
 }
 
@@ -89,18 +89,279 @@ def _normalize_rating_config(event_id: UUID, raw: Any) -> dict[str, Any]:
     }
 
 
+def _normalize_camp_doc_spec(d: dict[str, Any]) -> dict[str, Any]:
+    sc = str(d.get("storage_class", "pii_vault") or "pii_vault").strip()
+    if sc not in {"pii_vault", "event_ttl"}:
+        sc = "pii_vault"
+    try:
+        ttl = int(d.get("ttl_days") or 90)
+    except (TypeError, ValueError):
+        ttl = 90
+    ttl = max(1, min(3650, ttl)) if sc == "event_ttl" else 0
+    return {
+        "key": str(d.get("key", "")).strip(),
+        "label": str(d.get("label", "")).strip(),
+        "required": bool(d.get("required", True)),
+        "storage_class": sc,
+        "ttl_days": ttl,
+    }
+
+
 def _normalize_camp_form_config(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict):
         return {
             "questions": [dict(q) for q in DEFAULT_CAMP_FORM_CONFIG["questions"]],
-            "documents": [dict(d) for d in DEFAULT_CAMP_FORM_CONFIG["documents"]],
+            "documents": [_normalize_camp_doc_spec(d) for d in DEFAULT_CAMP_FORM_CONFIG["documents"]],
         }
     qs = raw.get("questions")
     ds = raw.get("documents")
+    norm_ds = (
+        [_normalize_camp_doc_spec(d) for d in ds if isinstance(d, dict) and str(d.get("key", "")).strip()]
+        if isinstance(ds, list)
+        else [_normalize_camp_doc_spec(d) for d in DEFAULT_CAMP_FORM_CONFIG["documents"]]
+    )
     return {
-        "questions": [dict(q) for q in qs] if isinstance(qs, list) else [dict(q) for q in DEFAULT_CAMP_FORM_CONFIG["questions"]],
-        "documents": [dict(d) for d in ds] if isinstance(ds, list) else [dict(d) for d in DEFAULT_CAMP_FORM_CONFIG["documents"]],
+        "questions": [dict(q) for q in qs if isinstance(q, dict) and str(q.get("key", "")).strip()] if isinstance(qs, list) else [dict(q) for q in DEFAULT_CAMP_FORM_CONFIG["questions"]],
+        "documents": norm_ds,
     }
+
+
+
+
+
+ARRIVAL_MEAL_IDX: dict[str, int] = {"morning": 0, "day": 1, "evening": 2}
+DEPARTURE_MEAL_IDX: dict[str, int] = {"morning": 0, "day": 1, "evening": 2}
+_NO_DIET_VALUES = {"", "-", "—", "нет", "нету", "no", "none", "н/д"}
+
+
+def _parse_iso_date(val: Any):
+    s = str(val or "").strip()
+    if not s:
+        return None
+    try:
+        return datetime.strptime(s[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def _meals_on_date(d, arr_d, arr_slot: str, dep_d, dep_slot: str) -> tuple[bool, bool, bool]:
+    """Return (breakfast, lunch, dinner) booleans for date d given arrival/departure dates & slots."""
+    if arr_d is None or dep_d is None or d < arr_d or d > dep_d:
+        return (False, False, False)
+    min_m = ARRIVAL_MEAL_IDX.get(arr_slot, 0) if d == arr_d else 0
+    max_m = DEPARTURE_MEAL_IDX.get(dep_slot, 2) if d == dep_d else 2
+    if min_m > max_m:
+        return (False, False, False)
+    return (min_m <= 0 <= max_m, min_m <= 1 <= max_m, min_m <= 2 <= max_m)
+
+
+def _build_headcount_report(
+    cfg: dict[str, Any],
+    apps: list[dict[str, Any]],
+    staff_rows: list[dict[str, Any]],
+) -> dict[str, Any]:
+    hc = cfg.get("headcount") if isinstance(cfg.get("headcount"), dict) else {}
+    today = datetime.now(timezone.utc).date()
+    start_d = _parse_iso_date(hc.get("start_date")) or today
+    end_d = _parse_iso_date(hc.get("end_date")) or (start_d + timedelta(days=6))
+    if end_d < start_d:
+        end_d = start_d
+    # Cap forecast span to 60 days for safety
+    if (end_d - start_d).days > 60:
+        end_d = start_d + timedelta(days=60)
+
+    stu_sched = hc.get("students") if isinstance(hc.get("students"), dict) else {}
+    stf_sched = hc.get("staff") if isinstance(hc.get("staff"), dict) else {}
+
+    students_out: list[dict[str, Any]] = []
+    dietary_alerts: list[dict[str, str]] = []
+    students_on_site = 0
+
+    for a in apps:
+        lid = str(a["local_id"])
+        st = str(a.get("status") or "")
+        if st == "CHECKED_IN":
+            students_on_site += 1
+        sc = stu_sched.get(lid) if isinstance(stu_sched.get(lid), dict) else {}
+        default_arr = start_d.isoformat() if st in {"CONFIRMED", "CHECKED_IN"} else ""
+        default_dep = end_d.isoformat() if st in {"CONFIRMED", "CHECKED_IN"} else ""
+        arr_s = str(sc.get("arrival_date") if "arrival_date" in sc else default_arr or "").strip()
+        dep_s = str(sc.get("departure_date") if "departure_date" in sc else default_dep or "").strip()
+        arr_slot = str(sc.get("arrival_slot") or "morning")
+        dep_slot = str(sc.get("departure_slot") or "evening")
+        q = a.get("questionnaire") if isinstance(a.get("questionnaire"), dict) else {}
+        q_diet = str(q.get("dietary_notes") or "").strip()
+        diet = str(sc.get("dietary_override") if "dietary_override" in sc else q_diet).strip()
+        name = str(a.get("full_name") or a.get("display_label") or a.get("login") or lid)
+        students_out.append(
+            {
+                "local_id": lid,
+                "full_name": name,
+                "grade": a.get("grade"),
+                "status": st,
+                "arrival_date": arr_s,
+                "arrival_slot": arr_slot if arr_slot in ARRIVAL_MEAL_IDX else "morning",
+                "departure_date": dep_s,
+                "departure_slot": dep_slot if dep_slot in DEPARTURE_MEAL_IDX else "evening",
+                "dietary": diet,
+            }
+        )
+        if st in {"CONFIRMED", "CHECKED_IN"} and diet.lower() not in _NO_DIET_VALUES:
+            dietary_alerts.append({"name": name, "role": "Участник", "dietary": diet})
+
+    staff_out: list[dict[str, Any]] = []
+    staff_on_site = 0
+    for s in staff_rows:
+        uid = str(s["user_id"])
+        sc = stf_sched.get(uid) if isinstance(stf_sched.get(uid), dict) else {}
+        on_site = bool(sc.get("on_site", False))
+        if on_site:
+            staff_on_site += 1
+        arr_s = str(sc.get("arrival_date") if "arrival_date" in sc else start_d.isoformat()).strip()
+        dep_s = str(sc.get("departure_date") if "departure_date" in sc else end_d.isoformat()).strip()
+        arr_slot = str(sc.get("arrival_slot") or "morning")
+        dep_slot = str(sc.get("departure_slot") or "evening")
+        diet = str(sc.get("dietary") or "").strip()
+        login = str(s.get("login") or uid[:8])
+        staff_out.append(
+            {
+                "user_id": uid,
+                "login": login,
+                "role_code": str(s.get("role_code") or ""),
+                "on_site": on_site,
+                "arrival_date": arr_s,
+                "arrival_slot": arr_slot if arr_slot in ARRIVAL_MEAL_IDX else "morning",
+                "departure_date": dep_s,
+                "departure_slot": dep_slot if dep_slot in DEPARTURE_MEAL_IDX else "evening",
+                "dietary": diet,
+            }
+        )
+        if diet.lower() not in _NO_DIET_VALUES:
+            dietary_alerts.append({"name": login, "role": "Штаб", "dietary": diet})
+
+    # Forecast by day
+    forecast: list[dict[str, Any]] = []
+    cur = start_d
+    while cur <= end_d:
+        sb = sl = sd = 0
+        tb = tl = td = 0
+        for st_item in students_out:
+            if st_item["status"] in {"DECLINED"}:
+                continue
+            b, l, dn = _meals_on_date(
+                cur,
+                _parse_iso_date(st_item["arrival_date"]),
+                st_item["arrival_slot"],
+                _parse_iso_date(st_item["departure_date"]),
+                st_item["departure_slot"],
+            )
+            sb += int(b)
+            sl += int(l)
+            sd += int(dn)
+        for sf_item in staff_out:
+            b, l, dn = _meals_on_date(
+                cur,
+                _parse_iso_date(sf_item["arrival_date"]),
+                sf_item["arrival_slot"],
+                _parse_iso_date(sf_item["departure_date"]),
+                sf_item["departure_slot"],
+            )
+            tb += int(b)
+            tl += int(l)
+            td += int(dn)
+        forecast.append(
+            {
+                "date": cur.isoformat(),
+                "students_breakfast": sb,
+                "staff_breakfast": tb,
+                "total_breakfast": sb + tb,
+                "students_lunch": sl,
+                "staff_lunch": tl,
+                "total_lunch": sl + tl,
+                "students_dinner": sd,
+                "staff_dinner": td,
+                "total_dinner": sd + td,
+            }
+        )
+        cur += timedelta(days=1)
+
+    return {
+        "dates": {"start_date": start_d.isoformat(), "end_date": end_d.isoformat()},
+        "now": {
+            "students": students_on_site,
+            "staff": staff_on_site,
+            "total": students_on_site + staff_on_site,
+        },
+        "students": students_out,
+        "staff": staff_out,
+        "forecast": forecast,
+        "dietary_alerts": dietary_alerts,
+    }
+
+
+DEFAULT_CAMP_SHEET_COLUMNS: list[dict[str, Any]] = [
+    {"key": "study_group", "label": "Учебная группа", "type": "text", "visible_to_student": True},
+    {"key": "room", "label": "Комната", "type": "text", "visible_to_student": True},
+    {"key": "social_rating", "label": "Соцрейтинг", "type": "number", "visible_to_student": False},
+    {"key": "notes", "label": "Замечания", "type": "text", "visible_to_student": False},
+]
+
+
+def _normalize_sheet_columns(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return [dict(c) for c in DEFAULT_CAMP_SHEET_COLUMNS]
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for c in raw:
+        if not isinstance(c, dict):
+            continue
+        k = str(c.get("key", "") or "").strip()
+        if not k or k in seen:
+            continue
+        seen.add(k)
+        ctype = str(c.get("type", "text") or "text").strip()
+        if ctype not in {"text", "number"}:
+            ctype = "text"
+        out.append(
+            {
+                "key": k,
+                "label": str(c.get("label") or k).strip(),
+                "type": ctype,
+                "visible_to_student": bool(c.get("visible_to_student", False)),
+            }
+        )
+    return out
+
+
+def _sheet_fact_key(event_id: UUID, col_key: str) -> str:
+    short = str(event_id).replace("-", "")[:8]
+    safe = "".join(ch if ch.isalnum() or ch == "_" else "_" for ch in col_key.lower()).strip("_") or "col"
+    return f"mod.camp_sheet.c_{short}_{safe}"
+
+
+def _parse_optional_number(val: str) -> float | None:
+    s = str(val or "").strip().replace(",", ".")
+    if not s:
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+CAMP_ANNOUNCEMENT_AUDIENCE_STATUSES: dict[str, set[str]] = {
+    "confirmed_and_checked_in": {"CONFIRMED", "CHECKED_IN"},
+    "checked_in_only": {"CHECKED_IN"},
+    "all_invited": {"INVITED", "REMINDED", "DOCS_UPLOADED", "DOCS_REJECTED", "CONFIRMED", "CHECKED_IN"},
+}
+
+
+def _sort_announcements(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(
+        [dict(a) for a in items if isinstance(a, dict) and a.get("id")],
+        key=lambda x: (bool(x.get("pinned")), str(x.get("created_at") or "")),
+        reverse=True,
+    )
 
 
 def _norm_search(value: str) -> str:
@@ -460,6 +721,66 @@ class CoreStore(Protocol):
         pii_cipher: Any = None,
     ) -> list[dict[str, Any]]:
         """Preview candidates meeting metric_key >= min_score (excluding already added) with stable pick_uid."""
+
+    async def get_camp_headcount(self, event_id: UUID, pii_cipher: Any = None) -> dict[str, Any]:
+        """Compute current on-site headcount (students + staff) and day-by-day meal forecast."""
+
+    async def update_camp_headcount_dates(self, event_id: UUID, start_date: str, end_date: str) -> bool:
+        """Set forecast date window for camp headcount/meals."""
+
+    async def update_camp_headcount_person(
+        self, event_id: UUID, kind: str, person_key: str, payload: dict[str, Any]
+    ) -> bool:
+        """Update arrival/departure schedule, on-site status, and dietary note for a student or staff member."""
+
+    async def get_camp_sheet(self, event_id: UUID, pii_cipher: Any = None) -> dict[str, Any]:
+        """Return camp spreadsheet columns and participant rows with cells."""
+
+    async def add_camp_sheet_column(
+        self, event_id: UUID, col_key: str, label: str, col_type: str, visible_to_student: bool
+    ) -> dict[str, Any] | None:
+        """Add a custom column to the camp sheet."""
+
+    async def remove_camp_sheet_column(self, event_id: UUID, col_key: str) -> bool:
+        """Remove a custom column from the camp sheet."""
+
+    async def set_camp_sheet_cell(
+        self, event_id: UUID, local_id: str, col_key: str, raw_value: str
+    ) -> dict[str, Any] | None:
+        """Update a single cell in the camp sheet (and sync numeric cells to core.facts)."""
+
+    async def bulk_import_camp_sheet(
+        self, event_id: UUID, rows: list[dict[str, str]], pii_cipher: Any = None
+    ) -> dict[str, Any]:
+        """Import pasted TSV/CSV or uploaded table rows into the camp sheet by FIO, login, or local_id."""
+
+    async def get_my_camp_sheet_visible(self, event_id: UUID, gid: UUID) -> list[dict[str, Any]]:
+        """Return student-visible camp sheet column/value pairs for a participant."""
+
+    async def list_camp_announcements(self, event_id: UUID) -> list[dict[str, Any]]:
+        """List announcements for a camp event (pinned first, newest first)."""
+
+    async def publish_camp_announcement(
+        self,
+        event_id: UUID,
+        title: str,
+        body: str,
+        pinned: bool,
+        audience: str,
+        author_login: str,
+        notify: bool,
+        portal_url: str,
+    ) -> dict[str, Any] | None:
+        """Publish an announcement in camp config_json and optionally enqueue delivery_tickets."""
+
+    async def toggle_pin_camp_announcement(self, event_id: UUID, ann_id: str) -> bool:
+        """Toggle pinned flag on a camp announcement."""
+
+    async def delete_camp_announcement(self, event_id: UUID, ann_id: str) -> bool:
+        """Delete a camp announcement by ID."""
+
+    async def list_my_camp_announcements(self, gid: UUID, event_id: UUID | None = None) -> list[dict[str, Any]]:
+        """List camp announcements visible to a specific student based on their camp application status."""
 
     async def get_camp_form_config(self, event_id: UUID) -> dict[str, Any]:
         """Return customizable questionnaire fields & required documents for a camp event."""
@@ -2156,6 +2477,437 @@ class PostgresCoreStore:
             candidates.sort(key=lambda x: (-x["score"], x["display_label"]))
             return candidates
 
+    async def get_camp_headcount(self, event_id: UUID, pii_cipher: Any = None) -> dict[str, Any]:
+        apps = await self.list_camp_applications(event_id, pii_cipher=pii_cipher)
+        staff_rows = await self.list_event_staff(event_id)
+        async with self._pool.acquire() as conn:
+            raw = await conn.fetchval("SELECT config_json FROM core.events WHERE event_id = $1", event_id)
+        cfg = json.loads(raw) if isinstance(raw, str) else (raw if isinstance(raw, dict) else {})
+        return _build_headcount_report(cfg, apps, staff_rows)
+
+    async def update_camp_headcount_dates(self, event_id: UUID, start_date: str, end_date: str) -> bool:
+        async with self._pool.acquire() as conn:
+            raw = await conn.fetchval("SELECT config_json FROM core.events WHERE event_id = $1", event_id)
+            if raw is None:
+                return False
+            cfg = json.loads(raw) if isinstance(raw, str) else (dict(raw) if isinstance(raw, dict) else {})
+            hc = dict(cfg.get("headcount") or {})
+            hc["start_date"] = start_date.strip()[:10]
+            hc["end_date"] = end_date.strip()[:10]
+            cfg["headcount"] = hc
+            await conn.execute(
+                "UPDATE core.events SET config_json = $1::jsonb WHERE event_id = $2",
+                json.dumps(cfg, ensure_ascii=False),
+                event_id,
+            )
+        return True
+
+    async def update_camp_headcount_person(
+        self, event_id: UUID, kind: str, person_key: str, payload: dict[str, Any]
+    ) -> bool:
+        if kind == "student" and payload.get("status") in {"CONFIRMED", "CHECKED_IN", "DEPARTED", "DECLINED"}:
+            await self.set_camp_operational_status(event_id, person_key, str(payload["status"]), "")
+        async with self._pool.acquire() as conn:
+            raw = await conn.fetchval("SELECT config_json FROM core.events WHERE event_id = $1", event_id)
+            if raw is None:
+                return False
+            cfg = json.loads(raw) if isinstance(raw, str) else (dict(raw) if isinstance(raw, dict) else {})
+            hc = dict(cfg.get("headcount") or {})
+            bucket_name = "students" if kind == "student" else "staff"
+            bucket = dict(hc.get(bucket_name) or {})
+            entry = dict(bucket.get(person_key) or {})
+            for k in ("arrival_date", "arrival_slot", "departure_date", "departure_slot"):
+                if k in payload:
+                    entry[k] = str(payload[k] or "").strip()
+            if kind == "student" and "dietary" in payload:
+                entry["dietary_override"] = str(payload["dietary"] or "").strip()
+            if kind == "staff":
+                if "on_site" in payload:
+                    entry["on_site"] = bool(payload["on_site"])
+                if "dietary" in payload:
+                    entry["dietary"] = str(payload["dietary"] or "").strip()
+            bucket[person_key] = entry
+            hc[bucket_name] = bucket
+            cfg["headcount"] = hc
+            await conn.execute(
+                "UPDATE core.events SET config_json = $1::jsonb WHERE event_id = $2",
+                json.dumps(cfg, ensure_ascii=False),
+                event_id,
+            )
+        return True
+
+    async def get_camp_sheet(self, event_id: UUID, pii_cipher: Any = None) -> dict[str, Any]:
+        apps = await self.list_camp_applications(event_id, pii_cipher=pii_cipher)
+        async with self._pool.acquire() as conn:
+            raw = await conn.fetchval("SELECT config_json FROM core.events WHERE event_id = $1", event_id)
+        cfg = json.loads(raw) if isinstance(raw, str) else (raw if isinstance(raw, dict) else {})
+        cols = _normalize_sheet_columns(cfg.get("sheet_columns"))
+        vals = cfg.get("sheet_values") if isinstance(cfg.get("sheet_values"), dict) else {}
+        rows_out: list[dict[str, Any]] = []
+        for a in apps:
+            lid = str(a["local_id"])
+            row_cells = vals.get(lid) if isinstance(vals.get(lid), dict) else {}
+            rows_out.append(
+                {
+                    "local_id": lid,
+                    "full_name": a.get("full_name") or a.get("display_label") or "",
+                    "login": a.get("login") or "",
+                    "grade": a.get("grade"),
+                    "region": a.get("region") or "",
+                    "status": a.get("status") or "",
+                    "cells": {c["key"]: row_cells.get(c["key"], "") for c in cols},
+                }
+            )
+        return {"columns": cols, "rows": rows_out}
+
+    async def add_camp_sheet_column(
+        self, event_id: UUID, col_key: str, label: str, col_type: str, visible_to_student: bool
+    ) -> dict[str, Any] | None:
+        ctype = col_type if col_type in {"text", "number"} else "text"
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow("SELECT title, config_json FROM core.events WHERE event_id = $1", event_id)
+            if row is None:
+                return None
+            raw = row["config_json"]
+            cfg = json.loads(raw) if isinstance(raw, str) else (dict(raw) if isinstance(raw, dict) else {})
+            cols = _normalize_sheet_columns(cfg.get("sheet_columns"))
+            existing_keys = {c["key"] for c in cols}
+            key = col_key
+            idx = 2
+            while key in existing_keys:
+                key = f"{col_key}_{idx}"
+                idx += 1
+            col = {"key": key, "label": label.strip(), "type": ctype, "visible_to_student": bool(visible_to_student)}
+            cols.append(col)
+            cfg["sheet_columns"] = cols
+            await conn.execute(
+                "UPDATE core.events SET config_json = $1::jsonb WHERE event_id = $2",
+                json.dumps(cfg, ensure_ascii=False),
+                event_id,
+            )
+        return col
+
+    async def remove_camp_sheet_column(self, event_id: UUID, col_key: str) -> bool:
+        async with self._pool.acquire() as conn:
+            raw = await conn.fetchval("SELECT config_json FROM core.events WHERE event_id = $1", event_id)
+            if raw is None:
+                return False
+            cfg = json.loads(raw) if isinstance(raw, str) else (dict(raw) if isinstance(raw, dict) else {})
+            cols = _normalize_sheet_columns(cfg.get("sheet_columns"))
+            new_cols = [c for c in cols if c["key"] != col_key]
+            if len(new_cols) == len(cols):
+                return False
+            cfg["sheet_columns"] = new_cols
+            await conn.execute(
+                "UPDATE core.events SET config_json = $1::jsonb WHERE event_id = $2",
+                json.dumps(cfg, ensure_ascii=False),
+                event_id,
+            )
+            return True
+
+    async def set_camp_sheet_cell(
+        self, event_id: UUID, local_id: str, col_key: str, raw_value: str
+    ) -> dict[str, Any] | None:
+        async with self._pool.acquire() as conn:
+            ev = await conn.fetchrow("SELECT title, config_json FROM core.events WHERE event_id = $1", event_id)
+            if ev is None:
+                return None
+            gid = await conn.fetchval(
+                "SELECT gid FROM core.id_map WHERE event_id = $1 AND local_id = $2",
+                event_id,
+                local_id,
+            )
+            if gid is None:
+                return None
+            raw = ev["config_json"]
+            cfg = json.loads(raw) if isinstance(raw, str) else (dict(raw) if isinstance(raw, dict) else {})
+            cols = _normalize_sheet_columns(cfg.get("sheet_columns"))
+            col = next((c for c in cols if c["key"] == col_key), None)
+            if col is None:
+                return None
+            vals = dict(cfg.get("sheet_values") or {})
+            row_cells = dict(vals.get(local_id) or {})
+            val_str = str(raw_value or "").strip()
+            stored: Any = val_str
+            if col["type"] == "number":
+                num = _parse_optional_number(val_str)
+                stored = num if num is not None else ""
+                if num is not None:
+                    fkey = _sheet_fact_key(event_id, col_key)
+                    desc = f"{ev['title']}: {col['label']}"
+                    vis = "public_to_modules" if col.get("visible_to_student") else "private_to_owner"
+                    await conn.execute(
+                        "INSERT INTO core.field_registry (field_key, namespace, owner_module, data_type, visibility, description) "
+                        "VALUES ($1, 'mod.camp_sheet', 'camp', 'decimal', $2::core.field_visibility, $3) "
+                        "ON CONFLICT (field_key) DO UPDATE SET description = EXCLUDED.description, visibility = EXCLUDED.visibility",
+                        fkey,
+                        vis,
+                        desc,
+                    )
+                    grade = await conn.fetchval("SELECT grade FROM core.subjects WHERE gid = $1", gid)
+                    idem = f"sheet-{event_id}-{gid}-{fkey}-{secrets.token_hex(6)}"
+                    await conn.execute(
+                        "INSERT INTO core.facts (gid, event_id, field_key, value_json, grade_at_event, idempotency_key, created_by) "
+                        "VALUES ($1, $2, $3, $4::jsonb, $5, $6, 'user:camp_sheet') ON CONFLICT (idempotency_key) DO NOTHING",
+                        gid,
+                        event_id,
+                        fkey,
+                        json.dumps(num),
+                        grade,
+                        idem,
+                    )
+            row_cells[col_key] = stored
+            vals[local_id] = row_cells
+            cfg["sheet_values"] = vals
+            await conn.execute(
+                "UPDATE core.events SET config_json = $1::jsonb WHERE event_id = $2",
+                json.dumps(cfg, ensure_ascii=False),
+                event_id,
+            )
+        return {"local_id": local_id, "col_key": col_key, "value": stored}
+
+    async def bulk_import_camp_sheet(
+        self, event_id: UUID, rows: list[dict[str, str]], pii_cipher: Any = None
+    ) -> dict[str, Any]:
+        sheet = await self.get_camp_sheet(event_id, pii_cipher=pii_cipher)
+        by_lid = {r["local_id"].strip().lower(): r["local_id"] for r in sheet["rows"]}
+        by_login = {r["login"].strip().lower(): r["local_id"] for r in sheet["rows"] if r["login"]}
+        by_fio = {_norm_search(r["full_name"]): r["local_id"] for r in sheet["rows"] if r["full_name"]}
+
+        id_headers = {"фио", "участник", "имя", "full_name", "fio", "name", "логин", "login", "код", "local_id", "id"}
+        cols_by_label = {_norm_search(c["label"]): c["key"] for c in sheet["columns"]}
+        cols_by_key = {c["key"].lower(): c["key"] for c in sheet["columns"]}
+
+        created_columns: list[str] = []
+        if rows:
+            all_headers = list(rows[0].keys())
+            for h in all_headers:
+                hn = _norm_search(h)
+                if not hn or hn in id_headers:
+                    continue
+                if hn not in cols_by_label and hn not in cols_by_key:
+                    non_empty = [str(r.get(h, "")).strip() for r in rows if str(r.get(h, "")).strip()]
+                    is_num = bool(non_empty) and all(_parse_optional_number(v) is not None for v in non_empty)
+                    base_k = "".join(ch if ch.isalnum() else "_" for ch in hn).strip("_")[:28] or "col"
+                    col = await self.add_camp_sheet_column(event_id, base_k, h.strip(), "number" if is_num else "text", False)
+                    if col:
+                        cols_by_label[hn] = col["key"]
+                        cols_by_key[col["key"].lower()] = col["key"]
+                        created_columns.append(col["label"])
+
+        matched = 0
+        updated_cells = 0
+        unmatched: list[str] = []
+        for idx, r in enumerate(rows, start=1):
+            target_lid: str | None = None
+            id_hint = ""
+            for h, v in r.items():
+                hn = _norm_search(h)
+                vs = str(v or "").strip()
+                if not vs:
+                    continue
+                if hn in {"код", "local_id", "id"} and vs.lower() in by_lid:
+                    target_lid = by_lid[vs.lower()]
+                    break
+                if hn in {"логин", "login"} and vs.lower() in by_login:
+                    target_lid = by_login[vs.lower()]
+                    break
+                if hn in {"фио", "участник", "имя", "full_name", "fio", "name"}:
+                    id_hint = vs
+                    nv = _norm_search(vs)
+                    if nv in by_fio:
+                        target_lid = by_fio[nv]
+                        break
+                    if vs.lower() in by_login:
+                        target_lid = by_login[vs.lower()]
+                        break
+            if target_lid is None:
+                unmatched.append(id_hint or f"Строка #{idx}")
+                continue
+            matched += 1
+            for h, v in r.items():
+                hn = _norm_search(h)
+                if not hn or hn in id_headers:
+                    continue
+                ckey = cols_by_label.get(hn) or cols_by_key.get(hn)
+                if not ckey:
+                    continue
+                vs = str(v or "").strip()
+                if vs == "":
+                    continue
+                res = await self.set_camp_sheet_cell(event_id, target_lid, ckey, vs)
+                if res is not None:
+                    updated_cells += 1
+        return {
+            "matched": matched,
+            "updated_cells": updated_cells,
+            "created_columns": created_columns,
+            "unmatched": unmatched,
+        }
+
+    async def get_my_camp_sheet_visible(self, event_id: UUID, gid: UUID) -> list[dict[str, Any]]:
+        async with self._pool.acquire() as conn:
+            lid = await conn.fetchval(
+                "SELECT local_id FROM core.id_map WHERE event_id = $1 AND gid = $2",
+                event_id,
+                gid,
+            )
+            if not lid:
+                return []
+            raw = await conn.fetchval("SELECT config_json FROM core.events WHERE event_id = $1", event_id)
+        cfg = json.loads(raw) if isinstance(raw, str) else (raw if isinstance(raw, dict) else {})
+        cols = _normalize_sheet_columns(cfg.get("sheet_columns"))
+        vals = (cfg.get("sheet_values") or {}).get(str(lid), {})
+        out: list[dict[str, Any]] = []
+        for c in cols:
+            if not c.get("visible_to_student"):
+                continue
+            v = vals.get(c["key"], "")
+            if v != "" and v is not None:
+                out.append({"label": c["label"], "value": v})
+        return out
+
+    async def list_camp_announcements(self, event_id: UUID) -> list[dict[str, Any]]:
+        async with self._pool.acquire() as conn:
+            raw = await conn.fetchval("SELECT config_json FROM core.events WHERE event_id = $1", event_id)
+        cfg = json.loads(raw) if isinstance(raw, str) else (raw if isinstance(raw, dict) else {})
+        return _sort_announcements(cfg.get("announcements") or [])
+
+    async def publish_camp_announcement(
+        self,
+        event_id: UUID,
+        title: str,
+        body: str,
+        pinned: bool,
+        audience: str,
+        author_login: str,
+        notify: bool,
+        portal_url: str,
+    ) -> dict[str, Any] | None:
+        aud = audience if audience in CAMP_ANNOUNCEMENT_AUDIENCE_STATUSES else "confirmed_and_checked_in"
+        statuses = sorted(CAMP_ANNOUNCEMENT_AUDIENCE_STATUSES[aud])
+        ann_id = str(uuid4())
+        now_iso = datetime.now(timezone.utc).isoformat()
+        async with self._pool.acquire() as conn:
+            ev_row = await conn.fetchrow("SELECT title, config_json FROM core.events WHERE event_id = $1", event_id)
+            if ev_row is None:
+                return None
+            ev_title = ev_row["title"] or "Сборы"
+            raw = ev_row["config_json"]
+            cfg = json.loads(raw) if isinstance(raw, str) else (dict(raw) if isinstance(raw, dict) else {})
+            notified = 0
+            async with conn.transaction():
+                if notify:
+                    rows = await conn.fetch(
+                        "SELECT gid FROM core.camp_applications WHERE event_id = $1 AND status = ANY($2::text[])",
+                        event_id,
+                        statuses,
+                    )
+                    for r in rows:
+                        await conn.execute(
+                            "INSERT INTO core.delivery_tickets (gid, event_id, template_id, flat_vars, idempotency_key) "
+                            "VALUES ($1, $2, 'camp_announcement', $3::jsonb, $4) ON CONFLICT (idempotency_key) DO NOTHING",
+                            r["gid"],
+                            event_id,
+                            json.dumps(
+                                {"event_title": ev_title, "title": title, "body": body, "portal_url": portal_url},
+                                ensure_ascii=False,
+                            ),
+                            f"camp-ann-{ann_id}-{r['gid']}",
+                        )
+                        notified += 1
+                item = {
+                    "id": ann_id,
+                    "title": title,
+                    "body": body,
+                    "pinned": bool(pinned),
+                    "audience": aud,
+                    "created_at": now_iso,
+                    "author_login": author_login,
+                    "notified_count": notified,
+                }
+                anns = list(cfg.get("announcements") or [])
+                anns.append(item)
+                cfg["announcements"] = anns
+                await conn.execute(
+                    "UPDATE core.events SET config_json = $1::jsonb WHERE event_id = $2",
+                    json.dumps(cfg, ensure_ascii=False),
+                    event_id,
+                )
+        return item
+
+    async def toggle_pin_camp_announcement(self, event_id: UUID, ann_id: str) -> bool:
+        async with self._pool.acquire() as conn:
+            raw = await conn.fetchval("SELECT config_json FROM core.events WHERE event_id = $1", event_id)
+            if raw is None:
+                return False
+            cfg = json.loads(raw) if isinstance(raw, str) else (dict(raw) if isinstance(raw, dict) else {})
+            anns = list(cfg.get("announcements") or [])
+            changed = False
+            for a in anns:
+                if isinstance(a, dict) and str(a.get("id")) == ann_id:
+                    a["pinned"] = not bool(a.get("pinned"))
+                    changed = True
+                    break
+            if changed:
+                cfg["announcements"] = anns
+                await conn.execute(
+                    "UPDATE core.events SET config_json = $1::jsonb WHERE event_id = $2",
+                    json.dumps(cfg, ensure_ascii=False),
+                    event_id,
+                )
+            return changed
+
+    async def delete_camp_announcement(self, event_id: UUID, ann_id: str) -> bool:
+        async with self._pool.acquire() as conn:
+            raw = await conn.fetchval("SELECT config_json FROM core.events WHERE event_id = $1", event_id)
+            if raw is None:
+                return False
+            cfg = json.loads(raw) if isinstance(raw, str) else (dict(raw) if isinstance(raw, dict) else {})
+            anns = list(cfg.get("announcements") or [])
+            new_anns = [a for a in anns if not (isinstance(a, dict) and str(a.get("id")) == ann_id)]
+            if len(new_anns) == len(anns):
+                return False
+            cfg["announcements"] = new_anns
+            await conn.execute(
+                "UPDATE core.events SET config_json = $1::jsonb WHERE event_id = $2",
+                json.dumps(cfg, ensure_ascii=False),
+                event_id,
+            )
+            return True
+
+    async def list_my_camp_announcements(self, gid: UUID, event_id: UUID | None = None) -> list[dict[str, Any]]:
+        async with self._pool.acquire() as conn:
+            if event_id is not None:
+                rows = await conn.fetch(
+                    "SELECT ca.event_id, ca.status, e.title, e.config_json "
+                    "FROM core.camp_applications ca JOIN core.events e ON e.event_id = ca.event_id "
+                    "WHERE ca.gid = $1 AND ca.event_id = $2",
+                    gid,
+                    event_id,
+                )
+            else:
+                rows = await conn.fetch(
+                    "SELECT ca.event_id, ca.status, e.title, e.config_json "
+                    "FROM core.camp_applications ca JOIN core.events e ON e.event_id = ca.event_id "
+                    "WHERE ca.gid = $1",
+                    gid,
+                )
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            st = str(r["status"] or "")
+            raw = r["config_json"]
+            cfg = json.loads(raw) if isinstance(raw, str) else (raw if isinstance(raw, dict) else {})
+            for a in _sort_announcements(cfg.get("announcements") or []):
+                aud = str(a.get("audience") or "confirmed_and_checked_in")
+                allowed = CAMP_ANNOUNCEMENT_AUDIENCE_STATUSES.get(aud, {"CONFIRMED", "CHECKED_IN"})
+                if st in allowed:
+                    item = dict(a)
+                    item["event_id"] = r["event_id"]
+                    item["event_title"] = r["title"]
+                    out.append(item)
+        return _sort_announcements(out)
+
     async def get_camp_form_config(self, event_id: UUID) -> dict[str, Any]:
         """Read customizable camp form_schema from core.events.config_json."""
         async with self._pool.acquire() as conn:
@@ -3204,10 +3956,12 @@ class InMemoryCoreStore:
                 continue
             lid = self.rev_id_map.get((event_id, gid)) or await self.manual_add_subject(event_id, gid)
             subj = self.subjects.get(gid, {})
+            login = next((l for l, u in self.users.items() if u.get("subject_gid") == gid), "")
             out.append(
                 {
                     "local_id": lid,
-                    "display_label": subj.get("full_name") or lid,
+                    "display_label": subj.get("full_name") or login or lid,
+                    "login": login,
                     "grade": subj.get("grade"),
                     "region": subj.get("region"),
                     "status": app["status"],
@@ -3665,6 +4419,367 @@ class InMemoryCoreStore:
             )
         candidates.sort(key=lambda x: (-x["score"], x["display_label"]))
         return candidates
+
+    async def get_camp_headcount(self, event_id: UUID, pii_cipher: Any = None) -> dict[str, Any]:
+        apps = await self.list_camp_applications(event_id, pii_cipher=pii_cipher)
+        staff_rows = await self.list_event_staff(event_id)
+        ev = self.events.get(event_id) or {}
+        cfg = ev.get("config_json") or {}
+        return _build_headcount_report(cfg, apps, staff_rows)
+
+    async def update_camp_headcount_dates(self, event_id: UUID, start_date: str, end_date: str) -> bool:
+        ev = self.events.get(event_id)
+        if not ev:
+            return False
+        cfg = dict(ev.get("config_json") or {})
+        hc = dict(cfg.get("headcount") or {})
+        hc["start_date"] = start_date.strip()[:10]
+        hc["end_date"] = end_date.strip()[:10]
+        cfg["headcount"] = hc
+        ev["config_json"] = cfg
+        return True
+
+    async def update_camp_headcount_person(
+        self, event_id: UUID, kind: str, person_key: str, payload: dict[str, Any]
+    ) -> bool:
+        ev = self.events.get(event_id)
+        if not ev:
+            return False
+        if kind == "student" and payload.get("status") in {"CONFIRMED", "CHECKED_IN", "DEPARTED", "DECLINED"}:
+            await self.set_camp_operational_status(event_id, person_key, str(payload["status"]), "")
+        cfg = dict(ev.get("config_json") or {})
+        hc = dict(cfg.get("headcount") or {})
+        bucket_name = "students" if kind == "student" else "staff"
+        bucket = dict(hc.get(bucket_name) or {})
+        entry = dict(bucket.get(person_key) or {})
+        for k in ("arrival_date", "arrival_slot", "departure_date", "departure_slot"):
+            if k in payload:
+                entry[k] = str(payload[k] or "").strip()
+        if kind == "student" and "dietary" in payload:
+            entry["dietary_override"] = str(payload["dietary"] or "").strip()
+        if kind == "staff":
+            if "on_site" in payload:
+                entry["on_site"] = bool(payload["on_site"])
+            if "dietary" in payload:
+                entry["dietary"] = str(payload["dietary"] or "").strip()
+        bucket[person_key] = entry
+        hc[bucket_name] = bucket
+        cfg["headcount"] = hc
+        ev["config_json"] = cfg
+        return True
+
+    async def get_camp_sheet(self, event_id: UUID, pii_cipher: Any = None) -> dict[str, Any]:
+        apps = await self.list_camp_applications(event_id, pii_cipher=pii_cipher)
+        ev = self.events.get(event_id) or {}
+        cfg = ev.get("config_json") or {}
+        cols = _normalize_sheet_columns(cfg.get("sheet_columns"))
+        vals = cfg.get("sheet_values") if isinstance(cfg.get("sheet_values"), dict) else {}
+        rows_out: list[dict[str, Any]] = []
+        for a in apps:
+            lid = str(a["local_id"])
+            row_cells = vals.get(lid) if isinstance(vals.get(lid), dict) else {}
+            rows_out.append(
+                {
+                    "local_id": lid,
+                    "full_name": a.get("full_name") or a.get("display_label") or "",
+                    "login": a.get("login") or "",
+                    "grade": a.get("grade"),
+                    "region": a.get("region") or "",
+                    "status": a.get("status") or "",
+                    "cells": {c["key"]: row_cells.get(c["key"], "") for c in cols},
+                }
+            )
+        return {"columns": cols, "rows": rows_out}
+
+    async def add_camp_sheet_column(
+        self, event_id: UUID, col_key: str, label: str, col_type: str, visible_to_student: bool
+    ) -> dict[str, Any] | None:
+        ev = self.events.get(event_id)
+        if not ev:
+            return None
+        ctype = col_type if col_type in {"text", "number"} else "text"
+        cfg = dict(ev.get("config_json") or {})
+        cols = _normalize_sheet_columns(cfg.get("sheet_columns"))
+        existing_keys = {c["key"] for c in cols}
+        key = col_key
+        idx = 2
+        while key in existing_keys:
+            key = f"{col_key}_{idx}"
+            idx += 1
+        col = {"key": key, "label": label.strip(), "type": ctype, "visible_to_student": bool(visible_to_student)}
+        cols.append(col)
+        cfg["sheet_columns"] = cols
+        ev["config_json"] = cfg
+        return col
+
+    async def remove_camp_sheet_column(self, event_id: UUID, col_key: str) -> bool:
+        ev = self.events.get(event_id)
+        if not ev:
+            return False
+        cfg = dict(ev.get("config_json") or {})
+        cols = _normalize_sheet_columns(cfg.get("sheet_columns"))
+        new_cols = [c for c in cols if c["key"] != col_key]
+        if len(new_cols) == len(cols):
+            return False
+        cfg["sheet_columns"] = new_cols
+        ev["config_json"] = cfg
+        return True
+
+    async def set_camp_sheet_cell(
+        self, event_id: UUID, local_id: str, col_key: str, raw_value: str
+    ) -> dict[str, Any] | None:
+        ev = self.events.get(event_id)
+        if not ev:
+            return None
+        gid = self.id_map.get((event_id, local_id))
+        if gid is None:
+            return None
+        cfg = dict(ev.get("config_json") or {})
+        cols = _normalize_sheet_columns(cfg.get("sheet_columns"))
+        col = next((c for c in cols if c["key"] == col_key), None)
+        if col is None:
+            return None
+        vals = dict(cfg.get("sheet_values") or {})
+        row_cells = dict(vals.get(local_id) or {})
+        val_str = str(raw_value or "").strip()
+        stored: Any = val_str
+        if col["type"] == "number":
+            num = _parse_optional_number(val_str)
+            stored = num if num is not None else ""
+            if num is not None:
+                fkey = _sheet_fact_key(event_id, col_key)
+                desc = f"{ev.get('title', 'Сборы')}: {col['label']}"
+                vis = "public_to_modules" if col.get("visible_to_student") else "private_to_owner"
+                self.field_registry[fkey] = FieldCatalogItem(
+                    field_key=fkey,
+                    namespace="mod.camp_sheet",
+                    owner_module="camp",
+                    data_type="decimal",
+                    visibility=vis,
+                    description=desc,
+                )
+                self.facts = [f for f in self.facts if not (f.get("gid") == gid and f.get("field_key") == fkey)]
+                self.facts.append(
+                    {
+                        "gid": gid,
+                        "event_id": event_id,
+                        "field_key": fkey,
+                        "value": num,
+                        "grade_at_event": (self.subjects.get(gid) or {}).get("grade"),
+                        "created_at": datetime.now(timezone.utc),
+                        "created_by": "user:camp_sheet",
+                    }
+                )
+        row_cells[col_key] = stored
+        vals[local_id] = row_cells
+        cfg["sheet_values"] = vals
+        ev["config_json"] = cfg
+        return {"local_id": local_id, "col_key": col_key, "value": stored}
+
+    async def bulk_import_camp_sheet(
+        self, event_id: UUID, rows: list[dict[str, str]], pii_cipher: Any = None
+    ) -> dict[str, Any]:
+        sheet = await self.get_camp_sheet(event_id, pii_cipher=pii_cipher)
+        by_lid = {r["local_id"].strip().lower(): r["local_id"] for r in sheet["rows"]}
+        by_login = {r["login"].strip().lower(): r["local_id"] for r in sheet["rows"] if r["login"]}
+        by_fio = {_norm_search(r["full_name"]): r["local_id"] for r in sheet["rows"] if r["full_name"]}
+
+        id_headers = {"фио", "участник", "имя", "full_name", "fio", "name", "логин", "login", "код", "local_id", "id"}
+        cols_by_label = {_norm_search(c["label"]): c["key"] for c in sheet["columns"]}
+        cols_by_key = {c["key"].lower(): c["key"] for c in sheet["columns"]}
+
+        created_columns: list[str] = []
+        if rows:
+            all_headers = list(rows[0].keys())
+            for h in all_headers:
+                hn = _norm_search(h)
+                if not hn or hn in id_headers:
+                    continue
+                if hn not in cols_by_label and hn not in cols_by_key:
+                    non_empty = [str(r.get(h, "")).strip() for r in rows if str(r.get(h, "")).strip()]
+                    is_num = bool(non_empty) and all(_parse_optional_number(v) is not None for v in non_empty)
+                    base_k = "".join(ch if ch.isalnum() else "_" for ch in hn).strip("_")[:28] or "col"
+                    col = await self.add_camp_sheet_column(event_id, base_k, h.strip(), "number" if is_num else "text", False)
+                    if col:
+                        cols_by_label[hn] = col["key"]
+                        cols_by_key[col["key"].lower()] = col["key"]
+                        created_columns.append(col["label"])
+
+        matched = 0
+        updated_cells = 0
+        unmatched: list[str] = []
+        for idx, r in enumerate(rows, start=1):
+            target_lid: str | None = None
+            id_hint = ""
+            for h, v in r.items():
+                hn = _norm_search(h)
+                vs = str(v or "").strip()
+                if not vs:
+                    continue
+                if hn in {"код", "local_id", "id"} and vs.lower() in by_lid:
+                    target_lid = by_lid[vs.lower()]
+                    break
+                if hn in {"логин", "login"} and vs.lower() in by_login:
+                    target_lid = by_login[vs.lower()]
+                    break
+                if hn in {"фио", "участник", "имя", "full_name", "fio", "name"}:
+                    id_hint = vs
+                    nv = _norm_search(vs)
+                    if nv in by_fio:
+                        target_lid = by_fio[nv]
+                        break
+                    if vs.lower() in by_login:
+                        target_lid = by_login[vs.lower()]
+                        break
+            if target_lid is None:
+                unmatched.append(id_hint or f"Строка #{idx}")
+                continue
+            matched += 1
+            for h, v in r.items():
+                hn = _norm_search(h)
+                if not hn or hn in id_headers:
+                    continue
+                ckey = cols_by_label.get(hn) or cols_by_key.get(hn)
+                if not ckey:
+                    continue
+                vs = str(v or "").strip()
+                if vs == "":
+                    continue
+                res = await self.set_camp_sheet_cell(event_id, target_lid, ckey, vs)
+                if res is not None:
+                    updated_cells += 1
+        return {
+            "matched": matched,
+            "updated_cells": updated_cells,
+            "created_columns": created_columns,
+            "unmatched": unmatched,
+        }
+
+    async def get_my_camp_sheet_visible(self, event_id: UUID, gid: UUID) -> list[dict[str, Any]]:
+        lid = self.rev_id_map.get((event_id, gid))
+        if not lid:
+            return []
+        ev = self.events.get(event_id) or {}
+        cfg = ev.get("config_json") or {}
+        cols = _normalize_sheet_columns(cfg.get("sheet_columns"))
+        vals = (cfg.get("sheet_values") or {}).get(str(lid), {})
+        out: list[dict[str, Any]] = []
+        for c in cols:
+            if not c.get("visible_to_student"):
+                continue
+            v = vals.get(c["key"], "")
+            if v != "" and v is not None:
+                out.append({"label": c["label"], "value": v})
+        return out
+
+    async def list_camp_announcements(self, event_id: UUID) -> list[dict[str, Any]]:
+        ev = self.events.get(event_id)
+        if not ev:
+            return []
+        cfg = ev.get("config_json") or {}
+        return _sort_announcements(cfg.get("announcements") or [])
+
+    async def publish_camp_announcement(
+        self,
+        event_id: UUID,
+        title: str,
+        body: str,
+        pinned: bool,
+        audience: str,
+        author_login: str,
+        notify: bool,
+        portal_url: str,
+    ) -> dict[str, Any] | None:
+        ev = self.events.get(event_id)
+        if not ev:
+            return None
+        aud = audience if audience in CAMP_ANNOUNCEMENT_AUDIENCE_STATUSES else "confirmed_and_checked_in"
+        allowed = CAMP_ANNOUNCEMENT_AUDIENCE_STATUSES[aud]
+        ann_id = str(uuid4())
+        now_iso = datetime.now(timezone.utc).isoformat()
+        notified = 0
+        if notify:
+            for (eid, gid), app in self.camp_applications.items():
+                if eid == event_id and app.get("status") in allowed:
+                    self.delivery_ticket_rows.append(
+                        {
+                            "gid": gid,
+                            "event_id": event_id,
+                            "template_id": "camp_announcement",
+                            "flat_vars": {
+                                "event_title": ev.get("title", "Сборы"),
+                                "title": title,
+                                "body": body,
+                                "portal_url": portal_url,
+                            },
+                        }
+                    )
+                    notified += 1
+        item = {
+            "id": ann_id,
+            "title": title,
+            "body": body,
+            "pinned": bool(pinned),
+            "audience": aud,
+            "created_at": now_iso,
+            "author_login": author_login,
+            "notified_count": notified,
+        }
+        cfg = dict(ev.get("config_json") or {})
+        anns = list(cfg.get("announcements") or [])
+        anns.append(item)
+        cfg["announcements"] = anns
+        ev["config_json"] = cfg
+        return item
+
+    async def toggle_pin_camp_announcement(self, event_id: UUID, ann_id: str) -> bool:
+        ev = self.events.get(event_id)
+        if not ev:
+            return False
+        cfg = dict(ev.get("config_json") or {})
+        anns = list(cfg.get("announcements") or [])
+        for a in anns:
+            if isinstance(a, dict) and str(a.get("id")) == ann_id:
+                a["pinned"] = not bool(a.get("pinned"))
+                cfg["announcements"] = anns
+                ev["config_json"] = cfg
+                return True
+        return False
+
+    async def delete_camp_announcement(self, event_id: UUID, ann_id: str) -> bool:
+        ev = self.events.get(event_id)
+        if not ev:
+            return False
+        cfg = dict(ev.get("config_json") or {})
+        anns = list(cfg.get("announcements") or [])
+        new_anns = [a for a in anns if not (isinstance(a, dict) and str(a.get("id")) == ann_id)]
+        if len(new_anns) == len(anns):
+            return False
+        cfg["announcements"] = new_anns
+        ev["config_json"] = cfg
+        return True
+
+    async def list_my_camp_announcements(self, gid: UUID, event_id: UUID | None = None) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for (eid, g), app in self.camp_applications.items():
+            if g != gid:
+                continue
+            if event_id is not None and eid != event_id:
+                continue
+            ev = self.events.get(eid)
+            if not ev:
+                continue
+            st = str(app.get("status") or "")
+            cfg = ev.get("config_json") or {}
+            for a in _sort_announcements(cfg.get("announcements") or []):
+                aud = str(a.get("audience") or "confirmed_and_checked_in")
+                allowed = CAMP_ANNOUNCEMENT_AUDIENCE_STATUSES.get(aud, {"CONFIRMED", "CHECKED_IN"})
+                if st in allowed:
+                    item = dict(a)
+                    item["event_id"] = eid
+                    item["event_title"] = ev.get("title", "Сборы")
+                    out.append(item)
+        return _sort_announcements(out)
 
     async def get_camp_form_config(self, event_id: UUID) -> dict[str, Any]:
         """Read customizable camp form_schema from in-memory event config_json."""

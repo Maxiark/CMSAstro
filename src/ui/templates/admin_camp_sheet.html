@@ -1,0 +1,186 @@
+{% extends "base.html" %}
+{% block title %}Ведомость смены: {{ event.title }} — {{ site.site_title }}{% endblock %}
+{% block content %}
+{% if msg %}
+  <div class="alert-ok">{{ msg }}</div>
+{% endif %}
+
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+    <div>
+      <h2 style="margin:0;">Ведомость смены: {{ event.title }}</h2>
+      <p style="margin:4px 0 0;font-size:13px;color:var(--muted);">
+        Учебные группы, комнаты, туры, соцрейтинг и замечания. Ячейки сохраняются автоматически при изменении; числовые столбцы попадают в систему рейтингов.
+      </p>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <a class="btn btn--sm" href="/admin/camps/{{ event.event_id }}">← К сборам</a>
+      <a class="btn btn--sm btn--primary" href="/admin/camps/{{ event.event_id }}/sheet/export.csv">Выгрузить CSV</a>
+    </div>
+  </div>
+</div>
+
+<!-- Управление столбцами и быстрый фильтр -->
+<div class="grid-2">
+  <div class="card">
+    <h3 style="margin-top:0;font-size:15px;">+ Добавить столбец</h3>
+    <form method="post" action="/admin/camps/{{ event.event_id }}/sheet/add-column" style="display:flex;flex-direction:column;gap:8px;">
+      <input type="text" name="label" placeholder="Название столбца (напр. Тур 1, Группа, Практика)" required>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <select name="col_type">
+          <option value="text">Текст (группа, комната, замечание)</option>
+          <option value="number">Число (баллы / соцрейтинг — пойдёт в рейтинги)</option>
+        </select>
+        <label style="font-size:12.5px;display:flex;align-items:center;gap:4px;">
+          <input type="checkbox" name="visible_to_student" value="1"> Видно ученику в кабинете
+        </label>
+        <button type="submit" class="btn btn--sm btn--primary">+ Добавить</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="card">
+    <details>
+      <summary style="cursor:pointer;font-weight:700;font-size:15px;">Вставить из Google Таблиц / Excel (Ctrl+V) или загрузить файл</summary>
+      <p style="margin:8px 0;font-size:12.5px;color:var(--muted);">
+        Первая строка — заголовки столбцов (обязательно столбец <code>ФИО</code>, <code>login</code> или <code>local_id</code>). Несуществующие столбцы создадутся автоматически.
+      </p>
+      <form method="post" action="/admin/camps/{{ event.event_id }}/sheet/import" enctype="multipart/form-data" style="display:flex;flex-direction:column;gap:8px;">
+        <textarea name="pasted_text" rows="4" placeholder="ФИО&#9;Учебная группа&#9;Соцрейтинг&#10;Иванов Иван&#9;Астро-1&#9;15"></textarea>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;">
+          <input type="file" name="file" accept=".csv,.xlsx,.tsv,.txt" style="font-size:12.5px;">
+          <button type="submit" class="btn btn--sm btn--primary">Импортировать в таблицу</button>
+        </div>
+      </form>
+    </details>
+  </div>
+</div>
+
+<!-- Основная интерактивная таблица -->
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+      <input id="sheet-filter" type="text" placeholder="Фильтр по ФИО, группе, статусу..." style="min-width:240px;" oninput="filterCampSheet()">
+      <span id="sheet-save-indicator" style="font-size:12.5px;color:var(--green);font-weight:600;"></span>
+    </div>
+    <span style="font-size:12.5px;color:var(--muted);">Участников: <strong>{{ sheet.rows|length }}</strong> · Клик по заголовку сортирует таблицу</span>
+  </div>
+
+  {% if sheet.rows %}
+    <div style="overflow-x:auto;">
+      <table id="camp-sheet-table" style="min-width:720px;">
+        <thead>
+          <tr>
+            <th style="cursor:pointer;white-space:nowrap;" onclick="sortCampSheet(0, 'text')">Участник ⇅</th>
+            <th style="cursor:pointer;white-space:nowrap;" onclick="sortCampSheet(1, 'number')">Кл. ⇅</th>
+            <th style="cursor:pointer;white-space:nowrap;" onclick="sortCampSheet(2, 'text')">Статус ⇅</th>
+            {% for col in sheet.columns %}
+              <th style="white-space:nowrap;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                  <span style="cursor:pointer;" onclick="sortCampSheet({{ loop.index + 2 }}, '{{ col.type }}')">
+                    {{ col.label }} {% if col.type == 'number' %}<span class="badge b-core" title="Числовой столбец">№</span>{% endif %}
+                    {% if col.visible_to_student %}<span class="badge b-ok" title="Видно ученику">👁</span>{% endif %}
+                    ⇅
+                  </span>
+                  <form method="post" action="/admin/camps/{{ event.event_id }}/sheet/remove-column" style="margin:0;" onsubmit="return confirm('Удалить столбец «{{ col.label }}»?');">
+                    <input type="hidden" name="col_key" value="{{ col.key }}">
+                    <button type="submit" style="border:none;background:none;color:#dc2626;cursor:pointer;font-weight:700;padding:0 2px;" title="Удалить столбец">×</button>
+                  </form>
+                </div>
+              </th>
+            {% endfor %}
+          </tr>
+        </thead>
+        <tbody>
+          {% for r in sheet.rows %}
+            <tr>
+              <td data-sort="{{ r.full_name or r.login }}" style="white-space:nowrap;">
+                <strong>{{ r.full_name or r.login or r.local_id }}</strong>
+                {% if r.login %}<div style="font-size:11px;color:var(--muted);">{{ r.login }}</div>{% endif %}
+              </td>
+              <td data-sort="{{ r.grade or 0 }}">{{ r.grade or "—" }}</td>
+              <td data-sort="{{ camp_status_labels.get(r.status, r.status) }}" style="white-space:nowrap;">
+                <span class="badge {% if r.status in ['CONFIRMED', 'CHECKED_IN'] %}b-ok{% elif r.status in ['DOCS_REJECTED', 'DECLINED', 'DEPARTED'] %}b-red{% else %}b-core{% endif %}">
+                  {{ camp_status_labels.get(r.status, r.status) }}
+                </span>
+              </td>
+              {% for col in sheet.columns %}
+                {% set cell_val = r.cells.get(col.key, '') %}
+                <td data-sort="{{ cell_val }}" style="padding:4px 6px;">
+                  <input
+                    type="{% if col.type == 'number' %}number{% else %}text{% endif %}"
+                    {% if col.type == 'number' %}step="any"{% endif %}
+                    name="value"
+                    value="{{ cell_val }}"
+                    hx-post="/admin/camps/{{ event.event_id }}/sheet/cell"
+                    hx-trigger="change"
+                    hx-swap="none"
+                    hx-vals='{"local_id": "{{ r.local_id }}", "col_key": "{{ col.key }}"}'
+                    oninput="this.parentElement.dataset.sort = this.value;"
+                    style="width:100%;min-width:{% if col.type == 'number' %}76px{% else %}110px{% endif %};padding:5px 7px;font-size:13px;"
+                  >
+                </td>
+              {% endfor %}
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p style="margin:0;color:var(--muted);font-size:13.5px;">На сборах пока нет участников. Добавьте их на карточке сборов.</p>
+  {% endif %}
+</div>
+
+<script>
+let _sheetSortCol = -1;
+let _sheetSortAsc = true;
+
+function sortCampSheet(colIdx, colType) {
+  const table = document.getElementById("camp-sheet-table");
+  if (!table) return;
+  const tbody = table.tBodies[0];
+  const rows = Array.from(tbody.rows);
+  if (_sheetSortCol === colIdx) { _sheetSortAsc = !_sheetSortAsc; } else { _sheetSortCol = colIdx; _sheetSortAsc = true; }
+  rows.sort((a, b) => {
+    const va = (a.cells[colIdx]?.dataset.sort ?? "").trim();
+    const vb = (b.cells[colIdx]?.dataset.sort ?? "").trim();
+    if (colType === "number") {
+      const na = va === "" ? -Infinity : parseFloat(va.replace(",", "."));
+      const nb = vb === "" ? -Infinity : parseFloat(vb.replace(",", "."));
+      return _sheetSortAsc ? (na - nb) : (nb - na);
+    }
+    return _sheetSortAsc ? va.localeCompare(vb, "ru") : vb.localeCompare(va, "ru");
+  });
+  rows.forEach(r => tbody.appendChild(r));
+}
+
+function filterCampSheet() {
+  const q = (document.getElementById("sheet-filter")?.value || "").trim().toLowerCase();
+  const table = document.getElementById("camp-sheet-table");
+  if (!table) return;
+  for (const row of table.tBodies[0].rows) {
+    let text = row.innerText.toLowerCase();
+    for (const inp of row.querySelectorAll("input")) {
+      text += " " + (inp.value || "").toLowerCase();
+    }
+    row.style.display = (!q || text.includes(q)) ? "" : "none";
+  }
+}
+
+document.body.addEventListener("htmx:afterRequest", function(evt) {
+  if (evt.detail.pathInfo && evt.detail.pathInfo.requestPath.endsWith("/sheet/cell")) {
+    const el = evt.detail.elt;
+    const ind = document.getElementById("sheet-save-indicator");
+    if (evt.detail.successful) {
+      el.style.borderColor = "#16a34a";
+      el.style.backgroundColor = "#f0fdf4";
+      if (ind) ind.textContent = "✓ Сохранено";
+      setTimeout(() => { el.style.borderColor = ""; el.style.backgroundColor = ""; }, 1200);
+    } else {
+      el.style.borderColor = "#dc2626";
+      if (ind) ind.textContent = "Ошибка сохранения";
+    }
+  }
+});
+</script>
+{% endblock %}

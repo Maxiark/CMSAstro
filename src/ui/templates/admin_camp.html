@@ -13,6 +13,8 @@
       {% if is_admin %}
         <a class="btn btn--sm" href="/admin/import">Массовый импорт баллов (CSV/XLSX)</a>
       {% endif %}
+      <a class="btn btn--sm btn--primary" href="/admin/camps/{{ event.event_id }}/sheet">Ведомость смены (Таблица)</a>
+      <a class="btn btn--sm" href="/admin/camps/{{ event.event_id }}/headcount">На базе и питание ({{ headcount_now.total }})</a>
       <a class="btn btn--sm" href="/admin/camps/{{ event.event_id }}/attendance.html" target="_blank">Печатная ведомость явки</a>
       <a class="btn btn--sm btn--primary" href="/admin/camps/{{ event.event_id }}/export.csv">Выгрузить список (CSV)</a>
     </div>
@@ -241,70 +243,9 @@
   </form>
 </div>
 
-<div class="card">
-  <details>
-    <summary style="cursor:pointer;font-weight:700;font-size:16px;">Настройка анкеты и списка документов этих сборов ({{ form_config.questions|length }} полей, {{ form_config.documents|length }} док.)</summary>
-    <div class="grid-2" style="margin-top:14px;">
-      <div>
-        <h3 style="margin:0 0 8px;font-size:14px;">Поля анкеты участника</h3>
-        <form method="post" action="/admin/camps/{{ event.event_id }}/form-config/add-question" style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px;">
-          <input type="text" name="label" placeholder="Название поля (напр. Номер рейса / поезда)" required>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-            <select name="field_type">
-              <option value="text">Строка текста</option>
-              <option value="textarea">Многострочный текст</option>
-              <option value="select">Выбор из списка</option>
-            </select>
-            <input type="text" name="options_csv" placeholder="Варианты через запятую (для списка)" style="flex:1;min-width:150px;">
-            <label style="font-size:12px;"><input type="checkbox" name="required" value="1" checked> Обязат.</label>
-            <button type="submit" class="btn btn--sm btn--primary">+ Поле</button>
-          </div>
-        </form>
-        <table>
-          <thead><tr><th>Поле</th><th>Тип</th><th></th></tr></thead>
-          <tbody>
-            {% for q in form_config.questions %}
-              <tr>
-                <td><strong>{{ q.label }}</strong>{% if q.required %} <span class="badge b-warn">*</span>{% endif %}</td>
-                <td>{{ q.type }}</td>
-                <td>
-                  <form method="post" action="/admin/camps/{{ event.event_id }}/form-config/remove-question" style="margin:0;">
-                    <input type="hidden" name="field_key" value="{{ q.key }}">
-                    <button type="submit" class="btn btn--sm btn--danger">Удалить</button>
-                  </form>
-                </td>
-              </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-      <div>
-        <h3 style="margin:0 0 8px;font-size:14px;">Требуемые документы (загрузка файлов)</h3>
-        <form method="post" action="/admin/camps/{{ event.event_id }}/form-config/add-document" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;align-items:center;">
-          <input type="text" name="label" placeholder="Название документа (напр. Полис ОМС)" required style="flex:1;min-width:180px;">
-          <label style="font-size:12px;"><input type="checkbox" name="required" value="1" checked> Обязат.</label>
-          <button type="submit" class="btn btn--sm btn--primary">+ Документ</button>
-        </form>
-        <table>
-          <thead><tr><th>Документ</th><th></th></tr></thead>
-          <tbody>
-            {% for dspec in form_config.documents %}
-              <tr>
-                <td><strong>{{ dspec.label }}</strong>{% if dspec.required %} <span class="badge b-warn">*</span>{% endif %}</td>
-                <td>
-                  <form method="post" action="/admin/camps/{{ event.event_id }}/form-config/remove-document" style="margin:0;">
-                    <input type="hidden" name="doc_key" value="{{ dspec.key }}">
-                    <button type="submit" class="btn btn--sm btn--danger">Удалить</button>
-                  </form>
-                </td>
-              </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  </details>
-</div>
+{% include "partials/camp_announcements.html" %}
+
+{% include "partials/camp_form_builder.html" %}
 
 <div class="card">
   <h2>5. Преподаватели, кураторы и жюри мероприятия ({{ staff|length }})</h2>

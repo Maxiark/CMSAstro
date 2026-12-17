@@ -1,0 +1,177 @@
+<div id="camp-form-builder" class="card">
+  <details {% if form_builder_open %}open{% endif %}>
+    <summary style="cursor:pointer;font-weight:700;font-size:16px;">
+      Конструктор анкеты и документов сборов ({{ form_config.questions|length }} вопр., {{ form_config.documents|length }} док.)
+    </summary>
+
+    {% if form_msg %}
+      <div style="margin-top:10px;padding:8px 12px;border-radius:8px;background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;font-size:13px;">
+        {{ form_msg }}
+      </div>
+    {% endif %}
+
+    <p style="margin:10px 0 12px;font-size:12px;color:var(--muted);">
+      Изменения сохраняются на месте без перезагрузки страницы. Для каждого документа выберите класс хранения:
+      <strong>Сейф ПДн (AES-256-GCM)</strong> — для паспортов, медсправок и согласий;
+      <strong>Временное (TTL)</strong> — для справок из школы, билетов и прочих временных файлов (удаляются автоматически по истечении срока).
+    </p>
+
+    <div class="grid-2" style="margin-top:10px;align-items:start;">
+      <!-- Колонка 1: Вопросы анкеты -->
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <h3 style="margin:0;font-size:14px;">Вопросы анкеты участника</h3>
+
+        {% for q in form_config.questions %}
+          <div style="border:1px solid var(--border);border-left:4px solid var(--primary);border-radius:10px;padding:10px 12px;background:#fff;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px;">
+              <span style="font-size:12px;font-weight:700;color:var(--muted);">Вопрос #{{ loop.index }}</span>
+              <div style="display:flex;gap:4px;align-items:center;">
+                {% if not loop.first %}
+                  <form hx-post="/admin/camps/{{ event.event_id }}/form-config/move-question" hx-target="#camp-form-builder" hx-swap="outerHTML" style="margin:0;">
+                    <input type="hidden" name="field_key" value="{{ q.key }}">
+                    <input type="hidden" name="direction" value="up">
+                    <button type="submit" class="btn btn--sm" title="Выше">↑</button>
+                  </form>
+                {% endif %}
+                {% if not loop.last %}
+                  <form hx-post="/admin/camps/{{ event.event_id }}/form-config/move-question" hx-target="#camp-form-builder" hx-swap="outerHTML" style="margin:0;">
+                    <input type="hidden" name="field_key" value="{{ q.key }}">
+                    <input type="hidden" name="direction" value="down">
+                    <button type="submit" class="btn btn--sm" title="Ниже">↓</button>
+                  </form>
+                {% endif %}
+                <form hx-post="/admin/camps/{{ event.event_id }}/form-config/remove-question" hx-target="#camp-form-builder" hx-swap="outerHTML" style="margin:0;">
+                  <input type="hidden" name="field_key" value="{{ q.key }}">
+                  <button type="submit" class="btn btn--sm btn--danger" title="Удалить вопрос">✕</button>
+                </form>
+              </div>
+            </div>
+
+            <form hx-post="/admin/camps/{{ event.event_id }}/form-config/update-question" hx-target="#camp-form-builder" hx-swap="outerHTML" style="display:flex;flex-direction:column;gap:6px;">
+              <input type="hidden" name="field_key" value="{{ q.key }}">
+              <input type="text" name="label" value="{{ q.label }}" required style="font-weight:600;">
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                <select name="field_type">
+                  <option value="text" {% if q.type == 'text' %}selected{% endif %}>Строка текста</option>
+                  <option value="textarea" {% if q.type == 'textarea' %}selected{% endif %}>Абзац (многострочный)</option>
+                  <option value="select" {% if q.type == 'select' %}selected{% endif %}>Выбор из списка</option>
+                </select>
+                <input type="text" name="options_csv" value="{{ (q.options or [])|join(', ') }}" placeholder="Варианты через запятую (для списка)" style="flex:1;min-width:140px;">
+              </div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:2px;">
+                <label style="font-size:12px;display:flex;align-items:center;gap:4px;">
+                  <input type="checkbox" name="required" value="1" {% if q.required %}checked{% endif %}> Обязательный вопрос
+                </label>
+                <button type="submit" class="btn btn--sm">Сохранить</button>
+              </div>
+            </form>
+          </div>
+        {% endfor %}
+
+        <!-- Карточка добавления нового вопроса -->
+        <div style="border:1px dashed var(--primary);border-radius:10px;padding:12px;background:#f8fafc;">
+          <div style="font-size:12px;font-weight:700;color:var(--primary);margin-bottom:8px;">+ Добавить новый вопрос</div>
+          <form method="post" action="/admin/camps/{{ event.event_id }}/form-config/add-question" hx-post="/admin/camps/{{ event.event_id }}/form-config/add-question" hx-target="#camp-form-builder" hx-swap="outerHTML" style="display:flex;flex-direction:column;gap:6px;">
+            <input type="text" name="label" placeholder="Текст вопроса (напр. Номер рейса / поезда)" required>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <select name="field_type">
+                <option value="text">Строка текста</option>
+                <option value="textarea">Абзац (многострочный)</option>
+                <option value="select">Выбор из списка</option>
+              </select>
+              <input type="text" name="options_csv" placeholder="Варианты через запятую (для списка)" style="flex:1;min-width:140px;">
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <label style="font-size:12px;display:flex;align-items:center;gap:4px;">
+                <input type="checkbox" name="required" value="1" checked> Обязательный вопрос
+              </label>
+              <button type="submit" class="btn btn--sm btn--primary">+ Добавить вопрос</button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <!-- Колонка 2: Документы (слоты загрузки файлов) -->
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <h3 style="margin:0;font-size:14px;">Документы для загрузки участником</h3>
+
+        {% for dspec in form_config.documents %}
+          {% set is_ttl = dspec.storage_class == 'event_ttl' %}
+          <div style="border:1px solid var(--border);border-left:4px solid {% if is_ttl %}#d97706{% else %}#059669{% endif %};border-radius:10px;padding:10px 12px;background:#fff;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span style="font-size:12px;font-weight:700;color:var(--muted);">Документ #{{ loop.index }}</span>
+                {% if is_ttl %}
+                  <span class="badge b-warn">Временное · TTL {{ dspec.ttl_days or 90 }} дн.</span>
+                {% else %}
+                  <span class="badge b-ok">Сейф ПДн · AES-256</span>
+                {% endif %}
+              </div>
+              <div style="display:flex;gap:4px;align-items:center;">
+                {% if not loop.first %}
+                  <form hx-post="/admin/camps/{{ event.event_id }}/form-config/move-document" hx-target="#camp-form-builder" hx-swap="outerHTML" style="margin:0;">
+                    <input type="hidden" name="doc_key" value="{{ dspec.key }}">
+                    <input type="hidden" name="direction" value="up">
+                    <button type="submit" class="btn btn--sm" title="Выше">↑</button>
+                  </form>
+                {% endif %}
+                {% if not loop.last %}
+                  <form hx-post="/admin/camps/{{ event.event_id }}/form-config/move-document" hx-target="#camp-form-builder" hx-swap="outerHTML" style="margin:0;">
+                    <input type="hidden" name="doc_key" value="{{ dspec.key }}">
+                    <input type="hidden" name="direction" value="down">
+                    <button type="submit" class="btn btn--sm" title="Ниже">↓</button>
+                  </form>
+                {% endif %}
+                <form hx-post="/admin/camps/{{ event.event_id }}/form-config/remove-document" hx-target="#camp-form-builder" hx-swap="outerHTML" style="margin:0;">
+                  <input type="hidden" name="doc_key" value="{{ dspec.key }}">
+                  <button type="submit" class="btn btn--sm btn--danger" title="Удалить слот">✕</button>
+                </form>
+              </div>
+            </div>
+
+            <form hx-post="/admin/camps/{{ event.event_id }}/form-config/update-document" hx-target="#camp-form-builder" hx-swap="outerHTML" style="display:flex;flex-direction:column;gap:6px;">
+              <input type="hidden" name="doc_key" value="{{ dspec.key }}">
+              <input type="text" name="label" value="{{ dspec.label }}" required style="font-weight:600;">
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                <select name="storage_class" style="flex:1;min-width:170px;">
+                  <option value="pii_vault" {% if not is_ttl %}selected{% endif %}>Сейф ПДн (AES-256-GCM)</option>
+                  <option value="event_ttl" {% if is_ttl %}selected{% endif %}>Временное хранилище (TTL)</option>
+                </select>
+                <input type="number" name="ttl_days" value="{{ dspec.ttl_days or 90 }}" min="1" max="3650" title="Срок хранения в днях (только для TTL)" style="width:82px;">
+                <span style="font-size:11px;color:var(--muted);">дн. (TTL)</span>
+              </div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:2px;">
+                <label style="font-size:12px;display:flex;align-items:center;gap:4px;">
+                  <input type="checkbox" name="required" value="1" {% if dspec.required %}checked{% endif %}> Обязательный документ
+                </label>
+                <button type="submit" class="btn btn--sm">Сохранить</button>
+              </div>
+            </form>
+          </div>
+        {% endfor %}
+
+        <!-- Карточка добавления нового документа -->
+        <div style="border:1px dashed #059669;border-radius:10px;padding:12px;background:#f8fafc;">
+          <div style="font-size:12px;font-weight:700;color:#059669;margin-bottom:8px;">+ Добавить слот документа</div>
+          <form method="post" action="/admin/camps/{{ event.event_id }}/form-config/add-document" hx-post="/admin/camps/{{ event.event_id }}/form-config/add-document" hx-target="#camp-form-builder" hx-swap="outerHTML" style="display:flex;flex-direction:column;gap:6px;">
+            <input type="text" name="label" placeholder="Название документа (напр. Полис ОМС или Билет)" required>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <select name="storage_class" style="flex:1;min-width:170px;">
+                <option value="pii_vault" selected>Сейф ПДн (AES-256-GCM)</option>
+                <option value="event_ttl">Временное хранилище (TTL)</option>
+              </select>
+              <input type="number" name="ttl_days" value="90" min="1" max="3650" title="Срок хранения в днях (для TTL)" style="width:82px;">
+              <span style="font-size:11px;color:var(--muted);">дн. (TTL)</span>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <label style="font-size:12px;display:flex;align-items:center;gap:4px;">
+                <input type="checkbox" name="required" value="1" checked> Обязательный документ
+              </label>
+              <button type="submit" class="btn btn--sm btn--primary">+ Добавить документ</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+  </details>
+</div>

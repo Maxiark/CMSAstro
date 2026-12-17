@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import base64
+import csv
+import io
+from datetime import datetime, timedelta, timezone
 import html
 import json
 import os
@@ -29,7 +32,7 @@ from src.core.importer import (
     parse_student_roster_rows,
     parse_tabular_bytes,
 )
-from src.drivers.file_vault import FileVaultDriver
+from src.drivers.file_vault import FileExpiredError, FileVaultDriver
 
 ALLOWED_SCAN_EXTS: dict[str, str] = {
     ".pdf": "application/pdf",
@@ -441,6 +444,7 @@ def build_ui_router(
         )
         profile = {"role": _human_role_label(human), **profile_data}
         my_events = await store.list_my_events(human.subject_gid) if human.subject_gid else []
+        my_announcements = await store.list_my_camp_announcements(human.subject_gid) if human.subject_gid else []
         field_descriptions = await store.get_field_descriptions()
         return _render(
             "me.html",
@@ -450,6 +454,7 @@ def build_ui_router(
                 active_nav="me",
                 profile=profile,
                 my_events=my_events,
+                my_announcements=my_announcements,
                 field_descriptions=field_descriptions,
             ),
         )
@@ -1482,6 +1487,8 @@ def build_ui_router(
         event_info = await store.get_event_info(event_id)
         rating_metrics = await store.list_available_rating_metrics()
         form_config = await store.get_camp_form_config(event_id)
+        announcements = await store.list_camp_announcements(event_id)
+        headcount_now = (await store.get_camp_headcount(event_id, pii_cipher=pii_cipher))["now"]
         staff_roles = ["TEAM_LEADER", "CAMP_CURATOR", "JURY", "JURY_CHAIR", "VENUE_ADMIN", "EVENT_ORGANIZER"]
         return _render(
             "admin_camp.html",
@@ -1493,6 +1500,8 @@ def build_ui_router(
                 event_info=event_info,
                 rating_metrics=rating_metrics,
                 form_config=form_config,
+                announcements=announcements,
+                headcount_now=headcount_now,
                 apps=apps,
                 counts=counts,
                 staff=staff,
@@ -1530,21 +1539,41 @@ def build_ui_router(
         log_port.emit(f"user:{human.user_id}", "camp.info_update", str(event_id), "ALLOW")
         return _flash_redirect(f"/admin/camps/{event_id}", "Памятка участника сохранена")
 
+    async def _form_builder_response(
+        request: Request, event_id: UUID, form_msg: str
+    ) -> Response:
+        if request.headers.get("HX-Request", "").lower() == "true":
+            events = await store.list_events()
+            ev = next((e for e in events if e["event_id"] == event_id), None)
+            form_config = await store.get_camp_form_config(event_id)
+            return _render(
+                "partials/camp_form_builder.html",
+                {
+                    "request": request,
+                    "event": ev or {"event_id": event_id},
+                    "form_config": form_config,
+                    "form_builder_open": True,
+                    "form_msg": form_msg,
+                },
+            )
+        return _flash_redirect(f"/admin/camps/{event_id}", form_msg)
+
     @router.post("/admin/camps/{event_id}/form-config/add-question")
     async def admin_camp_add_question(
+        request: Request,
         event_id: UUID,
         label: str = Form(...),
         field_type: str = Form(default="text"),
         options_csv: str = Form(default=""),
         required: str = Form(default=""),
         human: HumanPrincipal = Depends(require_ui_human),
-    ) -> RedirectResponse:
-        """Add a custom question field to this camp's registration questionnaire."""
+    ) -> Response:
+        """Add a custom question field to this camp's registration questionnaire (HTMX-capable)."""
         if not await _can_manage_event(human, event_id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
         clean_label = label.strip()
         if not clean_label:
-            return _flash_redirect(f"/admin/camps/{event_id}", "Укажите название поля анкеты")
+            return await _form_builder_response(request, event_id, "Укажите название поля анкеты")
         cfg = await store.get_camp_form_config(event_id)
         existing_keys = {q["key"] for q in cfg["questions"]}
         base_key = _slugify_key(clean_label, "question")
@@ -1560,36 +1589,95 @@ def build_ui_router(
         )
         await store.update_camp_form_config(event_id, cfg)
         log_port.emit(f"user:{human.user_id}", "camp.form_add_question", str(event_id), "ALLOW", {"key": key})
-        return _flash_redirect(f"/admin/camps/{event_id}", f"Добавлено поле анкеты: {clean_label}")
+        return await _form_builder_response(request, event_id, f"Добавлен вопрос: {clean_label}")
+
+    @router.post("/admin/camps/{event_id}/form-config/update-question")
+    async def admin_camp_update_question(
+        request: Request,
+        event_id: UUID,
+        field_key: str = Form(...),
+        label: str = Form(...),
+        field_type: str = Form(default="text"),
+        options_csv: str = Form(default=""),
+        required: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> Response:
+        """Update an existing question field in place (HTMX-capable)."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
+        clean_label = label.strip()
+        if not clean_label:
+            return await _form_builder_response(request, event_id, "Название вопроса не может быть пустым")
+        cfg = await store.get_camp_form_config(event_id)
+        ftype = field_type if field_type in {"text", "textarea", "select"} else "text"
+        opts = [o.strip() for o in options_csv.split(",") if o.strip()] if ftype == "select" else []
+        for q in cfg["questions"]:
+            if q["key"] == field_key:
+                q["label"] = clean_label
+                q["type"] = ftype
+                q["options"] = opts
+                q["required"] = bool(required)
+                break
+        await store.update_camp_form_config(event_id, cfg)
+        log_port.emit(f"user:{human.user_id}", "camp.form_update_question", str(event_id), "ALLOW", {"key": field_key})
+        return await _form_builder_response(request, event_id, f"Вопрос обновлён: {clean_label}")
+
+    @router.post("/admin/camps/{event_id}/form-config/move-question")
+    async def admin_camp_move_question(
+        request: Request,
+        event_id: UUID,
+        field_key: str = Form(...),
+        direction: str = Form(...),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> Response:
+        """Reorder a question up or down (HTMX-capable)."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
+        cfg = await store.get_camp_form_config(event_id)
+        qs = cfg["questions"]
+        idx = next((i for i, q in enumerate(qs) if q["key"] == field_key), None)
+        if idx is not None:
+            if direction == "up" and idx > 0:
+                qs[idx - 1], qs[idx] = qs[idx], qs[idx - 1]
+            elif direction == "down" and idx < len(qs) - 1:
+                qs[idx + 1], qs[idx] = qs[idx], qs[idx + 1]
+            await store.update_camp_form_config(event_id, cfg)
+        return await _form_builder_response(request, event_id, "Порядок вопросов обновлён")
 
     @router.post("/admin/camps/{event_id}/form-config/remove-question")
     async def admin_camp_remove_question(
+        request: Request,
         event_id: UUID,
         field_key: str = Form(...),
         human: HumanPrincipal = Depends(require_ui_human),
-    ) -> RedirectResponse:
-        """Remove a question field from this camp's registration questionnaire."""
+    ) -> Response:
+        """Remove a question field from this camp's registration questionnaire (HTMX-capable)."""
         if not await _can_manage_event(human, event_id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
         cfg = await store.get_camp_form_config(event_id)
         cfg["questions"] = [q for q in cfg["questions"] if q["key"] != field_key]
         await store.update_camp_form_config(event_id, cfg)
         log_port.emit(f"user:{human.user_id}", "camp.form_remove_question", str(event_id), "ALLOW", {"key": field_key})
-        return _flash_redirect(f"/admin/camps/{event_id}", "Поле анкеты удалено")
+        return await _form_builder_response(request, event_id, "Вопрос удалён из анкеты")
 
     @router.post("/admin/camps/{event_id}/form-config/add-document")
     async def admin_camp_add_document(
+        request: Request,
         event_id: UUID,
         label: str = Form(...),
+        storage_class: str = Form(default="pii_vault"),
+        ttl_days: int = Form(default=90),
         required: str = Form(default=""),
         human: HumanPrincipal = Depends(require_ui_human),
-    ) -> RedirectResponse:
-        """Add a required/optional document upload slot to this camp."""
+    ) -> Response:
+        """Add a required/optional document upload slot with storage class (pii_vault or event_ttl)."""
         if not await _can_manage_event(human, event_id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
         clean_label = label.strip()
         if not clean_label:
-            return _flash_redirect(f"/admin/camps/{event_id}", "Укажите название документа")
+            return await _form_builder_response(request, event_id, "Укажите название документа")
+        sc = storage_class if storage_class in {"pii_vault", "event_ttl"} else "pii_vault"
+        ttl = max(1, min(3650, int(ttl_days or 90))) if sc == "event_ttl" else 0
         cfg = await store.get_camp_form_config(event_id)
         existing_keys = {d["key"] for d in cfg["documents"]}
         base_key = _slugify_key(clean_label, "doc")
@@ -1598,25 +1686,419 @@ def build_ui_router(
         while key in existing_keys:
             key = f"{base_key}_{idx}"
             idx += 1
-        cfg["documents"].append({"key": key, "label": clean_label, "required": bool(required)})
+        cfg["documents"].append(
+            {"key": key, "label": clean_label, "required": bool(required), "storage_class": sc, "ttl_days": ttl}
+        )
         await store.update_camp_form_config(event_id, cfg)
-        log_port.emit(f"user:{human.user_id}", "camp.form_add_document", str(event_id), "ALLOW", {"key": key})
-        return _flash_redirect(f"/admin/camps/{event_id}", f"Добавлен документ: {clean_label}")
+        log_port.emit(
+            f"user:{human.user_id}",
+            "camp.form_add_document",
+            str(event_id),
+            "ALLOW",
+            {"key": key, "storage_class": sc, "ttl_days": ttl},
+        )
+        return await _form_builder_response(request, event_id, f"Добавлен документ: {clean_label}")
+
+    @router.post("/admin/camps/{event_id}/form-config/update-document")
+    async def admin_camp_update_document(
+        request: Request,
+        event_id: UUID,
+        doc_key: str = Form(...),
+        label: str = Form(...),
+        storage_class: str = Form(default="pii_vault"),
+        ttl_days: int = Form(default=90),
+        required: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> Response:
+        """Update an existing document slot including its storage class and TTL (HTMX-capable)."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
+        clean_label = label.strip()
+        if not clean_label:
+            return await _form_builder_response(request, event_id, "Название документа не может быть пустым")
+        sc = storage_class if storage_class in {"pii_vault", "event_ttl"} else "pii_vault"
+        ttl = max(1, min(3650, int(ttl_days or 90))) if sc == "event_ttl" else 0
+        cfg = await store.get_camp_form_config(event_id)
+        for d in cfg["documents"]:
+            if d["key"] == doc_key:
+                d["label"] = clean_label
+                d["required"] = bool(required)
+                d["storage_class"] = sc
+                d["ttl_days"] = ttl
+                break
+        await store.update_camp_form_config(event_id, cfg)
+        log_port.emit(
+            f"user:{human.user_id}",
+            "camp.form_update_document",
+            str(event_id),
+            "ALLOW",
+            {"key": doc_key, "storage_class": sc, "ttl_days": ttl},
+        )
+        return await _form_builder_response(request, event_id, f"Документ обновлён: {clean_label}")
+
+    @router.post("/admin/camps/{event_id}/form-config/move-document")
+    async def admin_camp_move_document(
+        request: Request,
+        event_id: UUID,
+        doc_key: str = Form(...),
+        direction: str = Form(...),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> Response:
+        """Reorder a document slot up or down (HTMX-capable)."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
+        cfg = await store.get_camp_form_config(event_id)
+        ds = cfg["documents"]
+        idx = next((i for i, d in enumerate(ds) if d["key"] == doc_key), None)
+        if idx is not None:
+            if direction == "up" and idx > 0:
+                ds[idx - 1], ds[idx] = ds[idx], ds[idx - 1]
+            elif direction == "down" and idx < len(ds) - 1:
+                ds[idx + 1], ds[idx] = ds[idx], ds[idx + 1]
+            await store.update_camp_form_config(event_id, cfg)
+        return await _form_builder_response(request, event_id, "Порядок документов обновлён")
 
     @router.post("/admin/camps/{event_id}/form-config/remove-document")
     async def admin_camp_remove_document(
+        request: Request,
         event_id: UUID,
         doc_key: str = Form(...),
         human: HumanPrincipal = Depends(require_ui_human),
-    ) -> RedirectResponse:
-        """Remove a document slot from this camp's registration form."""
+    ) -> Response:
+        """Remove a document slot from this camp's registration form (HTMX-capable)."""
         if not await _can_manage_event(human, event_id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
         cfg = await store.get_camp_form_config(event_id)
         cfg["documents"] = [d for d in cfg["documents"] if d["key"] != doc_key]
         await store.update_camp_form_config(event_id, cfg)
         log_port.emit(f"user:{human.user_id}", "camp.form_remove_document", str(event_id), "ALLOW", {"key": doc_key})
-        return _flash_redirect(f"/admin/camps/{event_id}", "Слот документа удалён")
+        return await _form_builder_response(request, event_id, "Слот документа удалён")
+
+    async def _announcements_response(request: Request, event_id: UUID, ann_msg: str) -> Response:
+        if request.headers.get("HX-Request", "").lower() == "true":
+            events = await store.list_events()
+            ev = next((e for e in events if e["event_id"] == event_id), None)
+            anns = await store.list_camp_announcements(event_id)
+            return _render(
+                "partials/camp_announcements.html",
+                {"request": request, "event": ev or {"event_id": event_id}, "announcements": anns, "ann_msg": ann_msg},
+            )
+        return _flash_redirect(f"/admin/camps/{event_id}", ann_msg)
+
+    @router.post("/admin/camps/{event_id}/announcements/create")
+    async def admin_camp_announcement_create(
+        request: Request,
+        event_id: UUID,
+        title: str = Form(...),
+        body: str = Form(...),
+        audience: str = Form(default="confirmed_and_checked_in"),
+        pinned: str = Form(default=""),
+        notify: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> Response:
+        """Publish an announcement for a camp and optionally enqueue notifications."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
+        clean_title, clean_body = title.strip(), body.strip()
+        if not clean_title or not clean_body:
+            return await _announcements_response(request, event_id, "Укажите заголовок и текст объявления")
+        portal_url = f"{str(request.base_url).rstrip('/')}/me/camps/{event_id}"
+        all_users = await store.list_users_admin()
+        author = next((u["login"] for u in all_users if u["user_id"] == human.user_id), "staff")
+        item = await store.publish_camp_announcement(
+            event_id=event_id,
+            title=clean_title,
+            body=clean_body,
+            pinned=bool(pinned),
+            audience=audience,
+            author_login=author,
+            notify=bool(notify),
+            portal_url=portal_url,
+        )
+        if item is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found")
+        log_port.emit(
+            f"user:{human.user_id}",
+            "camp.announcement_publish",
+            str(event_id),
+            "ALLOW",
+            {"notified_count": item["notified_count"], "audience": item["audience"]},
+        )
+        msg_txt = f"Объявление опубликовано (уведомлений в очереди: {item['notified_count']})" if notify else "Объявление опубликовано на сайте"
+        return await _announcements_response(request, event_id, msg_txt)
+
+    @router.post("/admin/camps/{event_id}/announcements/toggle-pin")
+    async def admin_camp_announcement_toggle_pin(
+        request: Request,
+        event_id: UUID,
+        ann_id: str = Form(...),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> Response:
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
+        await store.toggle_pin_camp_announcement(event_id, ann_id)
+        return await _announcements_response(request, event_id, "Статус закрепления обновлён")
+
+    @router.post("/admin/camps/{event_id}/announcements/delete")
+    async def admin_camp_announcement_delete(
+        request: Request,
+        event_id: UUID,
+        ann_id: str = Form(...),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> Response:
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
+        await store.delete_camp_announcement(event_id, ann_id)
+        log_port.emit(f"user:{human.user_id}", "camp.announcement_delete", str(event_id), "ALLOW")
+        return await _announcements_response(request, event_id, "Объявление удалено")
+
+    @router.get("/admin/camps/{event_id}/sheet", response_class=HTMLResponse)
+    async def admin_camp_sheet_page(
+        request: Request,
+        event_id: UUID,
+        msg: str = "",
+        human: HumanPrincipal | None = Depends(current_human_optional),
+    ) -> Any:
+        """Render interactive spreadsheet-style camp roster & scores table."""
+        if human is None:
+            return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
+        events = await store.list_events()
+        ev = next((e for e in events if e["event_id"] == event_id), None)
+        if ev is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found")
+        sheet = await store.get_camp_sheet(event_id, pii_cipher=pii_cipher)
+        return _render(
+            "admin_camp_sheet.html",
+            await _ctx(
+                request,
+                human,
+                active_nav="admin" if _is_admin(human) else "staff_events",
+                event=ev,
+                sheet=sheet,
+                msg=msg,
+            ),
+        )
+
+    @router.post("/admin/camps/{event_id}/sheet/add-column")
+    async def admin_camp_sheet_add_column(
+        event_id: UUID,
+        label: str = Form(...),
+        col_type: str = Form(default="text"),
+        visible_to_student: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
+        clean_label = label.strip()
+        if not clean_label:
+            return _flash_redirect(f"/admin/camps/{event_id}/sheet", "Укажите название столбца")
+        col_key = _slugify_key(clean_label, "col")
+        await store.add_camp_sheet_column(event_id, col_key, clean_label, col_type, bool(visible_to_student))
+        log_port.emit(f"user:{human.user_id}", "camp.sheet_add_col", str(event_id), "ALLOW", {"col_key": col_key})
+        return _flash_redirect(f"/admin/camps/{event_id}/sheet", f"Столбец добавлен: {clean_label}")
+
+    @router.post("/admin/camps/{event_id}/sheet/remove-column")
+    async def admin_camp_sheet_remove_column(
+        event_id: UUID,
+        col_key: str = Form(...),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
+        await store.remove_camp_sheet_column(event_id, col_key)
+        return _flash_redirect(f"/admin/camps/{event_id}/sheet", "Столбец удалён")
+
+    @router.post("/admin/camps/{event_id}/sheet/cell")
+    async def admin_camp_sheet_set_cell(
+        event_id: UUID,
+        local_id: str = Form(...),
+        col_key: str = Form(...),
+        value: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> Response:
+        """HTMX inline cell update (no page reload)."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
+        res = await store.set_camp_sheet_cell(event_id, local_id.strip(), col_key.strip(), value)
+        if res is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Participant or column not found")
+        log_port.emit(f"user:{human.user_id}", "camp.sheet_cell", str(event_id), "ALLOW", {"col_key": col_key})
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @router.post("/admin/camps/{event_id}/sheet/import")
+    async def admin_camp_sheet_import(
+        event_id: UUID,
+        pasted_text: str = Form(default=""),
+        file: UploadFile | None = File(default=None),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Import pasted TSV/CSV from Google Sheets / Excel or uploaded CSV/XLSX into camp sheet."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
+        rows: list[dict[str, str]] = []
+        if file is not None and (file.filename or "").strip():
+            raw = await file.read()
+            if raw:
+                _hdrs, parsed = parse_tabular_bytes(file.filename or "sheet.csv", raw)
+                rows = [{str(k): str(v) for k, v in r.items()} for r in parsed]
+        elif pasted_text.strip():
+            clean_text = pasted_text.strip("\r\n")
+            first_line = clean_text.splitlines()[0] if clean_text.splitlines() else ""
+            delim = "\t" if "\t" in first_line else (";" if ";" in first_line else ",")
+            reader = csv.DictReader(io.StringIO(clean_text), delimiter=delim)
+            for row in reader:
+                cleaned = {str(k or "").strip(): str(v or "").strip() for k, v in row.items() if k is not None}
+                if any(cleaned.values()):
+                    rows.append(cleaned)
+        if not rows:
+            return _flash_redirect(f"/admin/camps/{event_id}/sheet", "Не найдено строк для импорта (вставьте таблицу с заголовками или выберите файл)")
+        res = await store.bulk_import_camp_sheet(event_id, rows, pii_cipher=pii_cipher)
+        log_port.emit(
+            f"user:{human.user_id}",
+            "camp.sheet_import",
+            str(event_id),
+            "ALLOW",
+            {"matched": res["matched"], "updated_cells": res["updated_cells"]},
+        )
+        parts = [f"Сопоставлено участников: {res['matched']}", f"обновлено ячеек: {res['updated_cells']}"]
+        if res["created_columns"]:
+            parts.append("созданы столбцы: " + ", ".join(res["created_columns"]))
+        if res["unmatched"]:
+            parts.append("не найдены: " + ", ".join(res["unmatched"][:5]))
+        return _flash_redirect(f"/admin/camps/{event_id}/sheet", " · ".join(parts))
+
+    @router.get("/admin/camps/{event_id}/sheet/export.csv")
+    async def admin_camp_sheet_export(
+        event_id: UUID,
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> Response:
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
+        sheet = await store.get_camp_sheet(event_id, pii_cipher=pii_cipher)
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        headers = ["ФИО", "Логин", "Класс", "Регион", "Статус"] + [c["label"] for c in sheet["columns"]]
+        writer.writerow(headers)
+        for r in sheet["rows"]:
+            row_vals = [
+                r["full_name"],
+                r["login"],
+                r["grade"] or "",
+                r["region"],
+                CAMP_STATUS_LABELS.get(r["status"], r["status"]),
+            ] + [r["cells"].get(c["key"], "") for c in sheet["columns"]]
+            safe_row = [f"'{v}" if isinstance(v, str) and v.startswith(("=", "+", "-", "@")) else v for v in row_vals]
+            writer.writerow(safe_row)
+        data = ("﻿" + buf.getvalue()).encode("utf-8")
+        return Response(
+            content=data,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="camp_sheet_{str(event_id)[:8]}.csv"'},
+        )
+
+    @router.get("/admin/camps/{event_id}/headcount", response_class=HTMLResponse)
+    async def admin_camp_headcount_page(
+        request: Request,
+        event_id: UUID,
+        msg: str = "",
+        human: HumanPrincipal | None = Depends(current_human_optional),
+    ) -> Any:
+        """Render on-site headcount & meal forecast page for students and staff."""
+        if human is None:
+            return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
+        events = await store.list_events()
+        ev = next((e for e in events if e["event_id"] == event_id), None)
+        if ev is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found")
+        hc = await store.get_camp_headcount(event_id, pii_cipher=pii_cipher)
+        return _render(
+            "admin_camp_headcount.html",
+            await _ctx(
+                request,
+                human,
+                active_nav="admin" if _is_admin(human) else "staff_events",
+                event=ev,
+                hc=hc,
+                msg=msg,
+            ),
+        )
+
+    @router.post("/admin/camps/{event_id}/headcount/dates")
+    async def admin_camp_headcount_dates(
+        event_id: UUID,
+        start_date: str = Form(...),
+        end_date: str = Form(...),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
+        await store.update_camp_headcount_dates(event_id, start_date, end_date)
+        return _flash_redirect(f"/admin/camps/{event_id}/headcount", "Период прогноза питания обновлён")
+
+    @router.post("/admin/camps/{event_id}/headcount/person")
+    async def admin_camp_headcount_person(
+        event_id: UUID,
+        kind: str = Form(...),
+        person_key: str = Form(...),
+        status_val: str = Form(default="", alias="status"),
+        on_site: str = Form(default=""),
+        arrival_date: str = Form(default=""),
+        arrival_slot: str = Form(default="morning"),
+        departure_date: str = Form(default=""),
+        departure_slot: str = Form(default="evening"),
+        dietary: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
+        payload: dict[str, Any] = {
+            "arrival_date": arrival_date,
+            "arrival_slot": arrival_slot,
+            "departure_date": departure_date,
+            "departure_slot": departure_slot,
+            "dietary": dietary,
+        }
+        if kind == "student" and status_val:
+            payload["status"] = status_val
+        if kind == "staff":
+            payload["on_site"] = bool(on_site)
+        await store.update_camp_headcount_person(event_id, kind, person_key, payload)
+        log_port.emit(f"user:{human.user_id}", "camp.headcount_update", str(event_id), "ALLOW", {"kind": kind})
+        return _flash_redirect(f"/admin/camps/{event_id}/headcount", "График и статус сохранены")
+
+    @router.get("/admin/camps/{event_id}/headcount/export.csv")
+    async def admin_camp_headcount_export(
+        event_id: UUID,
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> Response:
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
+        hc = await store.get_camp_headcount(event_id, pii_cipher=pii_cipher)
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow([
+            "Дата",
+            "Завтрак (дети)", "Завтрак (штаб)", "Завтрак (ИТОГО)",
+            "Обед (дети)", "Обед (штаб)", "Обед (ИТОГО)",
+            "Ужин (дети)", "Ужин (штаб)", "Ужин (ИТОГО)",
+        ])
+        for d in hc["forecast"]:
+            writer.writerow([
+                d["date"],
+                d["students_breakfast"], d["staff_breakfast"], d["total_breakfast"],
+                d["students_lunch"], d["staff_lunch"], d["total_lunch"],
+                d["students_dinner"], d["staff_dinner"], d["total_dinner"],
+            ])
+        data = ("﻿" + buf.getvalue()).encode("utf-8")
+        return Response(
+            content=data,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="camp_meals_{str(event_id)[:8]}.csv"'},
+        )
 
     @router.post("/admin/camps/{event_id}/operational-status")
     async def admin_camp_operational_status(
@@ -1887,9 +2369,19 @@ def build_ui_router(
         app_data = await store.get_my_camp_application(event_id, human.subject_gid)
         if app_data is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Вы не числитесь в списке этих сборов")
+        announcements = await store.list_my_camp_announcements(human.subject_gid, event_id=event_id)
+        my_sheet_items = await store.get_my_camp_sheet_visible(event_id, human.subject_gid)
         return _render(
             "me_camp.html",
-            await _ctx(request, human, active_nav="me", app=app_data, msg=msg),
+            await _ctx(
+                request,
+                human,
+                active_nav="me",
+                app=app_data,
+                announcements=announcements,
+                my_sheet_items=my_sheet_items,
+                msg=msg,
+            ),
         )
 
     @router.get("/admin/camps/{event_id}/files/{file_id}")
@@ -1909,7 +2401,9 @@ def build_ui_router(
         try:
             raw_bytes = vault.read_file(str(file_id), rec["file_class"])
         except FileNotFoundError:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Encrypted file missing from vault") from None
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File missing from vault") from None
+        except FileExpiredError:
+            raise HTTPException(status_code=status.HTTP_410_GONE, detail="Срок хранения временного файла (TTL) истёк") from None
         log_port.emit(f"user:{human.user_id}", "camp.file_view", str(file_id), "ALLOW", {"event_id": str(event_id)})
         mime = str(rec.get("mime_type") or "application/octet-stream")
         ext = MIME_TO_EXT.get(mime, "")
@@ -1982,16 +2476,28 @@ def build_ui_router(
                     )
                 fid = uuid4()
                 mime = ALLOWED_SCAN_EXTS[ext]
-                vault.store_file(str(fid), "pii_vault", content)
+                storage_cls = dspec.get("storage_class", "pii_vault")
+                if storage_cls not in {"pii_vault", "event_ttl"}:
+                    storage_cls = "pii_vault"
+                if storage_cls == "event_ttl":
+                    ttl_days = max(1, min(3650, int(dspec.get("ttl_days") or 90)))
+                    expires_at = datetime.now(timezone.utc) + timedelta(days=ttl_days)
+                    vault.store_file(str(fid), "event_ttl", content, expires_at=expires_at)
+                    storage_key = f"ttl/{fid}.bin"
+                    is_enc = False
+                else:
+                    vault.store_file(str(fid), "pii_vault", content)
+                    storage_key = f"pii/{fid}.enc"
+                    is_enc = True
                 await store.register_file_record(
                     file_id=fid,
-                    file_class="pii_vault",
+                    file_class=storage_cls,
                     owner_gid=human.subject_gid,
                     event_id=event_id,
-                    storage_key=f"pii/{fid}.enc",
+                    storage_key=storage_key,
                     mime_type=mime,
                     size_bytes=len(content),
-                    is_encrypted=True,
+                    is_encrypted=is_enc,
                     key_version=1,
                 )
                 docs[slot_key] = {

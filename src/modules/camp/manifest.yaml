@@ -38,7 +38,7 @@ facts_write:
 
 drivers:
   notifications:
-    allowed_templates: ["camp_invite", "camp_reminder", "camp_docs_rejected", "camp_confirmed"]
+    allowed_templates: ["camp_invite", "camp_reminder", "camp_docs_rejected", "camp_confirmed", "camp_announcement"]
   files:
     allow_classes: ["pii_vault", "event_ttl"]
     ttl_days: 365

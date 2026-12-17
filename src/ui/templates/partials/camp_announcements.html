@@ -1,0 +1,66 @@
+<div id="camp-announcements-box" class="card">
+  <h2 style="margin-top:0;">Лента объявлений смены ({{ announcements|length }})</h2>
+
+  {% if ann_msg %}
+    <div style="margin-bottom:10px;padding:8px 12px;border-radius:8px;background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;font-size:13px;">
+      {{ ann_msg }}
+    </div>
+  {% endif %}
+
+  <form method="post" action="/admin/camps/{{ event.event_id }}/announcements/create"
+        hx-post="/admin/camps/{{ event.event_id }}/announcements/create"
+        hx-target="#camp-announcements-box" hx-swap="outerHTML"
+        style="display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid var(--border);border-radius:10px;background:#f8fafc;margin-bottom:14px;">
+    <input type="text" name="title" placeholder="Заголовок объявления (напр. Сбор в 9:00 у корпуса Б)" required style="font-weight:600;">
+    <textarea name="body" rows="3" placeholder="Текст объявления для участников..." required></textarea>
+    <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;justify-content:space-between;">
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+        <select name="audience" title="Кому показать и разослать">
+          <option value="confirmed_and_checked_in">Подтверждённые и на базе</option>
+          <option value="checked_in_only">Только кто сейчас на базе</option>
+          <option value="all_invited">Все приглашённые и участники</option>
+        </select>
+        <label style="font-size:13px;display:flex;align-items:center;gap:4px;">
+          <input type="checkbox" name="pinned" value="1"> Закрепить (Важно)
+        </label>
+        <label style="font-size:13px;display:flex;align-items:center;gap:4px;font-weight:600;color:var(--primary);">
+          <input type="checkbox" name="notify" value="1" checked> Разослать уведомление (Email/TG/MAX)
+        </label>
+      </div>
+      <button type="submit" class="btn btn--primary btn--sm">Опубликовать</button>
+    </div>
+  </form>
+
+  {% if announcements %}
+    <div style="display:flex;flex-direction:column;gap:10px;">
+      {% for a in announcements %}
+        <div style="border:1px solid {% if a.pinned %}#f59e0b{% else %}var(--border){% endif %};border-left:4px solid {% if a.pinned %}#f59e0b{% else %}var(--primary){% endif %};border-radius:10px;padding:10px 14px;background:{% if a.pinned %}#fffbeb{% else %}#fff{% endif %};">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;">
+            <div>
+              {% if a.pinned %}<span class="badge b-warn">Важно</span> {% endif %}
+              <strong>{{ a.title }}</strong>
+              <span style="font-size:12px;color:var(--muted);margin-left:6px;">
+                {{ a.created_at[:16].replace('T', ' ') }} · {{ a.author_login }}
+                · {% if a.audience == 'checked_in_only' %}только на базе{% elif a.audience == 'all_invited' %}все приглашённые{% else %}подтверждённые и на базе{% endif %}
+                {% if a.notified_count %} · разослано: {{ a.notified_count }}{% endif %}
+              </span>
+            </div>
+            <div style="display:flex;gap:4px;">
+              <form hx-post="/admin/camps/{{ event.event_id }}/announcements/toggle-pin" hx-target="#camp-announcements-box" hx-swap="outerHTML" style="margin:0;">
+                <input type="hidden" name="ann_id" value="{{ a.id }}">
+                <button type="submit" class="btn btn--sm">{% if a.pinned %}Открепить{% else %}Закрепить{% endif %}</button>
+              </form>
+              <form hx-post="/admin/camps/{{ event.event_id }}/announcements/delete" hx-target="#camp-announcements-box" hx-swap="outerHTML" style="margin:0;">
+                <input type="hidden" name="ann_id" value="{{ a.id }}">
+                <button type="submit" class="btn btn--sm btn--danger">Удалить</button>
+              </form>
+            </div>
+          </div>
+          <div style="margin-top:6px;white-space:pre-line;font-size:14px;">{{ a.body }}</div>
+        </div>
+      {% endfor %}
+    </div>
+  {% else %}
+    <p style="margin:0;font-size:13px;color:var(--muted);">Объявлений пока нет. Опубликованные сообщения сразу появятся в личном кабинете участников.</p>
+  {% endif %}
+</div>

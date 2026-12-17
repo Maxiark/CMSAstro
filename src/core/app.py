@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import secrets
+from pathlib import Path
+import yaml
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
 from uuid import UUID, uuid4
@@ -47,9 +49,29 @@ from src.core.contracts import (
 )
 from src.core.db import CoreStore, HumanPrincipal, PostgresCoreStore
 from src.core.log_port import LogPortEmitter
-from src.core.crypto import PiiCipher
+from src.core.crypto import PiiCipher, hash_api_key
 from src.core.manifest_gate import ManifestDeniedError, ManifestGate, ModulePrincipal
 
+
+
+async def sync_builtin_modules(store: CoreStore, modules_dir: Path | None = None) -> int:
+    """Idempotently register all built-in module manifests from src/modules/*/manifest.yaml."""
+    base = modules_dir or (Path(__file__).resolve().parents[1] / "modules")
+    if not base.exists():
+        return 0
+    existing = {(m["module_id"], m["version"]) for m in await store.list_modules()}
+    registered = 0
+    for mf in sorted(base.glob("*/manifest.yaml")):
+        manifest = yaml.safe_load(mf.read_text(encoding="utf-8"))
+        if not isinstance(manifest, dict) or not manifest.get("module_id"):
+            continue
+        key = (str(manifest["module_id"]), str(manifest.get("version", "1.0.0")))
+        if key in existing:
+            continue
+        raw_key = "mod_" + secrets.token_urlsafe(24)
+        await store.register_module(manifest, hash_api_key(raw_key))
+        registered += 1
+    return registered
 
 def create_app(
     store: CoreStore | None = None,
@@ -57,6 +79,7 @@ def create_app(
     start_tcp_log_port: bool = True,
     cookie_secure: bool = True,
     cookie_domain: str | None = None,
+    auto_sync_builtin_modules: bool | None = None,
 ) -> FastAPI:
     """Assemble Minimal Core FastAPI app with explicit dependencies (testable without Postgres)."""
     emitter = log_port or LogPortEmitter()
@@ -77,10 +100,23 @@ def create_app(
     else:
         active_store = store
 
+    should_sync_modules = (
+        auto_sync_builtin_modules
+        if auto_sync_builtin_modules is not None
+        else isinstance(active_store, PostgresCoreStore)
+    )
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         if isinstance(active_store, PostgresCoreStore):
             await active_store.connect()
+        if should_sync_modules:
+            try:
+                reg_cnt = await sync_builtin_modules(active_store)
+                if reg_cnt:
+                    emitter.emit("system:startup", "modules.auto_sync", "module_registry", "ALLOW", {"registered": reg_cnt})
+            except Exception:
+                pass
         if start_tcp_log_port:
             await emitter.start_tcp_server()
         try:

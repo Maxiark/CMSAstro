@@ -15,6 +15,27 @@
 </div>
 {% endif %}
 
+{% if my_announcements %}
+<div class="card" style="border-color:#f59e0b;background:#fffbeb;">
+  <h2 style="margin-top:0;color:#92400e;">Объявления сборов ({{ my_announcements|length }})</h2>
+  <div style="display:flex;flex-direction:column;gap:10px;">
+    {% for a in my_announcements[:5] %}
+      <div style="border-left:3px solid {% if a.pinned %}#d97706{% else %}var(--primary){% endif %};padding-left:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span>
+            {% if a.pinned %}<span class="badge b-warn">Важно</span> {% endif %}
+            <strong>{{ a.title }}</strong>
+            <span style="font-size:12px;color:var(--muted);">· {{ a.event_title }} · {{ a.created_at[:16].replace('T', ' ') }}</span>
+          </span>
+          <a class="btn btn--sm" href="/me/camps/{{ a.event_id }}">Открыть сборы</a>
+        </div>
+        <div style="margin-top:4px;white-space:pre-line;font-size:13.5px;">{{ a.body }}</div>
+      </div>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
 <div class="card">
   <h2>Мой профиль</h2>
   <p style="margin:0 0 8px;font-size:13.5px;"><strong>Статус:</strong> <span class="badge b-core">{{ profile.role }}</span></p>
