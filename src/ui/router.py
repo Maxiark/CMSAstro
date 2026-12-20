@@ -104,6 +104,115 @@ def _slugify_metric(label: str, default: str = "score") -> str:
     return slug[:48] or default
 
 
+_MODULE_LABELS: dict[str, str] = {
+    "camp": "Сборы",
+    "probnik": "Работы",
+    "rating": "Рейтинги",
+}
+
+_CAL_COLORS: list[str] = ["#2563eb", "#059669", "#d97706", "#7c3aed", "#db2777", "#0891b2"]
+
+_RU_MONTHS: list[str] = [
+    "", "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
+    "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь",
+]
+
+
+def _module_display_name(mod_id: str, fallback: str = "") -> str:
+    """Return Russian module display name (renaming probnik -> Работы)."""
+    if mod_id in _MODULE_LABELS:
+        return _MODULE_LABELS[mod_id]
+    return fallback or mod_id
+
+
+def _event_manage_url(ev: dict[str, Any]) -> str:
+    """Return canonical management URL for an event based on its module_id."""
+    mid = str(ev.get("module_id") or "")
+    eid = ev["event_id"]
+    if mid == "camp":
+        return f"/admin/camps/{eid}"
+    if mid == "rating":
+        return f"/admin/ratings/{eid}"
+    return f"/admin/events/{eid}"
+
+
+def _parse_iso_date(val: str) -> Any:
+    """Parse YYYY-MM-DD into a datetime.date or return None."""
+    from datetime import date as _date
+    s = (val or "").strip()[:10]
+    if len(s) == 10 and s[4] == "-" and s[7] == "-":
+        try:
+            return _date.fromisoformat(s)
+        except ValueError:
+            return None
+    return None
+
+
+def _build_admin_calendar(events: list[dict[str, Any]], cal_month: str = "") -> dict[str, Any]:
+    """Build a monthly calendar grid with color-coded event markers and interactive legend."""
+    import calendar as _cal
+    from datetime import date as _date
+
+    today = _date.today()
+    year, month = today.year, today.month
+    if cal_month and len(cal_month) == 7 and cal_month[4] == "-":
+        try:
+            year, month = int(cal_month[:4]), int(cal_month[5:7])
+        except ValueError:
+            pass
+
+    prev_y, prev_m = (year - 1, 12) if month == 1 else (year, month - 1)
+    next_y, next_m = (year + 1, 1) if month == 12 else (year, month + 1)
+
+    day_events: dict[int, list[dict[str, Any]]] = {}
+    legend: list[dict[str, Any]] = []
+    _, days_in_month = _cal.monthrange(year, month)
+    m_start = _date(year, month, 1)
+    m_end = _date(year, month, days_in_month)
+
+    for idx, ev in enumerate(events):
+        sd = _parse_iso_date(str(ev.get("start_date") or ""))
+        ed = _parse_iso_date(str(ev.get("end_date") or "")) or sd
+        if sd is None:
+            continue
+        if ed < m_start or sd > m_end:
+            continue
+        color = _CAL_COLORS[idx % len(_CAL_COLORS)]
+        item = {
+            "title": ev["title"],
+            "url": _event_manage_url(ev),
+            "color": color,
+            "dates": ev.get("event_dates") or str(sd),
+        }
+        legend.append(item)
+        cur = max(sd, m_start)
+        last = min(ed, m_end)
+        while cur <= last:
+            day_events.setdefault(cur.day, []).append(item)
+            cur = _date.fromordinal(cur.toordinal() + 1)
+
+    cal = _cal.Calendar(firstweekday=0)
+    weeks = []
+    for wk in cal.monthdayscalendar(year, month):
+        row = []
+        for d in wk:
+            row.append({
+                "day": d,
+                "is_today": (d != 0 and year == today.year and month == today.month and d == today.day),
+                "events": day_events.get(d, []) if d else [],
+            })
+        weeks.append(row)
+
+    return {
+        "title": f"{_RU_MONTHS[month]} {year}",
+        "month_str": f"{year:04d}-{month:02d}",
+        "prev_month": f"{prev_y:04d}-{prev_m:02d}",
+        "next_month": f"{next_y:04d}-{next_m:02d}",
+        "weeks": weeks,
+        "legend": legend,
+    }
+
+
 KNOWN_GLOBAL_ROLES: list[str] = [
     "STUDENT",
     "PARENT",
@@ -520,36 +629,84 @@ def build_ui_router(
     @router.get("/admin", response_class=HTMLResponse)
     async def admin_page(
         request: Request,
+        module: str = "",
         show: str = "active",
+        cal_month: str = "",
         human: HumanPrincipal | None = Depends(current_human_optional),
     ) -> Any:
-        """Render Admin & Support Console with Active/Archive event tabs and on-demand student search."""
+        """Render Admin Console with module sidebar, upcoming/past split, and interactive calendar."""
+        from datetime import date as _date
+
         if human is None:
             return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
         if not (_is_admin(human) or _is_support(human)):
             log_port.emit(f"user:{human.user_id}", "ui.admin", "/admin", "DENY")
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN or SUPPORT required")
         all_events = await store.list_events()
+        for e in all_events:
+            e["manage_url"] = _event_manage_url(e)
+            e["module_label"] = _module_display_name(str(e.get("module_id") or ""))
         active_events = [e for e in all_events if not e.get("archived")]
         archived_events = [e for e in all_events if e.get("archived")]
-        show_tab = show if show in {"active", "archived", "all"} else "active"
-        if show_tab == "archived":
-            visible_events = archived_events
-        elif show_tab == "all":
-            visible_events = all_events
-        else:
-            visible_events = active_events
         modules = await store.list_modules()
+        for m in modules:
+            m["ui_name"] = _module_display_name(str(m["module_id"]), str(m.get("display_name") or ""))
+
+        # Build collapsible left sidebar grouped by module type
+        mod_order: list[str] = ["camp", "probnik", "rating"]
+        for m in modules:
+            if m["module_id"] not in mod_order:
+                mod_order.append(m["module_id"])
+        for e in active_events:
+            if e["module_id"] not in mod_order:
+                mod_order.append(e["module_id"])
+        sidebar_modules = []
+        for mid in mod_order:
+            evs_m = [e for e in active_events if e["module_id"] == mid]
+            m_info = next((m for m in modules if m["module_id"] == mid), None)
+            if m_info or evs_m:
+                sidebar_modules.append({
+                    "module_id": mid,
+                    "label": _module_display_name(mid, (m_info or {}).get("display_name", "")),
+                    "active_events": evs_m,
+                })
+
+        selected_module = module.strip()
+        show_tab = show if show in {"active", "archived", "all"} else "active"
+        base_list = archived_events if show_tab == "archived" else (all_events if show_tab == "all" else active_events)
+        if selected_module:
+            base_list = [e for e in base_list if e["module_id"] == selected_module]
+
+        today = _date.today()
+        upcoming_events = []
+        past_events = []
+        for e in base_list:
+            sd = _parse_iso_date(str(e.get("start_date") or ""))
+            ed = _parse_iso_date(str(e.get("end_date") or "")) or sd
+            if ed is not None and ed < today:
+                past_events.append(e)
+            else:
+                upcoming_events.append(e)
+        upcoming_events.sort(key=lambda e: (str(e.get("start_date") or "9999-12-31"), str(e.get("title") or "")))
+        past_events.sort(key=lambda e: str(e.get("end_date") or e.get("start_date") or ""), reverse=True)
+
+        calendar_data = _build_admin_calendar(active_events, cal_month=cal_month)
         return _render(
             "admin.html",
             await _ctx(
                 request,
                 human,
                 active_nav="admin",
-                events=visible_events,
+                events=base_list,
+                upcoming_events=upcoming_events,
+                past_events=past_events,
                 active_count=len(active_events),
                 archived_count=len(archived_events),
                 show_tab=show_tab,
+                selected_module=selected_module,
+                selected_module_label=_module_display_name(selected_module) if selected_module else "Все мероприятия",
+                sidebar_modules=sidebar_modules,
+                calendar_data=calendar_data,
                 modules=modules,
             ),
         )
@@ -950,18 +1107,31 @@ def build_ui_router(
         module_ref: str = Form(...),
         title: str = Form(...),
         dates: str = Form(default=""),
+        start_date: str = Form(default=""),
+        end_date: str = Form(default=""),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
-        """Create a new event instance from a registered module template with optional dates (ADMIN only)."""
+        """Create a new event instance with start/end dates and auto-generated default metric key (ADMIN only)."""
         if not _is_admin(human):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
         mod_id, mod_ver = module_ref.split("|", 1)
         cfg: dict[str, Any] = {}
+        info: dict[str, str] = {}
+        sd, ed = start_date.strip(), end_date.strip()
+        if sd:
+            info["start_date"] = sd
+            info["end_date"] = ed or sd
         if dates.strip():
-            cfg["info"] = {"dates": dates.strip()}
+            info["dates"] = dates.strip()
+        elif sd:
+            info["dates"] = f"{sd} — {ed}" if (ed and ed != sd) else sd
+        if info:
+            cfg["info"] = info
+        slug = _slugify_metric(title, default="score")
+        cfg["default_metric_key"] = f"mod.{mod_id}.{slug}"
         ev = await store.create_event(mod_id, mod_ver, title.strip(), cfg)
         log_port.emit(f"user:{human.user_id}", "events.create", str(ev["event_id"]), "ALLOW", {"module_id": mod_id})
-        return RedirectResponse("/admin", status_code=status.HTTP_303_SEE_OTHER)
+        return RedirectResponse(f"/admin?module={mod_id}" if mod_id else "/admin", status_code=status.HTTP_303_SEE_OTHER)
 
     @router.post("/admin/events/{event_id}/archive", response_class=HTMLResponse)
     async def admin_archive_event(
@@ -986,11 +1156,12 @@ def build_ui_router(
     async def admin_event_detail_page(
         request: Request,
         event_id: UUID,
+        tab: str = "scores",
         msg: str = "",
         error: str = "",
         human: HumanPrincipal | None = Depends(current_human_optional),
     ) -> Any:
-        """Universal management page for probniks and any non-camp events (admins + assigned staff)."""
+        """Works (Работы) management workbench with task-based grading, Excel export/import, and left tab rotation."""
         if human is None:
             return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
         if not await _can_manage_event(human, event_id):
@@ -1000,27 +1171,189 @@ def build_ui_router(
         ev = next((e for e in events if e["event_id"] == event_id), None)
         if ev is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found")
+        active_tab = tab if tab in {"scores", "participants", "staff", "settings"} else "scores"
         participants = await store.list_event_participants(event_id, pii_cipher=pii_cipher)
         staff = await store.list_event_staff(event_id)
         all_users = await store.list_users_admin() if _is_admin(human) else []
-        slug = _slugify_key(str(ev.get("title", "")), "score")
-        default_fk = f"mod.{ev['module_id']}.{slug}"
+        work_data = await store.get_work_tasks_and_scores(event_id)
+        slug = _slugify_metric(str(ev.get("title", "")), "score")
+        default_fk = work_data["metric_key"] or f"mod.{ev['module_id']}.{slug}"
+        tasks = work_data["tasks"]
+        task_scores = work_data["scores"]
+        max_total = round(sum(float(t.get("max_score") or 0) for t in tasks), 2)
+        work_totals: dict[str, float] = {}
+        for p_row in participants:
+            lid = p_row["local_id"]
+            st_sc = task_scores.get(lid, {})
+            if tasks and st_sc:
+                work_totals[lid] = round(sum(float(v) for v in st_sc.values()), 2)
+            elif p_row.get("primary_score") is not None:
+                work_totals[lid] = round(float(p_row["primary_score"]), 2)
+            else:
+                work_totals[lid] = 0.0
         return _render(
             "admin_event.html",
             await _ctx(
                 request,
                 human,
                 active_nav="admin" if _is_admin(human) else "staff_events",
+                active_tab=active_tab,
                 ev=ev,
                 participants=participants,
                 staff=staff,
                 all_users=all_users,
+                tasks=tasks,
+                task_scores=task_scores,
+                work_totals=work_totals,
+                max_total=max_total,
                 default_field_key=default_fk,
                 event_staff_roles=EVENT_STAFF_ROLES,
                 msg=msg,
                 error=error,
             ),
         )
+
+    @router.post("/admin/events/{event_id}/tasks")
+    async def admin_event_save_tasks(
+        request: Request,
+        event_id: UUID,
+        tasks_count: int = Form(default=0),
+        default_max: float = Form(default=10.0),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Configure tasks (labels & max scores) for a Work event."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
+        form = await request.form()
+        labels = [str(v).strip() for v in form.getlist("task_label")]
+        maxes = [str(v).strip() for v in form.getlist("task_max")]
+        tasks: list[dict[str, Any]] = []
+        if labels:
+            for idx, lbl in enumerate(labels):
+                if not lbl:
+                    continue
+                try:
+                    ms = float(maxes[idx].replace(",", ".")) if idx < len(maxes) and maxes[idx] else default_max
+                except ValueError:
+                    ms = default_max
+                tasks.append({"task_id": f"t{idx + 1}", "label": lbl, "max_score": ms})
+        elif tasks_count > 0:
+            n = max(1, min(25, int(tasks_count)))
+            for i in range(1, n + 1):
+                tasks.append({"task_id": f"t{i}", "label": f"Задача {i}", "max_score": float(default_max)})
+        await store.save_work_tasks(event_id, tasks)
+        log_port.emit(f"user:{human.user_id}", "events.tasks.save", str(event_id), "ALLOW", {"count": len(tasks)})
+        return RedirectResponse(f"/admin/events/{event_id}?tab=scores&msg=Задания+сохранены", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.post("/admin/events/{event_id}/task-score", response_class=HTMLResponse)
+    async def admin_event_set_task_score(
+        event_id: UUID,
+        local_id: str = Form(...),
+        task_id: str = Form(...),
+        score: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> HTMLResponse:
+        """HTMX endpoint: save one task score, auto-sum total, sync to core.facts, and update total cell."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
+        val: float | None = None
+        if score.strip():
+            try:
+                val = float(score.strip().replace(",", "."))
+            except ValueError:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Некорректный балл") from None
+        res = await store.set_work_task_score(
+            event_id, local_id=local_id, task_id=task_id, score=val, actor=f"user:{human.user_id}"
+        )
+        return HTMLResponse(
+            f'<span id="work-total-{local_id}" hx-swap-oob="true" style="font-weight:700;">{res["total"]}</span>'
+            f'<span style="color:var(--green);font-size:11px;">✓</span>'
+        )
+
+    @router.get("/admin/events/{event_id}/template.xlsx")
+    async def admin_event_download_template_xlsx(
+        event_id: UUID,
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> Response:
+        """Download a pre-filled Excel (.xlsx) grading sheet for this Work with task columns."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
+        import io as _io
+        from openpyxl import Workbook
+        from openpyxl.styles import Font, PatternFill
+
+        events = await store.list_events()
+        ev = next((e for e in events if e["event_id"] == event_id), None)
+        if ev is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found")
+        participants = await store.list_event_participants(event_id, pii_cipher=pii_cipher)
+        work_data = await store.get_work_tasks_and_scores(event_id)
+        tasks = work_data["tasks"]
+        task_scores = work_data["scores"]
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Ведомость"
+        headers = ["ФИО", "Логин", "Класс"]
+        if tasks:
+            headers.extend([f"{t['label']} (макс. {t['max_score']})" for t in tasks])
+            headers.append("Сумма")
+        else:
+            headers.append("Балл")
+        ws.append(headers)
+        fill = PatternFill(start_color="E0E7FF", end_color="E0E7FF", fill_type="solid")
+        bold = Font(bold=True)
+        for ci in range(1, len(headers) + 1):
+            c = ws.cell(row=1, column=ci)
+            c.font = bold
+            c.fill = fill
+
+        for p_row in participants:
+            lid = p_row["local_id"]
+            label = str(p_row.get("display_label") or "")
+            fio = label.split(" (")[0] if " (" in label else label
+            login_val = label.split(" (")[1].rstrip(")") if " (" in label else ""
+            row_vals: list[Any] = [fio, login_val, p_row.get("grade") or ""]
+            if tasks:
+                st = task_scores.get(lid, {})
+                for t in tasks:
+                    row_vals.append(st.get(t["task_id"], ""))
+                row_vals.append(round(sum(float(v) for v in st.values()), 2) if st else "")
+            else:
+                row_vals.append(p_row.get("primary_score") if p_row.get("primary_score") is not None else "")
+            ws.append(row_vals)
+
+        ws.column_dimensions["A"].width = 30
+        ws.column_dimensions["B"].width = 18
+        ws.column_dimensions["C"].width = 10
+        for ci in range(4, len(headers) + 1):
+            ws.column_dimensions[chr(64 + ci)].width = 16
+
+        buf = _io.BytesIO()
+        wb.save(buf)
+        return Response(
+            content=buf.getvalue(),
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="work_{str(event_id)[:8]}.xlsx"'},
+        )
+
+    @router.post("/admin/events/{event_id}/settings")
+    async def admin_event_save_settings(
+        event_id: UUID,
+        start_date: str = Form(default=""),
+        end_date: str = Form(default=""),
+        dates: str = Form(default=""),
+        metric_key: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Save Work settings: dates and optional custom metric_key override."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
+        await store.update_event_settings(
+            event_id, start_date=start_date, end_date=end_date, dates_label=dates, metric_key=metric_key
+        )
+        log_port.emit(f"user:{human.user_id}", "events.settings.save", str(event_id), "ALLOW")
+        return RedirectResponse(f"/admin/events/{event_id}?tab=settings&msg=Настройки+сохранены", status_code=status.HTTP_303_SEE_OTHER)
 
     @router.post("/admin/events/{event_id}/record-score")
     async def admin_event_record_score(
@@ -1659,6 +1992,11 @@ def build_ui_router(
         announcements = await store.list_camp_announcements(event_id)
         headcount_now = (await store.get_camp_headcount(event_id, pii_cipher=pii_cipher))["now"]
         schedule_slots = await store.get_camp_schedule(event_id)
+        timetable = await store.get_camp_timetable(event_id)
+        tt_days = timetable.get("days") or {}
+        tt_day_keys = sorted(tt_days.keys())
+        active_day_key = day_filter if (day_filter and day_filter in tt_days) else (tt_day_keys[0] if tt_day_keys else "")
+        active_day = tt_days.get(active_day_key) if active_day_key else None
         study_groups = await store.list_camp_groups(event_id)
         plusnik = await store.get_camp_plusnik(event_id)
 
@@ -1727,9 +2065,14 @@ def build_ui_router(
                 all_users=all_users,
                 staff_roles=staff_roles,
                 schedule_slots=filtered_slots,
-                all_schedule_slots_count=len(schedule_slots),
+                all_schedule_slots_count=len(schedule_slots) + len(tt_days),
                 schedule_days=schedule_days,
                 day_filter=day_filter,
+                tt_days=tt_days,
+                tt_day_keys=tt_day_keys,
+                active_day_key=active_day_key,
+                active_day=active_day,
+                tt_groups=group_names or ["Группа 1", "Группа 2", "Группа 3"],
                 study_groups=study_groups,
                 group_names=group_names,
                 groups_roster=groups_roster,
@@ -1783,6 +2126,66 @@ def build_ui_router(
         await store.delete_camp_schedule_slot(event_id, slot_id)
         log_port.emit(f"user:{human.user_id}", "camp.schedule.delete", str(event_id), "ALLOW", {"slot_id": slot_id})
         return RedirectResponse(f"/admin/camps/{event_id}?tab=schedule&msg=Занятие+удалено", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.post("/admin/camps/{event_id}/timetable/init-day")
+    async def admin_camp_timetable_init_day(
+        request: Request,
+        event_id: UUID,
+        day_key: str = Form(...),
+        day_label: str = Form(default=""),
+        pairs_count: int = Form(default=5),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Create a camp day timetable from the customizable pair & regime template."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
+        form = await request.form()
+        pair_times = [str(form.get(f"pair_time_{i}") or "").strip() for i in range(1, 7)]
+        await store.init_camp_timetable_day(
+            event_id, day_key=day_key, day_label=day_label, pairs_count=pairs_count, pair_times=pair_times
+        )
+        return RedirectResponse(f"/admin/camps/{event_id}?tab=schedule&day_filter={day_key}&msg=Шаблон+дня+создан", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.post("/admin/camps/{event_id}/timetable/cell")
+    async def admin_camp_timetable_cell(
+        event_id: UUID,
+        day_key: str = Form(...),
+        row_id: str = Form(...),
+        group_name: str = Form(...),
+        subject: str = Form(default=""),
+        teacher: str = Form(default=""),
+        room: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Update one (pair, group) cell in the camp timetable matrix."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
+        await store.update_camp_timetable_cell(
+            event_id, day_key=day_key, row_id=row_id, group_name=group_name,
+            subject=subject, teacher=teacher, room=room,
+        )
+        return RedirectResponse(f"/admin/camps/{event_id}?tab=schedule&day_filter={day_key}&msg=Ячейка+сохранена", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.post("/admin/camps/{event_id}/timetable/row")
+    async def admin_camp_timetable_row(
+        event_id: UUID,
+        day_key: str = Form(...),
+        row_id: str = Form(default=""),
+        kind: str = Form(default="pair"),
+        label: str = Form(default=""),
+        time_str: str = Form(default=""),
+        title: str = Form(default=""),
+        delete: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Add, edit, or remove a row in the camp timetable matrix."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
+        await store.update_camp_timetable_row(
+            event_id, day_key=day_key, row_id=row_id, kind=kind,
+            label=label, time_str=time_str, title=title, delete=bool(delete),
+        )
+        return RedirectResponse(f"/admin/camps/{event_id}?tab=schedule&day_filter={day_key}&msg=Расписание+обновлено", status_code=status.HTTP_303_SEE_OTHER)
 
     @router.post("/admin/camps/{event_id}/groups/save")
     async def admin_camp_group_save(
@@ -2764,6 +3167,23 @@ def build_ui_router(
             or s.get("group_name") in {"Все группы", "Все"}
             or (my_group and s.get("group_name") == my_group)
         ]
+        tt = await store.get_camp_timetable(event_id)
+        for dk, d_obj in sorted((tt.get("days") or {}).items()):
+            d_lbl = d_obj.get("label") or dk
+            for r in d_obj.get("rows") or []:
+                if r.get("kind") == "common":
+                    my_schedule.append({
+                        "day": d_lbl, "time_range": r.get("time", ""),
+                        "subject": r.get("title", ""), "teacher": "", "room": "",
+                    })
+                else:
+                    cells = r.get("cells") or {}
+                    cell = cells.get(my_group) if my_group else None
+                    if cell and cell.get("subject"):
+                        my_schedule.append({
+                            "day": d_lbl, "time_range": f"{r.get('label', '')} ({r.get('time', '')})".strip(),
+                            "subject": cell.get("subject", ""), "teacher": cell.get("teacher", ""), "room": cell.get("room", ""),
+                        })
         return _render(
             "me_camp.html",
             await _ctx(

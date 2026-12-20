@@ -1,73 +1,169 @@
 {% extends "base.html" %}
 {% block title %}Управление — {{ site.site_title }}{% endblock %}
 {% block content %}
-<div class="card">
-  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
-    <h2 style="margin:0;">Мероприятия</h2>
-    <div style="display:flex;gap:6px;align-items:center;">
-      <a class="btn btn--sm {% if show_tab == 'active' %}btn--primary{% endif %}" href="/admin?show=active">
-        Активные ({{ active_count }})
-      </a>
-      <a class="btn btn--sm {% if show_tab == 'archived' %}btn--primary{% endif %}" href="/admin?show=archived">
-        Архив ({{ archived_count }})
-      </a>
+<div id="admin-ws" class="ws-shell--3col">
+  <aside class="ws-sidebar">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+      <span class="ws-sidebar-body" style="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;">Разделы</span>
+      <button type="button" class="btn btn--sm" onclick="toggleWsSidebar('admin-ws')" title="Свернуть/развернуть меню">☰</button>
     </div>
-  </div>
-
-  {% if is_admin and modules and show_tab != 'archived' %}
-    <form method="post" action="/admin/events/create" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;align-items:center;">
-      <select name="module_ref" required>
-        {% for m in modules %}
-          <option value="{{ m.module_id }}|{{ m.version }}">{{ m.display_name }}</option>
-        {% endfor %}
-      </select>
-      <input type="text" name="title" placeholder="Название мероприятия (напр. Зимние сборы 2026)" required style="min-width:250px;flex:1;">
-      <input type="text" name="dates" placeholder="Даты (напр. 12–19 октября 2026)" style="min-width:190px;">
-      <button type="submit" class="btn btn--primary">Создать</button>
-    </form>
-  {% elif is_admin and not modules %}
-    <div class="alert-err">
-      Нет зарегистрированных модулей. Откройте <a href="/admin/settings#modules-section">Настройки → Расширенные настройки</a> и нажмите «Зарегистрировать встроенные модули».
-    </div>
-  {% endif %}
-
-  <table>
-    <thead>
-      <tr>
-        <th>Мероприятие и даты</th>
-        <th>Статус</th>
-        <th>Управление</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for ev in events %}
-        {% include "partials/event_row.html" %}
-      {% else %}
-        <tr>
-          <td colspan="3" style="color:var(--muted);">
-            {% if show_tab == 'archived' %}
-              В архиве пока нет мероприятий.
-            {% else %}
-              Активных мероприятий пока нет. Создайте первое выше.
-            {% endif %}
-          </td>
-        </tr>
+    <div class="ws-sidebar-body">
+      <a class="ws-sidebar-item {% if not selected_module %}is-active{% endif %}" href="/admin?show={{ show_tab }}">
+        <span>Обзор мероприятий</span>
+        <span class="badge b-muted">{{ active_count }}</span>
+      </a>
+      <div class="ws-sidebar-sep"></div>
+      {% for sm in sidebar_modules %}
+        <div style="margin-bottom:4px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+            <a class="ws-sidebar-item {% if selected_module == sm.module_id %}is-active{% endif %}" href="/admin?module={{ sm.module_id }}&show={{ show_tab }}" style="flex:1;">
+              <span>{{ sm.label }}</span>
+              <span class="badge b-muted">{{ sm.active_events|length }}</span>
+            </a>
+          </div>
+          {% if sm.active_events %}
+            <details {% if selected_module == sm.module_id %}open{% endif %} style="margin-top:2px;">
+              <summary style="cursor:pointer;font-size:11.5px;color:var(--muted);padding:2px 10px;user-select:none;">Актуальные ({{ sm.active_events|length }})</summary>
+              <div style="display:flex;flex-direction:column;gap:2px;margin-top:2px;">
+                {% for aev in sm.active_events[:10] %}
+                  <a class="ws-sidebar-sub" href="{{ aev.manage_url }}" title="{{ aev.title }}">• {{ aev.title }}</a>
+                {% endfor %}
+              </div>
+            </details>
+          {% endif %}
+        </div>
       {% endfor %}
-    </tbody>
-  </table>
-</div>
+    </div>
+  </aside>
 
-<div class="card">
-  <h2 style="margin-bottom:6px;">Поиск учеников</h2>
-  <p style="margin:0 0 10px;font-size:13px;color:var(--muted);">
-    Начните вводить фамилию, логин или регион — результаты появятся ниже. Можно сразу открыть карточку ученика или записать его на мероприятие.
-  </p>
-  <input type="text" name="q" placeholder="Введите фамилию, логин или регион..."
-    style="width:100%;max-width:440px;"
-    hx-get="/admin/search"
-    hx-trigger="keyup changed delay:350ms"
-    hx-target="#search-results">
-  <div id="manual-add-status" style="margin-top:8px;font-size:13px;color:var(--green);font-weight:600;"></div>
-  <div id="search-results" style="margin-top:10px;"></div>
+  <section style="display:flex;flex-direction:column;gap:16px;min-width:0;">
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+        <h2 style="margin:0;">{{ selected_module_label }}</h2>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <a class="btn btn--sm {% if show_tab == 'active' %}btn--primary{% endif %}" href="/admin?{% if selected_module %}module={{ selected_module }}&{% endif %}show=active">
+            Активные ({{ active_count }})
+          </a>
+          <a class="btn btn--sm {% if show_tab == 'archived' %}btn--primary{% endif %}" href="/admin?{% if selected_module %}module={{ selected_module }}&{% endif %}show=archived">
+            Архив ({{ archived_count }})
+          </a>
+        </div>
+      </div>
+
+      {% if is_admin and modules and show_tab != 'archived' %}
+        <form method="post" action="/admin/events/create" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;align-items:center;padding:10px;background:var(--soft);border:1px solid var(--border);border-radius:10px;">
+          <select name="module_ref" required>
+            {% for m in modules %}
+              <option value="{{ m.module_id }}|{{ m.version }}" {% if selected_module == m.module_id %}selected{% endif %}>{{ m.ui_name or m.display_name }}</option>
+            {% endfor %}
+          </select>
+          <input type="text" name="title" placeholder="Название (напр. Зимние сборы или Работа №3)" required style="min-width:210px;flex:1;">
+          <label style="font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:4px;">
+            С <input type="date" name="start_date" style="padding:6px 8px;font-size:12.5px;">
+          </label>
+          <label style="font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:4px;">
+            По <input type="date" name="end_date" style="padding:6px 8px;font-size:12.5px;">
+          </label>
+          <button type="submit" class="btn btn--primary">Создать</button>
+        </form>
+      {% elif is_admin and not modules %}
+        <div class="alert-err">
+          Нет зарегистрированных модулей. Откройте <a href="/admin/settings#modules-section">Настройки → Расширенные настройки</a> и нажмите «Зарегистрировать встроенные модули».
+        </div>
+      {% endif %}
+
+      {% if show_tab == 'archived' %}
+        <table>
+          <thead>
+            <tr><th>Мероприятие и даты</th><th>Статус</th><th>Управление</th></tr>
+          </thead>
+          <tbody>
+            {% for ev in events %}
+              {% include "partials/event_row.html" %}
+            {% else %}
+              <tr><td colspan="3" style="color:var(--muted);">В архиве пока нет мероприятий.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      {% else %}
+        <h3 style="margin:4px 0 8px;font-size:14px;color:var(--muted);">Ближайшие и текущие ({{ upcoming_events|length }})</h3>
+        <table>
+          <thead>
+            <tr><th>Мероприятие и даты</th><th>Статус</th><th>Управление</th></tr>
+          </thead>
+          <tbody>
+            {% for ev in upcoming_events %}
+              {% include "partials/event_row.html" %}
+            {% else %}
+              <tr><td colspan="3" style="color:var(--muted);">Ближайших мероприятий пока нет. Создайте первое выше.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+
+        {% if past_events %}
+          <h3 style="margin:18px 0 8px;font-size:14px;color:var(--muted);">Прошедшие (недавно завершившиеся выше — {{ past_events|length }})</h3>
+          <table>
+            <thead>
+              <tr><th>Мероприятие и даты</th><th>Статус</th><th>Управление</th></tr>
+            </thead>
+            <tbody>
+              {% for ev in past_events %}
+                {% include "partials/event_row.html" %}
+              {% endfor %}
+            </tbody>
+          </table>
+        {% endif %}
+      {% endif %}
+    </div>
+  </section>
+
+  <aside class="ws-right-col card" style="padding:14px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+      <a class="btn btn--sm" href="/admin?{% if selected_module %}module={{ selected_module }}&{% endif %}show={{ show_tab }}&cal_month={{ calendar_data.prev_month }}" title="Предыдущий месяц">‹</a>
+      <strong style="font-size:13.5px;">{{ calendar_data.title }}</strong>
+      <a class="btn btn--sm" href="/admin?{% if selected_module %}module={{ selected_module }}&{% endif %}show={{ show_tab }}&cal_month={{ calendar_data.next_month }}" title="Следующий месяц">›</a>
+    </div>
+    <table class="cal-grid">
+      <thead>
+        <tr><th>Пн</th><th>Вт</th><th>Ср</th><th>Чт</th><th>Пт</th><th>Сб</th><th>Вс</th></tr>
+      </thead>
+      <tbody>
+        {% for wk in calendar_data.weeks %}
+          <tr>
+            {% for cell in wk %}
+              <td class="{% if cell.is_today %}cal-today{% endif %}">
+                {% if cell.day %}
+                  <span class="cal-day-num">{{ cell.day }}</span>
+                  {% if cell.events %}
+                    <div class="cal-dots">
+                      {% for cev in cell.events[:4] %}
+                        <a href="{{ cev.url }}" class="cal-dot" style="background:{{ cev.color }};" title="{{ cev.title }}"></a>
+                      {% endfor %}
+                    </div>
+                  {% endif %}
+                {% endif %}
+              </td>
+            {% endfor %}
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    <div style="margin-top:12px;border-top:1px solid var(--border);padding-top:10px;">
+      <div style="font-size:11.5px;font-weight:700;color:var(--muted);margin-bottom:6px;">События месяца</div>
+      {% if calendar_data.legend %}
+        <div style="display:flex;flex-direction:column;gap:5px;">
+          {% for leg in calendar_data.legend %}
+            <a href="{{ leg.url }}" style="display:flex;align-items:flex-start;gap:7px;font-size:12px;color:var(--ink);text-decoration:none;line-height:1.3;">
+              <span class="cal-dot" style="background:{{ leg.color }};margin-top:4px;flex-shrink:0;"></span>
+              <span><strong>{{ leg.title }}</strong><br><span style="font-size:11px;color:var(--muted);">{{ leg.dates }}</span></span>
+            </a>
+          {% endfor %}
+        </div>
+      {% else %}
+        <p style="margin:0;font-size:12px;color:var(--muted);">В этом месяце нет мероприятий с указанными датами.</p>
+      {% endif %}
+    </div>
+  </aside>
 </div>
 {% endblock %}

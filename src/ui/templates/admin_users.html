@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Пользователи и инвайты — {{ site.site_title }}{% endblock %}
+{% block title %}Контингент — {{ site.site_title }}{% endblock %}
 {% block content %}
 {% if msg %}
   <div class="alert-ok">{{ msg }}</div>
@@ -15,7 +15,7 @@
 
 <div class="card">
   <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
-    <h2 style="margin:0;">Поиск учётных записей (всего {{ total_users_count }})</h2>
+    <h2 style="margin:0;">Контингент — поиск учеников и учётных записей (всего {{ total_users_count }})</h2>
     <div style="display:flex;gap:6px;flex-wrap:wrap;">
       <button type="button" class="btn btn--sm"
         hx-get="/admin/users/search?status_filter=PENDING"
@@ -47,63 +47,88 @@
 </div>
 
 <div class="card">
-  <h2>Инвайт-ссылки для регистрации ({{ invites|length }})</h2>
-  <p style="margin:0 0 12px;font-size:13px;color:var(--muted);">
-    Можно создавать одноразовые ссылки (лимит = 1) или массовые ссылки для беседы команды (например, лимит = 40 и срок 72 часа).
-    Чтобы инвайты работали, в <a href="/admin/settings">Настройках</a> режим регистрации должен быть <code>invite_only</code> или <code>open</code>.
-  </p>
-  <form method="post" action="/admin/invites/create" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;align-items:center;">
-    <input type="text" name="label" placeholder="Подпись (напр. Жюри осенних сборов)" style="min-width:220px;">
-    <select name="preset_global_role">
-      {% for r in known_roles %}
-        <option value="{{ r }}">{{ r }}</option>
-      {% endfor %}
-    </select>
-    <select name="preset_event_id">
-      <option value="">Без привязки к мероприятию</option>
-      {% for ev in events %}
-        <option value="{{ ev.event_id }}">{{ ev.title }}</option>
-      {% endfor %}
-    </select>
-    <input type="number" name="max_uses" min="1" placeholder="Лимит (пусто = ∞)" style="width:140px;">
-    <input type="number" name="expires_hours" min="1" value="72" placeholder="Срок (часы)" style="width:115px;">
-    <label style="font-size:12.5px;display:flex;align-items:center;gap:4px;">
-      <input type="checkbox" name="requires_approval" value="1"> Требует одобрения
-    </label>
-    <button type="submit" class="btn btn--primary">Создать инвайт</button>
-  </form>
+  <details>
+    <summary style="cursor:pointer;font-weight:700;font-size:15.5px;user-select:none;">
+      Массовый импорт новых учеников (Excel .xlsx / CSV)
+    </summary>
+    <div style="margin-top:12px;">
+      <p style="margin:0 0 10px;font-size:13px;color:var(--muted);">
+        Загрузите таблицу учеников — система автоматически создаст профили, выдаст логины и временные пароли, а существующих сопоставит без дублей.
+        <a href="/admin/import/sample-students.xlsx" style="font-weight:600;margin-left:6px;">Скачать шаблон Excel (.xlsx) ↓</a>
+      </p>
+      <form method="post" action="/admin/import/students" enctype="multipart/form-data" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+        <input type="file" name="file" accept=".xlsx,.csv" required>
+        <input type="text" name="default_region" placeholder="Регион по умолчанию (напр. Москва)" style="min-width:220px;">
+        <button type="submit" class="btn btn--primary">Импортировать учеников</button>
+      </form>
+    </div>
+  </details>
+</div>
 
-  <table>
-    <thead><tr><th>Ссылка для регистрации</th><th>Подпись / Роль</th><th>Использовано</th><th>Модерация</th><th>Статус</th><th>Действия</th></tr></thead>
-    <tbody>
-      {% for inv in invites %}
-        <tr>
-          <td style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-            <code>/register?invite={{ inv.code }}</code>
-            <button type="button" class="btn btn--sm" onclick="copyInviteUrl(this, '/register?invite={{ inv.code }}')">Копировать</button>
-          </td>
-          <td>{{ inv.label or "—" }} <span class="badge b-core">{{ inv.preset_global_role }}</span></td>
-          <td>{{ inv.used_count }} / {{ inv.max_uses if inv.max_uses else "∞" }}</td>
-          <td>{% if inv.requires_approval %}<span class="badge b-warn">PENDING</span>{% else %}<span class="badge b-muted">Сразу ACTIVE</span>{% endif %}</td>
-          <td>
-            {% if inv.revoked_at %}
-              <span class="badge b-red">Отозван</span>
-            {% else %}
-              <span class="badge b-ok">Активен</span>
-            {% endif %}
-          </td>
-          <td>
-            {% if not inv.revoked_at %}
-              <form method="post" action="/admin/invites/{{ inv.code }}/revoke" style="margin:0;">
-                <button type="submit" class="btn btn--sm btn--danger">Отозвать</button>
-              </form>
-            {% endif %}
-          </td>
-        </tr>
-      {% else %}
-        <tr><td colspan="6" style="color:var(--muted);">Инвайт-ссылок пока нет.</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+<div class="card">
+  <details {% if invites %}open{% endif %}>
+    <summary style="cursor:pointer;font-weight:700;font-size:15.5px;user-select:none;">
+      Инвайт-ссылки для регистрации ({{ invites|length }})
+    </summary>
+    <div style="margin-top:12px;">
+      <p style="margin:0 0 12px;font-size:13px;color:var(--muted);">
+        Можно создавать одноразовые ссылки (лимит = 1) или массовые ссылки для беседы команды (например, лимит = 40 и срок 72 часа).
+        Чтобы инвайты работали, в <a href="/admin/settings">Настройках</a> режим регистрации должен быть <code>invite_only</code> или <code>open</code>.
+      </p>
+      <form method="post" action="/admin/invites/create" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;align-items:center;">
+        <input type="text" name="label" placeholder="Подпись (напр. Жюри осенних сборов)" style="min-width:220px;">
+        <select name="preset_global_role">
+          {% for r in known_roles %}
+            <option value="{{ r }}">{{ r }}</option>
+          {% endfor %}
+        </select>
+        <select name="preset_event_id">
+          <option value="">Без привязки к мероприятию</option>
+          {% for ev in events %}
+            <option value="{{ ev.event_id }}">{{ ev.title }}</option>
+          {% endfor %}
+        </select>
+        <input type="number" name="max_uses" min="1" placeholder="Лимит (пусто = ∞)" style="width:140px;">
+        <input type="number" name="expires_hours" min="1" value="72" placeholder="Срок (часы)" style="width:115px;">
+        <label style="font-size:12.5px;display:flex;align-items:center;gap:4px;">
+          <input type="checkbox" name="requires_approval" value="1"> Требует одобрения
+        </label>
+        <button type="submit" class="btn btn--primary">Создать инвайт</button>
+      </form>
+
+      <table>
+        <thead><tr><th>Ссылка для регистрации</th><th>Подпись / Роль</th><th>Использовано</th><th>Модерация</th><th>Статус</th><th>Действия</th></tr></thead>
+        <tbody>
+          {% for inv in invites %}
+            <tr>
+              <td style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <code>/register?invite={{ inv.code }}</code>
+                <button type="button" class="btn btn--sm" onclick="copyInviteUrl(this, '/register?invite={{ inv.code }}')">Копировать</button>
+              </td>
+              <td>{{ inv.label or "—" }} <span class="badge b-core">{{ inv.preset_global_role }}</span></td>
+              <td>{{ inv.used_count }} / {{ inv.max_uses if inv.max_uses else "∞" }}</td>
+              <td>{% if inv.requires_approval %}<span class="badge b-warn">PENDING</span>{% else %}<span class="badge b-muted">Сразу ACTIVE</span>{% endif %}</td>
+              <td>
+                {% if inv.revoked_at %}
+                  <span class="badge b-red">Отозван</span>
+                {% else %}
+                  <span class="badge b-ok">Активен</span>
+                {% endif %}
+              </td>
+              <td>
+                {% if not inv.revoked_at %}
+                  <form method="post" action="/admin/invites/{{ inv.code }}/revoke" style="margin:0;">
+                    <button type="submit" class="btn btn--sm btn--danger">Отозвать</button>
+                  </form>
+                {% endif %}
+              </td>
+            </tr>
+          {% else %}
+            <tr><td colspan="6" style="color:var(--muted);">Инвайт-ссылок пока нет.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
 </div>
 {% endblock %}

@@ -26,6 +26,39 @@ DEFAULT_SITE_SETTINGS: dict[str, Any] = {
 }
 
 
+DEFAULT_PAIR_TIMES: list[tuple[str, str]] = [
+    ("1 пара", "9:15 - 10:45"),
+    ("2 пара", "11:00 - 12:30"),
+    ("3 пара", "14:15 - 15:45"),
+    ("4 пара", "16:00 - 17:30"),
+    ("5 пара", "17:45 - 19:00"),
+    ("6 пара", "19:30 - 21:00"),
+]
+
+
+def _build_default_timetable_rows(pairs_count: int = 5, pair_times: list[str] | None = None) -> list[dict[str, Any]]:
+    """Build a standard camp daily timetable template with regime rows and customizable pair slots."""
+    n = max(1, min(6, int(pairs_count)))
+    rows: list[dict[str, Any]] = [
+        {"row_id": "r_wakeup", "kind": "common", "label": "", "time": "7:30", "title": "Подъем", "cells": {}},
+        {"row_id": "r_breakfast", "kind": "common", "label": "", "time": "8:30 - 9:00", "title": "Завтрак", "cells": {}},
+    ]
+    for i in range(n):
+        lbl, def_t = DEFAULT_PAIR_TIMES[i]
+        t_val = (pair_times[i].strip() if pair_times and i < len(pair_times) and pair_times[i].strip() else def_t)
+        rows.append({"row_id": f"r_pair_{i+1}", "kind": "pair", "label": lbl, "time": t_val, "title": "", "cells": {}})
+        if i == 1:
+            rows.append({"row_id": "r_walk", "kind": "common", "label": "", "time": "12:30 - 13:45", "title": "Прогулка / свободное время", "cells": {}})
+            rows.append({"row_id": "r_lunch", "kind": "common", "label": "", "time": "13:45 - 14:15", "title": "Обед", "cells": {}})
+    rows.extend([
+        {"row_id": "r_dinner", "kind": "common", "label": "", "time": "19:00 - 19:30", "title": "Ужин", "cells": {}},
+        {"row_id": "r_evening", "kind": "pair", "label": "Мероприятия", "time": "20:00 - 22:00", "title": "", "cells": {}},
+        {"row_id": "r_soft_curfew", "kind": "common", "label": "", "time": "22:15", "title": "Мягкий отбой (находимся в своих комнатах, не шумим)", "cells": {}},
+        {"row_id": "r_hard_curfew", "kind": "common", "label": "", "time": "22:45", "title": "Жесткий отбой (спим)", "cells": {}},
+    ])
+    return rows
+
+
 PLUSNIK_WEIGHTS: dict[str, float] = {"+": 1.0, "+.": 0.8, "±": 0.5, "-.": 0.2, "-": 0.0, "": 0.0}
 
 DEFAULT_CAMP_FORM_CONFIG: dict[str, Any] = {
@@ -805,6 +838,70 @@ class CoreStore(Protocol):
     ) -> bool:
         """Merge updated PII fields into pii_vault and optionally update subject grade and region."""
 
+    async def update_event_settings(
+        self,
+        event_id: UUID,
+        start_date: str = "",
+        end_date: str = "",
+        dates_label: str = "",
+        metric_key: str = "",
+    ) -> bool:
+        """Update event dates and optional default metric key inside config_json."""
+
+    async def get_work_tasks_and_scores(self, event_id: UUID) -> dict[str, Any]:
+        """Return configured tasks (with max scores), per-participant task scores, and default metric key for a work event."""
+
+    async def save_work_tasks(self, event_id: UUID, tasks: list[dict[str, Any]], metric_key: str = "") -> None:
+        """Save task definitions (label, max_score) and optional metric_key into work event config_json."""
+
+    async def set_work_task_score(
+        self,
+        event_id: UUID,
+        local_id: str,
+        task_id: str,
+        score: float | None,
+        actor: str,
+    ) -> dict[str, Any]:
+        """Set a participant's score on a specific task, recompute total, and sync total to core.facts."""
+
+    async def get_camp_timetable(self, event_id: UUID) -> dict[str, Any]:
+        """Return template-driven matrix timetable (days -> rows -> group cells) for a camp."""
+
+    async def init_camp_timetable_day(
+        self,
+        event_id: UUID,
+        day_key: str,
+        day_label: str = "",
+        pairs_count: int = 5,
+        pair_times: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Initialize or reset a camp timetable day from the customizable pair & regime template."""
+
+    async def update_camp_timetable_cell(
+        self,
+        event_id: UUID,
+        day_key: str,
+        row_id: str,
+        group_name: str,
+        subject: str,
+        teacher: str = "",
+        room: str = "",
+    ) -> dict[str, Any]:
+        """Update one (row, group) cell in the camp timetable matrix."""
+
+    async def update_camp_timetable_row(
+        self,
+        event_id: UUID,
+        day_key: str,
+        row_id: str = "",
+        kind: str = "pair",
+        label: str = "",
+        time_str: str = "",
+        title: str = "",
+        delete: bool = False,
+    ) -> bool:
+        """Add, update, or delete a row (pair or full-width regime event) in a camp timetable day."""
+
     async def get_camp_plusnik(self, event_id: UUID) -> dict[str, Any]:
         """Return olympiad plusnik sheets and marks for a camp event."""
 
@@ -1231,6 +1328,8 @@ class PostgresCoreStore:
                 info = cfg.get("info") if isinstance(cfg.get("info"), dict) else {}
                 d["archived"] = bool(cfg.get("archived", False))
                 d["event_dates"] = str(info.get("dates") or cfg.get("dates") or "").strip()
+                d["start_date"] = str(info.get("start_date") or cfg.get("start_date") or "").strip()
+                d["end_date"] = str(info.get("end_date") or cfg.get("end_date") or d["start_date"]).strip()
                 out.append(d)
             return out
 
@@ -1254,6 +1353,8 @@ class PostgresCoreStore:
             info = cfg.get("info") if isinstance(cfg.get("info"), dict) else {}
             d["archived"] = bool(cfg.get("archived", False))
             d["event_dates"] = str(info.get("dates") or cfg.get("dates") or "").strip()
+            d["start_date"] = str(info.get("start_date") or cfg.get("start_date") or "").strip()
+            d["end_date"] = str(info.get("end_date") or cfg.get("end_date") or d["start_date"]).strip()
             return d
 
     async def create_event(
@@ -2877,7 +2978,7 @@ class PostgresCoreStore:
 
             parent_rows = await conn.fetch(
                 "SELECT u.login, r.relation_type FROM core.subject_relations r "
-                "JOIN core.users u ON u.user_id = r.user_id WHERE r.subject_gid = $1",
+                "JOIN core.users u ON u.user_id = r.user_id WHERE r.child_gid = $1",
                 gid,
             )
             linked_parents = [{"login": pr["login"], "relation_type": pr["relation_type"]} for pr in parent_rows]
@@ -2892,15 +2993,15 @@ class PostgresCoreStore:
                 gid,
             )
             fact_rows = await conn.fetch(
-                "SELECT event_id, field_key, value_json, recorded_at FROM core.facts "
-                "WHERE gid = $1 ORDER BY recorded_at DESC",
+                "SELECT event_id, field_key, value_json, created_at FROM core.facts "
+                "WHERE gid = $1 ORDER BY created_at DESC",
                 gid,
             )
             facts_by_ev: dict[UUID, list[dict[str, Any]]] = {}
             for fr in fact_rows:
                 val = json.loads(fr["value_json"]) if isinstance(fr["value_json"], str) else fr["value_json"]
                 facts_by_ev.setdefault(fr["event_id"], []).append(
-                    {"field_key": fr["field_key"], "value": val, "recorded_at": str(fr["recorded_at"])[:16]}
+                    {"field_key": fr["field_key"], "value": val, "recorded_at": str(fr["created_at"])[:16]}
                 )
 
             events_history: list[dict[str, Any]] = []
@@ -3042,6 +3143,184 @@ class PostgresCoreStore:
                     pii_cipher.key_version,
                     id_hash,
                 )
+        return True
+
+    async def update_event_settings(
+        self,
+        event_id: UUID,
+        start_date: str = "",
+        end_date: str = "",
+        dates_label: str = "",
+        metric_key: str = "",
+    ) -> bool:
+        """Update event dates and optional default metric key inside Postgres config_json."""
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+            info = cfg.setdefault("info", {})
+            if start_date.strip():
+                info["start_date"] = start_date.strip()
+            if end_date.strip():
+                info["end_date"] = end_date.strip()
+            if dates_label.strip():
+                info["dates"] = dates_label.strip()
+            elif start_date.strip():
+                info["dates"] = f"{start_date.strip()} — {end_date.strip()}" if end_date.strip() and end_date.strip() != start_date.strip() else start_date.strip()
+            if metric_key.strip():
+                cfg["default_metric_key"] = metric_key.strip()
+            await self._save_event_cfg_pg(conn, event_id, cfg)
+        return True
+
+    async def get_work_tasks_and_scores(self, event_id: UUID) -> dict[str, Any]:
+        """Return tasks, per-participant task scores, and default metric key for a work event in Postgres."""
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+        return {
+            "tasks": list(cfg.get("tasks") or []),
+            "scores": dict(cfg.get("task_scores") or {}),
+            "metric_key": str(cfg.get("default_metric_key") or "").strip(),
+        }
+
+    async def save_work_tasks(self, event_id: UUID, tasks: list[dict[str, Any]], metric_key: str = "") -> None:
+        """Persist task definitions and optional metric_key in Postgres event config_json."""
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+            cfg["tasks"] = tasks
+            if metric_key.strip():
+                cfg["default_metric_key"] = metric_key.strip()
+            await self._save_event_cfg_pg(conn, event_id, cfg)
+
+    async def set_work_task_score(
+        self,
+        event_id: UUID,
+        local_id: str,
+        task_id: str,
+        score: float | None,
+        actor: str,
+    ) -> dict[str, Any]:
+        """Set a participant's score on a work task in Postgres, recompute sum, and sync to core.facts."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        total = 0.0
+        metric_key = ""
+        gid_val: UUID | None = None
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow("SELECT module_id, config_json FROM core.events WHERE event_id = $1", event_id)
+            if row is None:
+                return {"total": 0.0, "metric_key": ""}
+            cfg = json.loads(row["config_json"]) if isinstance(row["config_json"], str) else dict(row["config_json"] or {})
+            tscores = cfg.setdefault("task_scores", {})
+            st = tscores.setdefault(local_id, {})
+            if score is None:
+                st.pop(task_id, None)
+            else:
+                st[task_id] = round(float(score), 2)
+            total = round(sum(float(v) for v in st.values()), 2)
+            metric_key = str(cfg.get("default_metric_key") or f"mod.{row['module_id']}.ev_{str(event_id)[:8]}_score")
+            cfg["default_metric_key"] = metric_key
+            await self._save_event_cfg_pg(conn, event_id, cfg)
+            gid_val = await conn.fetchval(
+                "SELECT gid FROM core.id_map WHERE event_id = $1 AND local_id = $2", event_id, local_id
+            )
+        if gid_val is not None:
+            await self.write_fact(
+                gid=gid_val,
+                event_id=event_id,
+                field_key=metric_key,
+                value=total,
+                idempotency_key=f"work-{event_id}-{local_id}-{total}-{now_iso}",
+                created_by=actor,
+            )
+        return {"total": total, "metric_key": metric_key}
+
+    async def get_camp_timetable(self, event_id: UUID) -> dict[str, Any]:
+        """Return template-driven matrix timetable from Postgres config_json."""
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+        tt = cfg.get("timetable") if isinstance(cfg.get("timetable"), dict) else {}
+        return {"days": dict(tt.get("days") or {})}
+
+    async def init_camp_timetable_day(
+        self,
+        event_id: UUID,
+        day_key: str,
+        day_label: str = "",
+        pairs_count: int = 5,
+        pair_times: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Initialize or reset a camp timetable day from the customizable template in Postgres."""
+        dk = day_key.strip() or "День 1"
+        day_obj = {
+            "label": day_label.strip() or dk,
+            "rows": _build_default_timetable_rows(pairs_count=pairs_count, pair_times=pair_times),
+        }
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+            tt = cfg.setdefault("timetable", {"days": {}})
+            tt.setdefault("days", {})[dk] = day_obj
+            await self._save_event_cfg_pg(conn, event_id, cfg)
+        return day_obj
+
+    async def update_camp_timetable_cell(
+        self,
+        event_id: UUID,
+        day_key: str,
+        row_id: str,
+        group_name: str,
+        subject: str,
+        teacher: str = "",
+        room: str = "",
+    ) -> dict[str, Any]:
+        """Update one (row, group) cell in the camp timetable matrix in Postgres."""
+        cell = {"subject": subject.strip(), "teacher": teacher.strip(), "room": room.strip()}
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+            days = cfg.setdefault("timetable", {"days": {}}).setdefault("days", {})
+            day_obj = days.get(day_key)
+            if day_obj:
+                for r in day_obj.get("rows") or []:
+                    if r.get("row_id") == row_id:
+                        r.setdefault("cells", {})[group_name.strip()] = cell
+                        break
+                await self._save_event_cfg_pg(conn, event_id, cfg)
+        return cell
+
+    async def update_camp_timetable_row(
+        self,
+        event_id: UUID,
+        day_key: str,
+        row_id: str = "",
+        kind: str = "pair",
+        label: str = "",
+        time_str: str = "",
+        title: str = "",
+        delete: bool = False,
+    ) -> bool:
+        """Add, update, or delete a row in a camp timetable day in Postgres."""
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+            days = cfg.setdefault("timetable", {"days": {}}).setdefault("days", {})
+            day_obj = days.get(day_key)
+            if not day_obj:
+                return False
+            rows = day_obj.setdefault("rows", [])
+            if delete and row_id:
+                day_obj["rows"] = [r for r in rows if r.get("row_id") != row_id]
+            elif row_id:
+                for r in rows:
+                    if r.get("row_id") == row_id:
+                        r["label"] = label.strip()
+                        r["time"] = time_str.strip()
+                        r["title"] = title.strip()
+                        break
+            else:
+                rows.append({
+                    "row_id": f"r_{uuid4().hex[:6]}",
+                    "kind": "common" if kind == "common" else "pair",
+                    "label": label.strip(),
+                    "time": time_str.strip(),
+                    "title": title.strip(),
+                    "cells": {},
+                })
+            await self._save_event_cfg_pg(conn, event_id, cfg)
         return True
 
     async def get_camp_plusnik(self, event_id: UUID) -> dict[str, Any]:
@@ -4021,6 +4300,8 @@ class InMemoryCoreStore:
                     "frozen": ev.get("frozen_at") is not None,
                     "archived": bool(cfg.get("archived", False)),
                     "event_dates": str(info.get("dates") or cfg.get("dates") or "").strip(),
+                    "start_date": str(info.get("start_date") or cfg.get("start_date") or "").strip(),
+                    "end_date": str(info.get("end_date") or cfg.get("end_date") or info.get("start_date") or "").strip(),
                 }
             )
         return out
@@ -4043,6 +4324,8 @@ class InMemoryCoreStore:
             "frozen": ev.get("frozen_at") is not None,
             "archived": bool(cfg.get("archived", False)),
             "event_dates": str(info.get("dates") or cfg.get("dates") or "").strip(),
+            "start_date": str(info.get("start_date") or cfg.get("start_date") or "").strip(),
+            "end_date": str(info.get("end_date") or cfg.get("end_date") or info.get("start_date") or "").strip(),
         }
 
     async def create_event(
@@ -5370,6 +5653,170 @@ class InMemoryCoreStore:
         for k, v in updates.items():
             if v is not None:
                 subj[k] = str(v).strip()
+        return True
+
+    async def update_event_settings(
+        self,
+        event_id: UUID,
+        start_date: str = "",
+        end_date: str = "",
+        dates_label: str = "",
+        metric_key: str = "",
+    ) -> bool:
+        """Update in-memory event dates and optional default metric key inside config_json."""
+        ev = self.events.get(event_id)
+        if ev is None:
+            return False
+        cfg = ev.setdefault("config_json", {})
+        info = cfg.setdefault("info", {})
+        if start_date.strip():
+            info["start_date"] = start_date.strip()
+        if end_date.strip():
+            info["end_date"] = end_date.strip()
+        if dates_label.strip():
+            info["dates"] = dates_label.strip()
+        elif start_date.strip():
+            info["dates"] = f"{start_date.strip()} — {end_date.strip()}" if end_date.strip() and end_date.strip() != start_date.strip() else start_date.strip()
+        if metric_key.strip():
+            cfg["default_metric_key"] = metric_key.strip()
+        return True
+
+    async def get_work_tasks_and_scores(self, event_id: UUID) -> dict[str, Any]:
+        """Return tasks, per-participant task scores, and default metric key for an in-memory work event."""
+        ev = self.events.get(event_id) or {}
+        cfg = ev.get("config_json") or {}
+        return {
+            "tasks": list(cfg.get("tasks") or []),
+            "scores": dict(cfg.get("task_scores") or {}),
+            "metric_key": str(cfg.get("default_metric_key") or "").strip(),
+        }
+
+    async def save_work_tasks(self, event_id: UUID, tasks: list[dict[str, Any]], metric_key: str = "") -> None:
+        """Persist task definitions and optional metric_key in an in-memory event."""
+        ev = self.events[event_id]
+        cfg = ev.setdefault("config_json", {})
+        cfg["tasks"] = tasks
+        if metric_key.strip():
+            cfg["default_metric_key"] = metric_key.strip()
+
+    async def set_work_task_score(
+        self,
+        event_id: UUID,
+        local_id: str,
+        task_id: str,
+        score: float | None,
+        actor: str,
+    ) -> dict[str, Any]:
+        """Set a participant's score on an in-memory work task, recompute sum, and sync to core.facts."""
+        ev = self.events.get(event_id)
+        if ev is None:
+            return {"total": 0.0, "metric_key": ""}
+        now_iso = datetime.now(timezone.utc).isoformat()
+        cfg = ev.setdefault("config_json", {})
+        tscores = cfg.setdefault("task_scores", {})
+        st = tscores.setdefault(local_id, {})
+        if score is None:
+            st.pop(task_id, None)
+        else:
+            st[task_id] = round(float(score), 2)
+        total = round(sum(float(v) for v in st.values()), 2)
+        metric_key = str(cfg.get("default_metric_key") or f"mod.{ev['module_id']}.ev_{str(event_id)[:8]}_score")
+        cfg["default_metric_key"] = metric_key
+        gid_val = self.id_map.get((event_id, local_id))
+        if gid_val is not None:
+            await self.write_fact(
+                gid=gid_val,
+                event_id=event_id,
+                field_key=metric_key,
+                value=total,
+                idempotency_key=f"work-{event_id}-{local_id}-{total}-{now_iso}",
+                created_by=actor,
+            )
+        return {"total": total, "metric_key": metric_key}
+
+    async def get_camp_timetable(self, event_id: UUID) -> dict[str, Any]:
+        """Return template-driven matrix timetable from in-memory config_json."""
+        ev = self.events.get(event_id) or {}
+        tt = (ev.get("config_json") or {}).get("timetable")
+        return {"days": dict(tt.get("days") or {})} if isinstance(tt, dict) else {"days": {}}
+
+    async def init_camp_timetable_day(
+        self,
+        event_id: UUID,
+        day_key: str,
+        day_label: str = "",
+        pairs_count: int = 5,
+        pair_times: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Initialize or reset an in-memory camp timetable day from the customizable template."""
+        ev = self.events[event_id]
+        cfg = ev.setdefault("config_json", {})
+        dk = day_key.strip() or "День 1"
+        day_obj = {
+            "label": day_label.strip() or dk,
+            "rows": _build_default_timetable_rows(pairs_count=pairs_count, pair_times=pair_times),
+        }
+        cfg.setdefault("timetable", {"days": {}}).setdefault("days", {})[dk] = day_obj
+        return day_obj
+
+    async def update_camp_timetable_cell(
+        self,
+        event_id: UUID,
+        day_key: str,
+        row_id: str,
+        group_name: str,
+        subject: str,
+        teacher: str = "",
+        room: str = "",
+    ) -> dict[str, Any]:
+        """Update one (row, group) cell in the in-memory camp timetable matrix."""
+        ev = self.events[event_id]
+        cfg = ev.setdefault("config_json", {})
+        cell = {"subject": subject.strip(), "teacher": teacher.strip(), "room": room.strip()}
+        day_obj = cfg.setdefault("timetable", {"days": {}}).setdefault("days", {}).get(day_key)
+        if day_obj:
+            for r in day_obj.get("rows") or []:
+                if r.get("row_id") == row_id:
+                    r.setdefault("cells", {})[group_name.strip()] = cell
+                    break
+        return cell
+
+    async def update_camp_timetable_row(
+        self,
+        event_id: UUID,
+        day_key: str,
+        row_id: str = "",
+        kind: str = "pair",
+        label: str = "",
+        time_str: str = "",
+        title: str = "",
+        delete: bool = False,
+    ) -> bool:
+        """Add, update, or delete a row in an in-memory camp timetable day."""
+        ev = self.events[event_id]
+        cfg = ev.setdefault("config_json", {})
+        day_obj = cfg.setdefault("timetable", {"days": {}}).setdefault("days", {}).get(day_key)
+        if not day_obj:
+            return False
+        rows = day_obj.setdefault("rows", [])
+        if delete and row_id:
+            day_obj["rows"] = [r for r in rows if r.get("row_id") != row_id]
+        elif row_id:
+            for r in rows:
+                if r.get("row_id") == row_id:
+                    r["label"] = label.strip()
+                    r["time"] = time_str.strip()
+                    r["title"] = title.strip()
+                    break
+        else:
+            rows.append({
+                "row_id": f"r_{uuid4().hex[:6]}",
+                "kind": "common" if kind == "common" else "pair",
+                "label": label.strip(),
+                "time": time_str.strip(),
+                "title": title.strip(),
+                "cells": {},
+            })
         return True
 
     async def get_camp_plusnik(self, event_id: UUID) -> dict[str, Any]:

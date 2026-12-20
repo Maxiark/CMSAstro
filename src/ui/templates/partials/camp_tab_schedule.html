@@ -1,39 +1,175 @@
 <div class="card">
-  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
-    <h2 style="margin:0;">Расписание пар</h2>
-    <div style="display:flex;gap:6px;flex-wrap:wrap;">
-      <a class="btn btn--sm {% if not day_filter %}btn--primary{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=schedule">Все дни</a>
-      {% for d in schedule_days %}
-        <a class="btn btn--sm {% if day_filter == d %}btn--primary{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=schedule&day_filter={{ d }}">{{ d }}</a>
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+    <h2 style="margin:0;">Расписание смены</h2>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+      {% for dk in tt_day_keys %}
+        <a class="btn btn--sm {% if active_day_key == dk %}btn--primary{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=schedule&day_filter={{ dk }}">
+          {{ tt_days[dk].label or dk }}
+        </a>
       {% endfor %}
     </div>
   </div>
 
-  <form method="post" action="/admin/camps/{{ event.event_id }}/schedule/save" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;padding:10px;background:#f8fafc;border:1px solid var(--border);border-radius:8px;align-items:center;">
-    <input type="text" name="day" value="{{ day_filter }}" placeholder="День (напр. 2026-10-15 или День 1)" required style="width:170px;">
-    <input type="text" name="time_range" placeholder="Время (09:30–11:00)" required style="width:140px;">
-    <input type="text" name="group_name" list="camp-groups-datalist" placeholder="Группа (Все группы)" style="width:150px;">
-    <datalist id="camp-groups-datalist">
-      <option value="Все группы">
-      {% for gn in group_names %}<option value="{{ gn }}">{% endfor %}
-    </datalist>
-    <input type="text" name="subject" placeholder="Предмет / тема пары" required style="flex:1;min-width:190px;">
-    <input type="text" name="teacher" placeholder="Преподаватель" style="width:150px;">
-    <input type="text" name="room" placeholder="Аудитория" style="width:110px;">
-    <button type="submit" class="btn btn--primary btn--sm">+ Добавить пару</button>
-  </form>
+  <details {% if not active_day %}open{% endif %} style="margin-bottom:14px;padding:12px;background:var(--soft);border:1px solid var(--border);border-radius:10px;">
+    <summary style="cursor:pointer;font-weight:700;font-size:13.5px;user-select:none;">+ Создать день по шаблону (пары и режим дня)</summary>
+    <form method="post" action="/admin/camps/{{ event.event_id }}/timetable/init-day" style="margin-top:10px;display:flex;flex-direction:column;gap:10px;">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <label style="font-size:12.5px;font-weight:600;display:flex;flex-direction:column;gap:3px;">
+          Дата
+          <input type="date" name="day_key" required>
+        </label>
+        <label style="font-size:12.5px;font-weight:600;display:flex;flex-direction:column;gap:3px;min-width:220px;flex:1;">
+          Заголовок дня (как в шапке таблицы)
+          <input type="text" name="day_label" placeholder="Например: 20.12.2026, воскресенье">
+        </label>
+        <label style="font-size:12.5px;font-weight:600;display:flex;flex-direction:column;gap:3px;">
+          Кол-во пар
+          <select name="pairs_count">
+            {% for n in [1, 2, 3, 4, 5, 6] %}
+              <option value="{{ n }}" {% if n == 5 %}selected{% endif %}>{{ n }} пар</option>
+            {% endfor %}
+          </select>
+        </label>
+      </div>
+      <details style="font-size:12.5px;">
+        <summary style="cursor:pointer;color:var(--muted);">Настроить время пар (по умолчанию стандартная сетка 9:15–19:00)</summary>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:6px;margin-top:6px;">
+          <input type="text" name="pair_time_1" value="9:15 - 10:45" placeholder="1 пара">
+          <input type="text" name="pair_time_2" value="11:00 - 12:30" placeholder="2 пара">
+          <input type="text" name="pair_time_3" value="14:15 - 15:45" placeholder="3 пара">
+          <input type="text" name="pair_time_4" value="16:00 - 17:30" placeholder="4 пара">
+          <input type="text" name="pair_time_5" value="17:45 - 19:00" placeholder="5 пара">
+          <input type="text" name="pair_time_6" value="19:30 - 20:45" placeholder="6 пара">
+        </div>
+      </details>
+      <div>
+        <button type="submit" class="btn btn--primary btn--sm">Создать шаблон дня</button>
+      </div>
+    </form>
+  </details>
 
+  {% if active_day %}
+    <div class="tt-wrap">
+      <table class="tt-table">
+        <thead>
+          <tr class="tt-head">
+            <th colspan="2">{{ active_day.label or active_day_key }}</th>
+            {% for gn in tt_groups %}
+              <th>{{ gn }}</th>
+            {% endfor %}
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in active_day.rows %}
+            {% if row.kind == 'common' %}
+              <tr class="tt-regime">
+                <td colspan="2" style="white-space:nowrap;">{{ row.time }}</td>
+                <td colspan="{{ tt_groups|length }}">
+                  <div style="display:flex;justify-content:center;align-items:center;gap:8px;position:relative;">
+                    <span>{{ row.title }}</span>
+                    <details style="position:relative;display:inline-block;">
+                      <summary style="cursor:pointer;list-style:none;font-size:11px;color:var(--muted);padding:0 4px;" title="Изменить или удалить строку">✎</summary>
+                      <div style="position:absolute;right:0;top:120%;z-index:40;background:#fff;border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(15,23,42,.14);padding:10px;min-width:250px;text-align:left;font-weight:400;">
+                        <form method="post" action="/admin/camps/{{ event.event_id }}/timetable/row" style="display:flex;flex-direction:column;gap:6px;margin:0;">
+                          <input type="hidden" name="day_key" value="{{ active_day_key }}">
+                          <input type="hidden" name="row_id" value="{{ row.row_id }}">
+                          <input type="hidden" name="kind" value="common">
+                          <input type="text" name="time_str" value="{{ row.time }}" placeholder="Время (напр. 13:45 - 14:15)" style="font-size:12px;padding:5px 7px;">
+                          <input type="text" name="title" value="{{ row.title }}" placeholder="Название режима" style="font-size:12px;padding:5px 7px;">
+                          <div style="display:flex;justify-content:space-between;gap:6px;">
+                            <button type="submit" class="btn btn--primary btn--sm">Сохранить</button>
+                            <button type="submit" name="delete" value="1" class="btn btn--danger btn--sm">Удалить</button>
+                          </div>
+                        </form>
+                      </div>
+                    </details>
+                  </div>
+                </td>
+              </tr>
+            {% else %}
+              <tr>
+                <td class="tt-pair-lbl">
+                  <div>{{ row.label }}</div>
+                  <details style="position:relative;display:inline-block;margin-top:2px;">
+                    <summary style="cursor:pointer;list-style:none;font-size:10.5px;color:var(--muted);font-weight:400;">✎ время</summary>
+                    <div style="position:absolute;left:0;top:115%;z-index:40;background:#fff;border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(15,23,42,.14);padding:10px;min-width:230px;text-align:left;font-weight:400;">
+                      <form method="post" action="/admin/camps/{{ event.event_id }}/timetable/row" style="display:flex;flex-direction:column;gap:6px;margin:0;">
+                        <input type="hidden" name="day_key" value="{{ active_day_key }}">
+                        <input type="hidden" name="row_id" value="{{ row.row_id }}">
+                        <input type="hidden" name="kind" value="pair">
+                        <input type="text" name="label" value="{{ row.label }}" placeholder="Название (1 пара)" style="font-size:12px;padding:5px 7px;">
+                        <input type="text" name="time_str" value="{{ row.time }}" placeholder="Время (9:15 - 10:45)" style="font-size:12px;padding:5px 7px;">
+                        <div style="display:flex;justify-content:space-between;gap:6px;">
+                          <button type="submit" class="btn btn--primary btn--sm">Сохранить</button>
+                          <button type="submit" name="delete" value="1" class="btn btn--danger btn--sm">Удалить</button>
+                        </div>
+                      </form>
+                    </div>
+                  </details>
+                </td>
+                <td class="tt-pair-time">{{ row.time }}</td>
+                {% for gn in tt_groups %}
+                  {% set cell = (row.cells or {}).get(gn, {}) %}
+                  <td class="tt-cell">
+                    <details style="position:relative;">
+                      <summary style="list-style:none;cursor:pointer;min-height:46px;display:flex;flex-direction:column;justify-content:center;">
+                        {% if cell.subject or cell.teacher or cell.room %}
+                          <div class="tt-cell-subj">{{ cell.subject }}</div>
+                          {% if cell.teacher %}<div class="tt-cell-teach">{{ cell.teacher }}</div>{% endif %}
+                          {% if cell.room %}<div class="tt-cell-room">{{ cell.room }}</div>{% endif %}
+                        {% else %}
+                          <span style="color:#94a3b8;font-size:11.5px;">+ заполнить</span>
+                        {% endif %}
+                      </summary>
+                      <div style="position:absolute;left:50%;transform:translateX(-50%);top:105%;z-index:45;background:#fff;border:1px solid var(--border);border-radius:10px;box-shadow:0 8px 24px rgba(15,23,42,.16);padding:10px;min-width:230px;text-align:left;">
+                        <div style="font-size:11px;font-weight:700;color:var(--muted);margin-bottom:6px;">{{ row.label }} · {{ gn }}</div>
+                        <form method="post" action="/admin/camps/{{ event.event_id }}/timetable/cell" style="display:flex;flex-direction:column;gap:6px;margin:0;">
+                          <input type="hidden" name="day_key" value="{{ active_day_key }}">
+                          <input type="hidden" name="row_id" value="{{ row.row_id }}">
+                          <input type="hidden" name="group_name" value="{{ gn }}">
+                          <input type="text" name="subject" value="{{ cell.subject or '' }}" placeholder="Тема / предмет" style="font-size:12px;padding:5px 7px;">
+                          <input type="text" name="teacher" value="{{ cell.teacher or '' }}" placeholder="Преподаватель" style="font-size:12px;padding:5px 7px;">
+                          <input type="text" name="room" value="{{ cell.room or '' }}" placeholder="Аудитория (напр. кз, 50.1)" style="font-size:12px;padding:5px 7px;">
+                          <button type="submit" class="btn btn--primary btn--sm">Сохранить</button>
+                        </form>
+                      </div>
+                    </details>
+                  </td>
+                {% endfor %}
+              </tr>
+            {% endif %}
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    <details style="margin-top:12px;">
+      <summary style="cursor:pointer;font-size:12.5px;color:var(--muted);font-weight:600;">+ Добавить строку в этот день (доп. пару или режимный блок)</summary>
+      <form method="post" action="/admin/camps/{{ event.event_id }}/timetable/row" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center;">
+        <input type="hidden" name="day_key" value="{{ active_day_key }}">
+        <select name="kind" style="font-size:12.5px;padding:6px 8px;">
+          <option value="pair">Пара / занятие по группам</option>
+          <option value="common">Общий режимный блок</option>
+        </select>
+        <input type="text" name="label" placeholder="Подпись (напр. 6 пара)" style="width:140px;font-size:12.5px;padding:6px 8px;">
+        <input type="text" name="time_str" placeholder="Время (напр. 20:00 - 21:30)" required style="width:160px;font-size:12.5px;padding:6px 8px;">
+        <input type="text" name="title" placeholder="Название (для общего блока)" style="min-width:190px;flex:1;font-size:12.5px;padding:6px 8px;">
+        <button type="submit" class="btn btn--sm btn--primary">Добавить строку</button>
+      </form>
+    </details>
+  {% else %}
+    <p style="margin:0;font-size:13px;color:var(--muted);">
+      Создайте первый день по шаблону выше — таблица с режимом дня и учебными группами появится автоматически, а ученики увидят свои пары в личном кабинете.
+    </p>
+  {% endif %}
+</div>
+
+{% if schedule_slots %}
+<div class="card">
+  <h2 style="margin-bottom:8px;">Дополнительные занятия ({{ schedule_slots|length }})</h2>
   <table>
     <thead>
-      <tr>
-        <th>День</th>
-        <th>Время</th>
-        <th>Группа</th>
-        <th>Занятие</th>
-        <th>Преподаватель</th>
-        <th>Ауд.</th>
-        <th></th>
-      </tr>
+      <tr><th>День</th><th>Время</th><th>Группа</th><th>Занятие</th><th>Преподаватель</th><th>Ауд.</th><th></th></tr>
     </thead>
     <tbody>
       {% for s in schedule_slots %}
@@ -41,10 +177,7 @@
           <td><strong>{{ s.day }}</strong></td>
           <td><code>{{ s.time_range }}</code></td>
           <td><span class="badge b-core">{{ s.group_name or "Все группы" }}</span></td>
-          <td>
-            <strong>{{ s.subject }}</strong>
-            {% if s.note %}<div style="font-size:11.5px;color:var(--muted);">{{ s.note }}</div>{% endif %}
-          </td>
+          <td><strong>{{ s.subject }}</strong></td>
           <td>{{ s.teacher or "—" }}</td>
           <td>{{ s.room or "—" }}</td>
           <td>
@@ -54,9 +187,8 @@
             </form>
           </td>
         </tr>
-      {% else %}
-        <tr><td colspan="7" style="color:var(--muted);">Расписание пока не заполнено. Добавьте первую пару выше — ученики сразу увидят занятия своей группы в личном кабинете.</td></tr>
       {% endfor %}
     </tbody>
   </table>
 </div>
+{% endif %}

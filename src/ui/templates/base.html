@@ -56,7 +56,7 @@
       font-weight: 600;
       text-align: center;
     }
-    .container { max-width: 1120px; margin: 20px auto; padding: 0 16px; display: flex; flex-direction: column; gap: 16px; }
+    .container { max-width: 1280px; margin: 20px auto; padding: 0 16px; display: flex; flex-direction: column; gap: 16px; }
     .card {
       background: var(--card);
       border: 1px solid var(--border);
@@ -67,6 +67,116 @@
     .card h2 { margin: 0 0 12px; font-size: 16.5px; }
     .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
     @media (max-width: 760px) { .grid-2 { grid-template-columns: 1fr; } }
+
+    /* Workspace layout with collapsible left sidebar */
+    .ws-shell { display: grid; grid-template-columns: 235px minmax(0, 1fr); gap: 16px; align-items: start; }
+    .ws-shell--3col { display: grid; grid-template-columns: 235px minmax(0, 1fr) 285px; gap: 16px; align-items: start; }
+    .ws-shell.is-collapsed { grid-template-columns: 52px minmax(0, 1fr); }
+    .ws-shell--3col.is-collapsed { grid-template-columns: 52px minmax(0, 1fr) 285px; }
+    .ws-sidebar {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      position: sticky;
+      top: 14px;
+    }
+    .ws-shell.is-collapsed .ws-sidebar-body,
+    .ws-shell--3col.is-collapsed .ws-sidebar-body { display: none; }
+    .ws-sidebar-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 10px;
+      border-radius: 8px;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--muted);
+      text-decoration: none;
+    }
+    .ws-sidebar-item:hover, .ws-sidebar-item.is-active { background: var(--accent-bg); color: var(--accent); }
+    .ws-sidebar-sub {
+      display: block;
+      padding: 5px 10px 5px 18px;
+      border-radius: 6px;
+      font-size: 12.5px;
+      color: var(--ink);
+      text-decoration: none;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .ws-sidebar-sub:hover { background: var(--soft); color: var(--accent); }
+    .ws-sidebar-sep { border-top: 1px solid var(--border); margin: 6px 0; }
+    @media (max-width: 1080px) {
+      .ws-shell--3col { grid-template-columns: 220px minmax(0, 1fr); }
+      .ws-right-col { grid-column: 1 / -1; }
+    }
+    @media (max-width: 820px) {
+      .ws-shell, .ws-shell--3col { grid-template-columns: 1fr; }
+      .ws-sidebar { position: static; }
+    }
+
+    /* Compact side calendar */
+    .cal-grid { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12px; }
+    .cal-grid th { text-align: center; padding: 4px 2px; font-size: 11px; color: var(--muted); background: transparent; border: none; }
+    .cal-grid td { text-align: center; padding: 4px 2px; border: 1px solid #f1f5f9; height: 34px; vertical-align: top; }
+    .cal-day-num { font-weight: 600; font-size: 11.5px; display: block; line-height: 1.2; }
+    .cal-today { background: var(--accent-bg); border-color: var(--accent) !important; border-radius: 4px; }
+    .cal-dots { display: flex; justify-content: center; gap: 2px; flex-wrap: wrap; margin-top: 2px; }
+    .cal-dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+
+    /* Template Timetable Matrix */
+    .tt-wrap { overflow-x: auto; }
+    .tt-table { width: 100%; border-collapse: collapse; font-size: 12.5px; border: 1px solid #94a3b8; }
+    .tt-table th, .tt-table td { border: 1px solid #cbd5e1; padding: 6px 8px; }
+    .tt-head th { background: #c6e0b4; color: #0f172a; font-weight: 700; text-align: center; font-size: 13px; }
+    .tt-regime td { background: #e2e8f0; font-weight: 700; text-align: center; color: #0f172a; }
+    .tt-pair-lbl { background: #f8fafc; font-weight: 700; text-align: center; white-space: nowrap; width: 92px; }
+    .tt-pair-time { background: #f8fafc; font-weight: 600; text-align: center; white-space: nowrap; width: 102px; font-size: 12px; }
+    .tt-cell { text-align: center; vertical-align: middle; min-width: 145px; position: relative; }
+    .tt-cell-subj { font-weight: 700; font-size: 12.5px; color: #0f172a; }
+    .tt-cell-teach { font-size: 11.5px; color: #334155; margin-top: 2px; }
+    .tt-cell-room { font-size: 11.5px; color: #475569; font-style: italic; margin-top: 2px; }
+
+    /* Columnar Study Groups Board */
+    .group-columns {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 12px;
+      align-items: start;
+    }
+    .group-col {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: #fff;
+      overflow: visible;
+    }
+    .group-col-head {
+      background: var(--soft);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 12px;
+      border-radius: 12px 12px 0 0;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 6px;
+    }
+    .group-col-body { padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+    .group-student-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 6px;
+      border-radius: 7px;
+      background: #f8fafc;
+      font-size: 12.5px;
+    }
+
     .btn {
       display: inline-block;
       border: 1px solid #cbd5e1;
@@ -90,7 +200,7 @@
     .b-red { background: var(--red-bg); color: var(--red); }
     .b-core { background: var(--core-bg); color: var(--core); }
     .b-muted { background: #f1f5f9; color: var(--muted); }
-    input[type="text"], input[type="password"], input[type="number"], input[type="url"], select, textarea {
+    input[type="text"], input[type="password"], input[type="number"], input[type="url"], input[type="date"], input[type="search"], select, textarea {
       padding: 8px 10px;
       border: 1px solid #cbd5e1;
       border-radius: 8px;
@@ -106,7 +216,7 @@
     pre.yaml-out { background: #0f172a; color: #e2e8f0; padding: 14px; border-radius: 10px; font-size: 12px; overflow-x: auto; margin: 10px 0 0; }
     .alert-err { background: var(--red-bg); color: var(--red); border: 1px solid #fecaca; padding: 10px 12px; border-radius: 8px; font-size: 13px; margin-bottom: 12px; }
     .alert-ok { background: var(--green-bg); color: var(--green); border: 1px solid #bbf7d0; padding: 10px 12px; border-radius: 8px; font-size: 13px; margin-bottom: 12px; }
-    .footer { max-width: 1120px; margin: 16px auto 28px; padding: 0 16px; font-size: 12.5px; color: var(--muted); text-align: center; }
+    .footer { max-width: 1280px; margin: 16px auto 28px; padding: 0 16px; font-size: 12.5px; color: var(--muted); text-align: center; }
   </style>
 </head>
 <body>
@@ -122,8 +232,7 @@
           <a class="nav-link {% if active_nav == 'admin' %}is-active{% endif %}" href="/admin">Управление</a>
         {% endif %}
         {% if is_admin %}
-          <a class="nav-link {% if active_nav == 'admin_import' %}is-active{% endif %}" href="/admin/import">Импорт</a>
-          <a class="nav-link {% if active_nav == 'admin_users' %}is-active{% endif %}" href="/admin/users">Пользователи и инвайты</a>
+          <a class="nav-link {% if active_nav == 'admin_users' %}is-active{% endif %}" href="/admin/users">Контингент</a>
           <a class="nav-link {% if active_nav == 'admin_settings' %}is-active{% endif %}" href="/admin/settings">Настройки</a>
         {% endif %}
         {% for app in visible_nav_apps %}
@@ -165,6 +274,10 @@
       } else {
         window.prompt("Скопируйте ссылку:", fullUrl);
       }
+    }
+    function toggleWsSidebar(shellId) {
+      const el = document.getElementById(shellId);
+      if (el) el.classList.toggle("is-collapsed");
     }
   </script>
 </body>

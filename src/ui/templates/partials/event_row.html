@@ -12,7 +12,7 @@
     <div style="font-size:12px;color:var(--muted);margin-top:2px;">
       {% if ev.event_dates %}<span>{{ ev.event_dates }}</span> · {% endif %}
       <span>
-        {% if ev.module_id == 'camp' %}Сборы{% elif ev.module_id == 'rating' %}Рейтинг{% elif ev.module_id == 'probnik' %}Пробник{% else %}{{ ev.module_id }}{% endif %}
+        {% if ev.module_id == 'camp' %}Сборы{% elif ev.module_id == 'rating' %}Рейтинг{% elif ev.module_id == 'probnik' %}Работа{% else %}{{ ev.module_id }}{% endif %}
       </span>
     </div>
   </td>
@@ -29,7 +29,7 @@
         {% elif ev.module_id == 'rating' %}
           <a class="btn btn--sm btn--primary" href="/admin/ratings/{{ ev.event_id }}">Рейтинг / Веса</a>
         {% else %}
-          <a class="btn btn--sm btn--primary" href="/admin/events/{{ ev.event_id }}">Управлять / Баллы</a>
+          <a class="btn btn--sm btn--primary" href="/admin/events/{{ ev.event_id }}">Ведомость / Баллы</a>
         {% endif %}
 
         <details style="position:relative;display:inline-block;">

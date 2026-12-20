@@ -166,6 +166,14 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `user_has_event_access_to_subject(self, user_id: UUID, gid: UUID) -> bool` — Return True if user_id is assigned as staff on any event where gid participates.
   - `get_student_dossier(self, gid: UUID, pii_cipher: Any, include_full: bool) -> dict[str, Any] | None` — Build a brief or full student dossier including events, scores, parents, and (when full) roommate history.
   - `update_student_pii_card(self, gid: UUID, updates: dict[str, Any], grade: int | None, region: str | None, pii_cipher: Any) -> bool` — Merge updated PII fields into pii_vault and optionally update subject grade and region.
+  - `update_event_settings(self, event_id: UUID, start_date: str, end_date: str, dates_label: str, metric_key: str) -> bool` — Update event dates and optional default metric key inside config_json.
+  - `get_work_tasks_and_scores(self, event_id: UUID) -> dict[str, Any]` — Return configured tasks (with max scores), per-participant task scores, and default metric key for a work event.
+  - `save_work_tasks(self, event_id: UUID, tasks: list[dict[str, Any]], metric_key: str) -> None` — Save task definitions (label, max_score) and optional metric_key into work event config_json.
+  - `set_work_task_score(self, event_id: UUID, local_id: str, task_id: str, score: float | None, actor: str) -> dict[str, Any]` — Set a participant's score on a specific task, recompute total, and sync total to core.facts.
+  - `get_camp_timetable(self, event_id: UUID) -> dict[str, Any]` — Return template-driven matrix timetable (days -> rows -> group cells) for a camp.
+  - `init_camp_timetable_day(self, event_id: UUID, day_key: str, day_label: str, pairs_count: int, pair_times: list[str] | None) -> dict[str, Any]` — Initialize or reset a camp timetable day from the customizable pair & regime template.
+  - `update_camp_timetable_cell(self, event_id: UUID, day_key: str, row_id: str, group_name: str, subject: str, teacher: str, room: str) -> dict[str, Any]` — Update one (row, group) cell in the camp timetable matrix.
+  - `update_camp_timetable_row(self, event_id: UUID, day_key: str, row_id: str, kind: str, label: str, time_str: str, title: str, delete: bool) -> bool` — Add, update, or delete a row (pair or full-width regime event) in a camp timetable day.
   - `get_camp_plusnik(self, event_id: UUID) -> dict[str, Any]` — Return olympiad plusnik sheets and marks for a camp event.
   - `create_camp_plusnik_sheet(self, event_id: UUID, title: str, problems_count: int, group_name: str, problem_labels: list[str] | None) -> dict[str, Any]` — Create a new problem sheet in the camp plusnik.
   - `set_camp_plusnik_mark(self, event_id: UUID, sheet_id: str, local_id: str, problem: str, mark: str, graded_by: str) -> dict[str, Any]` — Record a plusnik mark (+, +., ±, -., -, or empty) and sync sheet total to core.facts.
@@ -272,6 +280,14 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `user_has_event_access_to_subject(self, user_id: UUID, gid: UUID) -> bool` — Return True if user_id has a staff role on any event where gid is registered in Postgres.
   - `get_student_dossier(self, gid: UUID, pii_cipher: Any, include_full: bool) -> dict[str, Any] | None` — Build brief or full student dossier from Postgres subjects, pii_vault, facts, and camp records.
   - `update_student_pii_card(self, gid: UUID, updates: dict[str, Any], grade: int | None, region: str | None, pii_cipher: Any) -> bool` — Merge updated PII fields into Postgres pii_vault.subject_pii and optionally update grade/region.
+  - `update_event_settings(self, event_id: UUID, start_date: str, end_date: str, dates_label: str, metric_key: str) -> bool` — Update event dates and optional default metric key inside Postgres config_json.
+  - `get_work_tasks_and_scores(self, event_id: UUID) -> dict[str, Any]` — Return tasks, per-participant task scores, and default metric key for a work event in Postgres.
+  - `save_work_tasks(self, event_id: UUID, tasks: list[dict[str, Any]], metric_key: str) -> None` — Persist task definitions and optional metric_key in Postgres event config_json.
+  - `set_work_task_score(self, event_id: UUID, local_id: str, task_id: str, score: float | None, actor: str) -> dict[str, Any]` — Set a participant's score on a work task in Postgres, recompute sum, and sync to core.facts.
+  - `get_camp_timetable(self, event_id: UUID) -> dict[str, Any]` — Return template-driven matrix timetable from Postgres config_json.
+  - `init_camp_timetable_day(self, event_id: UUID, day_key: str, day_label: str, pairs_count: int, pair_times: list[str] | None) -> dict[str, Any]` — Initialize or reset a camp timetable day from the customizable template in Postgres.
+  - `update_camp_timetable_cell(self, event_id: UUID, day_key: str, row_id: str, group_name: str, subject: str, teacher: str, room: str) -> dict[str, Any]` — Update one (row, group) cell in the camp timetable matrix in Postgres.
+  - `update_camp_timetable_row(self, event_id: UUID, day_key: str, row_id: str, kind: str, label: str, time_str: str, title: str, delete: bool) -> bool` — Add, update, or delete a row in a camp timetable day in Postgres.
   - `get_camp_plusnik(self, event_id: UUID) -> dict[str, Any]` — Return olympiad plusnik sheets and marks from Postgres config_json.
   - `create_camp_plusnik_sheet(self, event_id: UUID, title: str, problems_count: int, group_name: str, problem_labels: list[str] | None) -> dict[str, Any]` — Create a new problem sheet inside the camp plusnik in Postgres config_json.
   - `set_camp_plusnik_mark(self, event_id: UUID, sheet_id: str, local_id: str, problem: str, mark: str, graded_by: str) -> dict[str, Any]` — Record a plusnik mark in Postgres config_json and sync sheet total to core.facts.
@@ -376,6 +392,14 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `user_has_event_access_to_subject(self, user_id: UUID, gid: UUID) -> bool` — Return True if user_id is assigned as staff on any in-memory event where gid participates.
   - `get_student_dossier(self, gid: UUID, pii_cipher: Any, include_full: bool) -> dict[str, Any] | None` — Build brief or full in-memory student dossier including events, scores, parents, and roommate history.
   - `update_student_pii_card(self, gid: UUID, updates: dict[str, Any], grade: int | None, region: str | None, pii_cipher: Any) -> bool` — Update in-memory subject PII fields, grade, and region.
+  - `update_event_settings(self, event_id: UUID, start_date: str, end_date: str, dates_label: str, metric_key: str) -> bool` — Update in-memory event dates and optional default metric key inside config_json.
+  - `get_work_tasks_and_scores(self, event_id: UUID) -> dict[str, Any]` — Return tasks, per-participant task scores, and default metric key for an in-memory work event.
+  - `save_work_tasks(self, event_id: UUID, tasks: list[dict[str, Any]], metric_key: str) -> None` — Persist task definitions and optional metric_key in an in-memory event.
+  - `set_work_task_score(self, event_id: UUID, local_id: str, task_id: str, score: float | None, actor: str) -> dict[str, Any]` — Set a participant's score on an in-memory work task, recompute sum, and sync to core.facts.
+  - `get_camp_timetable(self, event_id: UUID) -> dict[str, Any]` — Return template-driven matrix timetable from in-memory config_json.
+  - `init_camp_timetable_day(self, event_id: UUID, day_key: str, day_label: str, pairs_count: int, pair_times: list[str] | None) -> dict[str, Any]` — Initialize or reset an in-memory camp timetable day from the customizable template.
+  - `update_camp_timetable_cell(self, event_id: UUID, day_key: str, row_id: str, group_name: str, subject: str, teacher: str, room: str) -> dict[str, Any]` — Update one (row, group) cell in the in-memory camp timetable matrix.
+  - `update_camp_timetable_row(self, event_id: UUID, day_key: str, row_id: str, kind: str, label: str, time_str: str, title: str, delete: bool) -> bool` — Add, update, or delete a row in an in-memory camp timetable day.
   - `get_camp_plusnik(self, event_id: UUID) -> dict[str, Any]` — Return in-memory olympiad plusnik sheets and marks for a camp event.
   - `create_camp_plusnik_sheet(self, event_id: UUID, title: str, problems_count: int, group_name: str, problem_labels: list[str] | None) -> dict[str, Any]` — Create a new in-memory problem sheet inside the camp plusnik.
   - `set_camp_plusnik_mark(self, event_id: UUID, sheet_id: str, local_id: str, problem: str, mark: str, graded_by: str) -> dict[str, Any]` — Record an in-memory plusnik mark and sync sheet total to core.facts.
