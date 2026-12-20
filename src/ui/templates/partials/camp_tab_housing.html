@@ -1,0 +1,68 @@
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+    <div>
+      <h2 style="margin:0;">Расселение по комнатам и явка</h2>
+      <div style="font-size:12.5px;color:var(--muted);margin-top:2px;">
+        Сейчас на базе: <strong>{{ headcount_now.total }}</strong> чел. · Комнаты автоматически попадают в историю проживания в Полном досье.
+      </div>
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+      <a class="btn btn--sm btn--primary" href="/admin/camps/{{ event.event_id }}/headcount">Питание и табель по дням →</a>
+      <a class="btn btn--sm" href="/admin/camps/{{ event.event_id }}/attendance.html" target="_blank">Печатная ведомость явки</a>
+    </div>
+  </div>
+
+  {% if sorted_rooms %}
+    <div class="grid-2">
+      {% for room_name, roommates in sorted_rooms %}
+        <div style="border:1px solid var(--border);border-radius:10px;padding:12px;background:#fff;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <strong>Комната {{ room_name }}</strong>
+            <span class="badge b-core">{{ roommates|length }} чел.</span>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            {% for m in roommates %}
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:13px;border-top:1px solid #f1f5f9;padding-top:6px;">
+                <div>
+                  <strong>{{ m.display_label }}</strong>
+                  <span class="badge {% if m.status == 'CHECKED_IN' %}b-ok{% elif m.status == 'DEPARTED' %}b-red{% else %}b-muted{% endif %}" style="font-size:10.5px;">{{ m.status }}</span>
+                </div>
+                <form method="post" action="/admin/camps/{{ event.event_id }}/housing/assign" style="display:flex;gap:4px;margin:0;">
+                  <input type="hidden" name="local_id" value="{{ m.local_id }}">
+                  <input type="text" name="room" value="{{ room_name }}" placeholder="Комн." style="width:70px;padding:2px 5px;font-size:11.5px;">
+                  <button type="submit" class="btn btn--sm">Переселить</button>
+                </form>
+              </div>
+            {% endfor %}
+          </div>
+        </div>
+      {% endfor %}
+    </div>
+  {% else %}
+    <p style="margin:0 0 12px;color:var(--muted);font-size:13px;">Комнаты ещё не назначены. Укажите номера комнат участникам ниже.</p>
+  {% endif %}
+</div>
+
+{% if unassigned_rooms %}
+<div class="card">
+  <h2 style="margin-bottom:8px;">Не расселены ({{ unassigned_rooms|length }})</h2>
+  <table>
+    <thead><tr><th>Участник</th><th>Статус</th><th>Назначить комнату</th></tr></thead>
+    <tbody>
+      {% for u in unassigned_rooms %}
+        <tr>
+          <td><strong>{{ u.display_label }}</strong> <span style="color:var(--muted);font-size:12px;">({{ u.grade or "—" }} кл.)</span></td>
+          <td><span class="badge {% if u.status == 'CHECKED_IN' %}b-ok{% else %}b-muted{% endif %}">{{ u.status }}</span></td>
+          <td>
+            <form method="post" action="/admin/camps/{{ event.event_id }}/housing/assign" style="display:flex;gap:6px;margin:0;align-items:center;">
+              <input type="hidden" name="local_id" value="{{ u.local_id }}">
+              <input type="text" name="room" placeholder="Напр. 204" required style="width:110px;">
+              <button type="submit" class="btn btn--primary btn--sm">Поселить</button>
+            </form>
+          </td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}

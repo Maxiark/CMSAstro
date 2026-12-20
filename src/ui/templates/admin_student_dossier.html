@@ -1,0 +1,164 @@
+{% extends "base.html" %}
+{% block title %}Карточка ученика: {{ dossier.pii.full_name or dossier.login or 'Ученик' }} — {{ site.site_title }}{% endblock %}
+{% block content %}
+{% if msg %}
+  <div class="alert-ok">{{ msg }}</div>
+{% endif %}
+
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px;">
+    <div>
+      <h2 style="margin:0;">{{ dossier.pii.full_name or dossier.login or "Ученик" }}</h2>
+      <div style="font-size:13px;color:var(--muted);margin-top:4px;">
+        {{ dossier.grade or "—" }} класс · {{ dossier.region or "Регион не указан" }}
+        {% if dossier.login %} · Логин: <code>{{ dossier.login }}</code>{% endif %}
+        · <span class="badge {% if dossier.status == 'ACTIVE' %}b-ok{% else %}b-muted{% endif %}">{{ dossier.status }}</span>
+      </div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <a class="btn btn--sm" href="{% if is_admin %}/admin{% else %}/staff/events{% endif %}">← Назад</a>
+      {% if can_full_dossier %}
+        <a class="btn btn--sm btn--danger" href="/admin/students/gid/{{ dossier.gid }}/full-dossier">
+          Полное досье (с обоснованием)
+        </a>
+      {% endif %}
+    </div>
+  </div>
+
+  <div style="display:flex;gap:6px;margin-top:12px;border-top:1px solid var(--border);padding-top:10px;">
+    <a class="btn btn--sm {% if active_tab == 'profile' %}btn--primary{% endif %}" href="/admin/students/gid/{{ dossier.gid }}?tab=profile">
+      Профиль и контакты
+    </a>
+    <a class="btn btn--sm {% if active_tab == 'achievements' %}btn--primary{% endif %}" href="/admin/students/gid/{{ dossier.gid }}?tab=achievements">
+      Успехи и мероприятия ({{ dossier.events_history|length }})
+    </a>
+  </div>
+</div>
+
+{% if active_tab == 'achievements' %}
+<div class="card">
+  <h2>История участия, сборы, пробники и плюсники</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Мероприятие</th>
+        <th>Статус / Группа</th>
+        <th>Результаты и баллы</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for ev in dossier.events_history %}
+        <tr>
+          <td>
+            <strong>{{ ev.title }}</strong>
+            {% if ev.event_dates %}<div style="font-size:11.5px;color:var(--muted);">{{ ev.event_dates }}</div>{% endif %}
+          </td>
+          <td>
+            <span class="badge b-core">{{ ev.status }}</span>
+            {% if ev.study_group %}<div style="font-size:12px;margin-top:3px;">Группа: <strong>{{ ev.study_group }}</strong></div>{% endif %}
+          </td>
+          <td>
+            {% if ev.scores %}
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                {% for sc in ev.scores %}
+                  <span class="badge b-ok">{{ sc.field_key }}: <strong>{{ sc.value }}</strong></span>
+                {% endfor %}
+              </div>
+            {% else %}
+              <span style="color:var(--muted);font-size:12.5px;">Баллов пока нет</span>
+            {% endif %}
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="3" style="color:var(--muted);">Участий в мероприятиях пока не зафиксировано.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<div class="grid-2">
+  <div class="card">
+    <h2>Основные сведения</h2>
+    <div style="display:flex;flex-direction:column;gap:8px;font-size:13.5px;">
+      <div><span style="color:var(--muted);">ФИО:</span> <strong>{{ dossier.pii.full_name or "—" }}</strong></div>
+      <div><span style="color:var(--muted);">Дата рождения:</span> <strong>{{ dossier.pii.birth_date or "—" }}</strong></div>
+      <div><span style="color:var(--muted);">Класс:</span> <strong>{{ dossier.grade or "—" }}</strong></div>
+      <div><span style="color:var(--muted);">Регион:</span> <strong>{{ dossier.region or "—" }}</strong></div>
+      <div><span style="color:var(--muted);">Школа:</span> <strong>{{ dossier.pii.school or "—" }}</strong></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Контакты и родители</h2>
+    <div style="display:flex;flex-direction:column;gap:8px;font-size:13.5px;">
+      <div><span style="color:var(--muted);">Телефон ученика:</span> <strong>{{ dossier.pii.phone or "—" }}</strong></div>
+      <div><span style="color:var(--muted);">Email:</span> <strong>{{ dossier.pii.email or "—" }}</strong></div>
+      <div><span style="color:var(--muted);">Telegram:</span> <strong>{{ dossier.pii.telegram or "—" }}</strong></div>
+      <div><span style="color:var(--muted);">Родитель (ФИО):</span> <strong>{{ dossier.pii.parent_name or "—" }}</strong></div>
+      <div><span style="color:var(--muted);">Телефон родителя:</span> <strong>{{ dossier.pii.parent_phone or "—" }}</strong></div>
+      {% if dossier.linked_parents %}
+        <div style="border-top:1px solid var(--border);padding-top:6px;">
+          <span style="color:var(--muted);">Привязанные аккаунты родителей:</span>
+          {% for lp in dossier.linked_parents %}
+            <span class="badge b-core">{{ lp.login }} ({{ lp.relation_type }})</span>
+          {% endfor %}
+        </div>
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+{% if is_admin %}
+<div class="card">
+  <details>
+    <summary style="cursor:pointer;font-weight:700;font-size:14.5px;">Редактировать карточку ученика (шифруется в PII Vault)</summary>
+    <form method="post" action="/admin/students/gid/{{ dossier.gid }}/edit" style="margin-top:12px;display:flex;flex-direction:column;gap:10px;max-width:740px;">
+      <div class="grid-2">
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+          ФИО
+          <input type="text" name="full_name" value="{{ dossier.pii.full_name or '' }}">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+          Дата рождения
+          <input type="text" name="birth_date" value="{{ dossier.pii.birth_date or '' }}" placeholder="ДД.ММ.ГГГГ">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+          Класс
+          <input type="number" name="grade" min="1" max="11" value="{{ dossier.grade or '' }}">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+          Регион
+          <input type="text" name="region" value="{{ dossier.region or '' }}">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+          Школа
+          <input type="text" name="school" value="{{ dossier.pii.school or '' }}">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+          Телефон ученика
+          <input type="text" name="phone" value="{{ dossier.pii.phone or '' }}">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+          Email
+          <input type="text" name="email" value="{{ dossier.pii.email or '' }}">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+          Telegram
+          <input type="text" name="telegram" value="{{ dossier.pii.telegram or '' }}">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+          ФИО родителя
+          <input type="text" name="parent_name" value="{{ dossier.pii.parent_name or '' }}">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+          Телефон родителя
+          <input type="text" name="parent_phone" value="{{ dossier.pii.parent_phone or '' }}">
+        </label>
+      </div>
+      <div><button type="submit" class="btn btn--primary btn--sm">Сохранить изменения</button></div>
+    </form>
+  </details>
+</div>
+{% endif %}
+{% endif %}
+{% endblock %}

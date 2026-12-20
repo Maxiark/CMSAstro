@@ -52,6 +52,26 @@
 </div>
 {% endif %}
 
+{% if my_schedule %}
+<div class="card">
+  <h2 style="margin-top:0;">Моё расписание{% if my_group %} ({{ my_group }}){% endif %}</h2>
+  <table>
+    <thead><tr><th>День</th><th>Время</th><th>Занятие</th><th>Преподаватель</th><th>Ауд.</th></tr></thead>
+    <tbody>
+      {% for s in my_schedule %}
+        <tr>
+          <td><strong>{{ s.day }}</strong></td>
+          <td><code>{{ s.time_range }}</code></td>
+          <td><strong>{{ s.subject }}</strong></td>
+          <td>{{ s.teacher or "—" }}</td>
+          <td>{{ s.room or "—" }}</td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
 {% set info = app.event_info or {} %}
 {% if info.dates or info.location or info.packing_list or info.contacts or info.notes %}
   {% if app.status in ['CONFIRMED', 'CHECKED_IN'] %}

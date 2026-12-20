@@ -1,0 +1,62 @@
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+    <h2 style="margin:0;">Расписание пар</h2>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+      <a class="btn btn--sm {% if not day_filter %}btn--primary{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=schedule">Все дни</a>
+      {% for d in schedule_days %}
+        <a class="btn btn--sm {% if day_filter == d %}btn--primary{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=schedule&day_filter={{ d }}">{{ d }}</a>
+      {% endfor %}
+    </div>
+  </div>
+
+  <form method="post" action="/admin/camps/{{ event.event_id }}/schedule/save" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;padding:10px;background:#f8fafc;border:1px solid var(--border);border-radius:8px;align-items:center;">
+    <input type="text" name="day" value="{{ day_filter }}" placeholder="День (напр. 2026-10-15 или День 1)" required style="width:170px;">
+    <input type="text" name="time_range" placeholder="Время (09:30–11:00)" required style="width:140px;">
+    <input type="text" name="group_name" list="camp-groups-datalist" placeholder="Группа (Все группы)" style="width:150px;">
+    <datalist id="camp-groups-datalist">
+      <option value="Все группы">
+      {% for gn in group_names %}<option value="{{ gn }}">{% endfor %}
+    </datalist>
+    <input type="text" name="subject" placeholder="Предмет / тема пары" required style="flex:1;min-width:190px;">
+    <input type="text" name="teacher" placeholder="Преподаватель" style="width:150px;">
+    <input type="text" name="room" placeholder="Аудитория" style="width:110px;">
+    <button type="submit" class="btn btn--primary btn--sm">+ Добавить пару</button>
+  </form>
+
+  <table>
+    <thead>
+      <tr>
+        <th>День</th>
+        <th>Время</th>
+        <th>Группа</th>
+        <th>Занятие</th>
+        <th>Преподаватель</th>
+        <th>Ауд.</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for s in schedule_slots %}
+        <tr>
+          <td><strong>{{ s.day }}</strong></td>
+          <td><code>{{ s.time_range }}</code></td>
+          <td><span class="badge b-core">{{ s.group_name or "Все группы" }}</span></td>
+          <td>
+            <strong>{{ s.subject }}</strong>
+            {% if s.note %}<div style="font-size:11.5px;color:var(--muted);">{{ s.note }}</div>{% endif %}
+          </td>
+          <td>{{ s.teacher or "—" }}</td>
+          <td>{{ s.room or "—" }}</td>
+          <td>
+            <form method="post" action="/admin/camps/{{ event.event_id }}/schedule/delete" style="margin:0;">
+              <input type="hidden" name="slot_id" value="{{ s.slot_id }}">
+              <button type="submit" class="btn btn--sm btn--danger">×</button>
+            </form>
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="7" style="color:var(--muted);">Расписание пока не заполнено. Добавьте первую пару выше — ученики сразу увидят занятия своей группы в личном кабинете.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>

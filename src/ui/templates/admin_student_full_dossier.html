@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% block title %}Полное досье: {{ dossier.pii.full_name or dossier.login or 'Ученик' }} — {{ site.site_title }}{% endblock %}
+{% block content %}
+<div class="card" style="border-left:4px solid #dc2626;">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+    <div>
+      <h2 style="margin:0;color:#991b1b;">Полное досье: {{ dossier.pii.full_name or dossier.login or "Ученик" }}</h2>
+      <div style="font-size:12.5px;color:var(--muted);margin-top:2px;">
+        Особый уровень доступа (<code>FULL_DOSSIER_ACCESS</code>). Каждое открытие фиксируется в протокольном журнале аудита.
+      </div>
+    </div>
+    <a class="btn btn--sm" href="/admin/students/gid/{{ dossier.gid }}">← К краткой карточке</a>
+  </div>
+</div>
+
+{% if error %}
+  <div class="alert-err">{{ error }}</div>
+{% endif %}
+
+{% if not unlocked %}
+<div class="card">
+  <h2>Требуется обоснование доступа (Break-Glass)</h2>
+  <p style="margin:0 0 12px;font-size:13.5px;color:var(--muted);">
+    Чтобы открыть полную историю проживания (комнаты и соседи по сборам), все загруженные документы и служебные заметки, укажите причину обращения. Запись попадёт в аудит уровня <code>PROTOCOL</code>.
+  </p>
+  <form method="post" action="/admin/students/gid/{{ dossier.gid }}/full-dossier" style="display:flex;flex-direction:column;gap:10px;max-width:560px;">
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+      Причина обращения к полному досье
+      <input type="text" name="reason" value="{{ reason }}" required minlength="5" placeholder="Напр. Служебная проверка по обращению родителя / расселение на сборы">
+    </label>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button type="submit" class="btn btn--danger">Открыть полное досье (с записью в аудит)</button>
+      <button type="submit" name="export" value="json" class="btn">Выгрузить JSON (с записью в аудит)</button>
+    </div>
+  </form>
+</div>
+{% else %}
+<div class="alert-ok">
+  Доступ открыт и зафиксирован в аудите (<code>PROTOCOL</code>). Основание: <strong>{{ reason }}</strong>
+</div>
+
+<div class="card">
+  <h2>История проживания на сборах (комнаты и соседи)</h2>
+  <table>
+    <thead><tr><th>Сборы</th><th>Даты</th><th>Комната</th><th>Соседи по комнате</th></tr></thead>
+    <tbody>
+      {% for rh in dossier.roommate_history %}
+        <tr>
+          <td><strong>{{ rh.title }}</strong></td>
+          <td>{{ rh.event_dates or "—" }}</td>
+          <td><span class="badge b-core">Комн. {{ rh.room }}</span></td>
+          <td>
+            {% if rh.roommates %}
+              {% for mate in rh.roommates %}<span class="badge b-muted">{{ mate }}</span> {% endfor %}
+            {% else %}
+              <span style="color:var(--muted);">Проживал(а) один / соседи не указаны</span>
+            {% endif %}
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="4" style="color:var(--muted);">Данных о расселении на сборах пока нет.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>Все загруженные документы ({{ dossier.documents|length }})</h2>
+  <table>
+    <thead><tr><th>Мероприятие</th><th>Тип документа</th><th>Файл</th></tr></thead>
+    <tbody>
+      {% for doc in dossier.documents %}
+        <tr>
+          <td><strong>{{ doc.event_title }}</strong></td>
+          <td><code>{{ doc.doc_key }}</code></td>
+          <td><a class="btn btn--sm" href="/admin/camps/{{ doc.event_id }}/files/{{ doc.file_id }}" target="_blank" rel="noopener">{{ doc.filename }} ↗</a></td>
+        </tr>
+      {% else %}
+        <tr><td colspan="3" style="color:var(--muted);">Загруженных документов нет.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>Служебные заметки и комментарии кураторов ({{ dossier.staff_notes|length }})</h2>
+  {% if dossier.staff_notes %}
+    <ul style="margin:0;padding-left:18px;">
+      {% for sn in dossier.staff_notes %}
+        <li><strong>{{ sn.event_title }}:</strong> {{ sn.note }}</li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p style="margin:0;color:var(--muted);font-size:13px;">Служебных заметок нет.</p>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

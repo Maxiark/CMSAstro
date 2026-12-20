@@ -1,35 +1,67 @@
-<tr id="ev-{{ ev.event_id }}">
-  <td><strong>{{ ev.title }}</strong><br><code style="font-size:11px;">{{ ev.module_id }} v{{ ev.module_version }}</code></td>
+<tr id="ev-{{ ev.event_id }}" data-audit-level="{{ ev.audit_level }}" data-status="{{ ev.status }}">
   <td>
-    <span class="badge {% if ev.frozen %}b-red{% else %}b-ok{% endif %}">{{ ev.status }}</span>
+    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+      <strong>{{ ev.title }}</strong>
+      {% if ev.archived %}
+        <span class="badge b-muted">В архиве</span>
+      {% endif %}
+      {% if ev.audit_level == 'PROTOCOL' %}
+        <span class="badge b-warn" title="Усиленный протокол: фиксируются все обращения к ПДн и правки баллов">Протокол</span>
+      {% endif %}
+    </div>
+    <div style="font-size:12px;color:var(--muted);margin-top:2px;">
+      {% if ev.event_dates %}<span>{{ ev.event_dates }}</span> · {% endif %}
+      <span>
+        {% if ev.module_id == 'camp' %}Сборы{% elif ev.module_id == 'rating' %}Рейтинг{% elif ev.module_id == 'probnik' %}Пробник{% else %}{{ ev.module_id }}{% endif %}
+      </span>
+    </div>
   </td>
   <td>
-    <span class="badge {% if ev.audit_level == 'PROTOCOL' %}b-warn{% else %}b-muted{% endif %}">{{ ev.audit_level }}</span>
+    <span class="badge {% if ev.frozen %}b-red{% else %}b-ok{% endif %}">
+      {% if ev.frozen %}Заморожено{% else %}{{ ev.status }}{% endif %}
+    </span>
   </td>
-  <td style="display:flex;gap:6px;flex-wrap:wrap;">
+  <td>
     {% if is_admin %}
-      {% if ev.module_id == 'camp' %}
-        <a class="btn btn--sm btn--primary" href="/admin/camps/{{ ev.event_id }}">Сборы / Участники</a>
-      {% elif ev.module_id == 'rating' %}
-        <a class="btn btn--sm btn--primary" href="/admin/ratings/{{ ev.event_id }}">Рейтинг / Веса</a>
-      {% else %}
-        <a class="btn btn--sm btn--primary" href="/admin/events/{{ ev.event_id }}">Управлять / Баллы</a>
-      {% endif %}
-      <button type="button" class="btn btn--sm"
-        hx-post="/admin/events/{{ ev.event_id }}/audit-level"
-        hx-vals='{"audit_level": "{{ "STANDARD" if ev.audit_level == "PROTOCOL" else "PROTOCOL" }}"}'
-        hx-target="#ev-{{ ev.event_id }}"
-        hx-swap="outerHTML">
-        {{ "→ STANDARD" if ev.audit_level == "PROTOCOL" else "→ PROTOCOL" }}
-      </button>
-      {% if not ev.frozen %}
-        <button type="button" class="btn btn--sm btn--danger"
-          hx-post="/admin/events/{{ ev.event_id }}/freeze"
-          hx-target="#ev-{{ ev.event_id }}"
-          hx-swap="outerHTML">
-          Freeze
-        </button>
-      {% endif %}
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+        {% if ev.module_id == 'camp' %}
+          <a class="btn btn--sm btn--primary" href="/admin/camps/{{ ev.event_id }}">Сборы / Участники</a>
+        {% elif ev.module_id == 'rating' %}
+          <a class="btn btn--sm btn--primary" href="/admin/ratings/{{ ev.event_id }}">Рейтинг / Веса</a>
+        {% else %}
+          <a class="btn btn--sm btn--primary" href="/admin/events/{{ ev.event_id }}">Управлять / Баллы</a>
+        {% endif %}
+
+        <details style="position:relative;display:inline-block;">
+          <summary class="btn btn--sm" style="list-style:none;cursor:pointer;user-select:none;" title="Дополнительные действия">⋯</summary>
+          <div style="position:absolute;right:0;top:110%;z-index:30;background:#fff;border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(15,23,42,.12);padding:8px;min-width:230px;display:flex;flex-direction:column;gap:6px;">
+            <button type="button" class="btn btn--sm" style="text-align:left;width:100%;"
+              hx-post="/admin/events/{{ ev.event_id }}/archive"
+              hx-vals='{"archived": "{{ "0" if ev.archived else "1" }}"}'
+              hx-target="#ev-{{ ev.event_id }}"
+              hx-swap="outerHTML">
+              {{ "Вернуть из архива" if ev.archived else "Скрыть в архив" }}
+            </button>
+            <button type="button" class="btn btn--sm" style="text-align:left;width:100%;"
+              title="Протокольный режим фиксирует каждое обращение к ПДн и правку оценок для официальных олимпиадных туров"
+              hx-post="/admin/events/{{ ev.event_id }}/audit-level"
+              hx-vals='{"audit_level": "{{ "STANDARD" if ev.audit_level == "PROTOCOL" else "PROTOCOL" }}"}'
+              hx-target="#ev-{{ ev.event_id }}"
+              hx-swap="outerHTML">
+              {{ "Выключить протокол аудита" if ev.audit_level == "PROTOCOL" else "Включить протокол аудита" }}
+            </button>
+            {% if not ev.frozen %}
+              <button type="button" class="btn btn--sm btn--danger" style="text-align:left;width:100%;"
+                title="После заморозки нельзя менять состав участников и баллы"
+                hx-post="/admin/events/{{ ev.event_id }}/freeze"
+                hx-target="#ev-{{ ev.event_id }}"
+                hx-swap="outerHTML">
+                Заморозить итоги (Freeze)
+              </button>
+            {% endif %}
+          </div>
+        </details>
+      </div>
     {% else %}
       <span style="color:var(--muted);font-size:12px;">Только просмотр</span>
     {% endif %}

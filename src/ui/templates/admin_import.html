@@ -3,12 +3,16 @@
 {% block content %}
 <div class="card">
   <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
-    <h2 style="margin:0;">1. Массовый импорт учеников (CSV / XLSX)</h2>
-    <a class="btn btn--sm" href="/admin/import/sample-students.csv">Скачать тестовый пример (20 учеников, CSV)</a>
+    <h2 style="margin:0;">1. Массовый импорт учеников (Excel / CSV)</h2>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <a class="btn btn--sm btn--primary" href="/admin/import/sample-students.xlsx">Скачать шаблон Excel (.xlsx)</a>
+      <a style="font-size:12px;color:var(--muted);" href="/admin/import/sample-students.csv">CSV-версия</a>
+    </div>
   </div>
   <p style="margin:0 0 12px;font-size:13px;color:var(--muted);">
-    Загрузите список учеников: обязательна колонка <code>full_name</code> (или <code>ФИО</code>), опционально <code>grade</code> (Класс), <code>region</code> (Регион), <code>school</code>, <code>email</code>, <code>telegram</code>, <code>login</code>, <code>password</code>.
-    Если логин или пароль не указаны, система сгенерирует их автоматически и отдаст CSV-файл с учётными данными. Повторная загрузка обновляет существующих без дублей.
+    Удобнее всего редактировать и загружать <strong>Excel (.xlsx)</strong> — кириллица никогда не сломается.
+    Обязательная колонка: <code>ФИО</code>, опционально <code>Класс</code>, <code>Регион</code>, <code>Школа</code>, <code>Email</code>, <code>Telegram</code>, <code>login</code>, <code>password</code>.
+    Логины и пароли для новых учеников сгенерируются автоматически. Повторная загрузка обновляет существующих без дублей.
   </p>
 
   {% if roster_summary %}
@@ -49,17 +53,15 @@
   {% endif %}
 
   <form method="post" action="/admin/import/students" enctype="multipart/form-data" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
-    <input type="file" name="file" accept=".csv,.xlsx" required>
+    <input type="file" name="file" accept=".xlsx,.csv" required>
     <button type="submit" class="btn btn--primary">Импортировать учеников</button>
   </form>
 </div>
 
 <div class="card">
-  <h2>2. Загрузка результатов испытаний и внутренних пробников (CSV / XLSX)</h2>
+  <h2>2. Загрузка результатов испытаний и пробников (Excel / CSV)</h2>
   <p style="margin:0 0 12px;font-size:13px;color:var(--muted);">
-    Загрузите таблицу баллов (CSV <code>;</code>/<code>,</code> или Excel <code>.xlsx</code>).
-    Колонки: <code>ФИО</code> (или <code>login</code>), <code>Балл</code> (или <code>score</code>), опционально <code>Класс</code> и <code>Регион</code>.
-    Для внутренних туров сборов используйте ключ вида <code>mod.camp_training.tour_1</code>.
+    Загрузите таблицу баллов (Excel <code>.xlsx</code> или CSV). Колонки: <code>ФИО</code> (или <code>login</code>), <code>Балл</code> (или <code>score</code>), опционально <code>Класс</code> и <code>Регион</code>.
   </p>
 
   {% if error %}
@@ -86,26 +88,60 @@
     <div class="grid-2">
       <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
         Мероприятие (куда записать результаты)
-        <select name="event_id" required>
+        <select name="event_id" id="import-event-select" required onchange="updateMetricKeyPreview()">
           {% for ev in events %}
-            <option value="{{ ev.event_id }}">{{ ev.title }} ({{ ev.module_id }})</option>
+            <option value="{{ ev.event_id }}" data-mod="{{ ev.module_id }}">{{ ev.title }}{% if ev.event_dates %} ({{ ev.event_dates }}){% endif %}</option>
           {% endfor %}
         </select>
       </label>
       <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
-        Ключ метрики (field_key)
-        <input type="text" name="field_key" value="mod.probnik_autumn_2026.score" required placeholder="mod.probnik_autumn_2026.score">
+        Название испытания / тура
+        <input type="text" name="metric_name" id="import-metric-name" value="Итоговый балл" placeholder="Напр. Тур 1 (теория) или Осенний пробник" oninput="updateMetricKeyPreview()">
+        <span style="font-size:11.5px;font-weight:400;color:var(--muted);">
+          Системный ключ: <code id="metric-key-preview">mod.probnik.itogovyy_ball</code>
+        </span>
       </label>
     </div>
+
+    <details style="font-size:12.5px;color:var(--muted);">
+      <summary style="cursor:pointer;">Указать технический ключ метрики вручную (если нужно перезаписать существующий)</summary>
+      <div style="margin-top:6px;">
+        <input type="text" name="field_key" id="import-field-key-manual" placeholder="Оставьте пустым для автогенерации (напр. mod.probnik.score)" style="width:100%;max-width:420px;">
+      </div>
+    </details>
+
     <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
-      Файл таблицы (.csv или .xlsx)
-      <input type="file" name="file" accept=".csv,.xlsx" required>
+      Файл таблицы (.xlsx или .csv)
+      <input type="file" name="file" accept=".xlsx,.csv" required>
     </label>
     <div>
       <button type="submit" class="btn btn--primary">Загрузить и сопоставить</button>
     </div>
   </form>
 </div>
+
+<script>
+const _cyrMap = {
+  'а':'a','б':'b','в':'v','г':'g','д':'d','е':'e','ё':'e','ж':'zh','з':'z',
+  'и':'i','й':'y','к':'k','л':'l','м':'m','н':'n','о':'o','п':'p','р':'r',
+  'с':'s','т':'t','у':'u','ф':'f','х':'h','ц':'ts','ч':'ch','ш':'sh','щ':'sch',
+  'ъ':'','ы':'y','ь':'','э':'e','ю':'yu','я':'ya'
+};
+function updateMetricKeyPreview() {
+  const sel = document.getElementById('import-event-select');
+  const inp = document.getElementById('import-metric-name');
+  const prev = document.getElementById('metric-key-preview');
+  if (!sel || !inp || !prev) return;
+  const opt = sel.options[sel.selectedIndex];
+  const mod = (opt && opt.getAttribute('data-mod')) || 'probnik';
+  const raw = (inp.value || '').trim().toLowerCase();
+  let tr = '';
+  for (const ch of raw) tr += (_cyrMap[ch] !== undefined ? _cyrMap[ch] : ch);
+  const slug = tr.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 48) || 'score';
+  prev.textContent = 'mod.' + mod + '.' + slug;
+}
+document.addEventListener('DOMContentLoaded', updateMetricKeyPreview);
+</script>
 
 {% if rejected_preview %}
 <div class="card">

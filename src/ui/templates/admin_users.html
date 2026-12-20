@@ -5,6 +5,47 @@
   <div class="alert-ok">{{ msg }}</div>
 {% endif %}
 
+{% if pending_users %}
+<div class="card" style="border-left:4px solid #f59e0b;">
+  <h2 style="margin-bottom:8px;">Ожидают одобрения ({{ pending_users|length }})</h2>
+  {% set users = pending_users %}
+  {% include "partials/user_search_results.html" %}
+</div>
+{% endif %}
+
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+    <h2 style="margin:0;">Поиск учётных записей (всего {{ total_users_count }})</h2>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+      <button type="button" class="btn btn--sm"
+        hx-get="/admin/users/search?status_filter=PENDING"
+        hx-target="#users-search-results">
+        На модерации ({{ pending_users|length }})
+      </button>
+      <button type="button" class="btn btn--sm"
+        hx-get="/admin/users/search?status_filter=BLOCKED"
+        hx-target="#users-search-results">
+        Заблокированные ({{ blocked_count }})
+      </button>
+      <button type="button" class="btn btn--sm"
+        hx-get="/admin/users/search?show_all=1"
+        hx-target="#users-search-results">
+        Показать список (до 60)
+      </button>
+    </div>
+  </div>
+  <input type="text" name="q" placeholder="Начните вводить ФИО, логин или регион..."
+    style="width:100%;max-width:460px;"
+    hx-get="/admin/users/search"
+    hx-trigger="keyup changed delay:350ms"
+    hx-target="#users-search-results">
+  <div id="users-search-results" style="margin-top:10px;">
+    <p style="margin:4px 0 0;color:var(--muted);font-size:13px;">
+      Полный список скрыт, чтобы не перегружать страницу. Введите фамилию/логин или выберите фильтр выше.
+    </p>
+  </div>
+</div>
+
 <div class="card">
   <h2>Инвайт-ссылки для регистрации ({{ invites|length }})</h2>
   <p style="margin:0 0 12px;font-size:13px;color:var(--muted);">
@@ -61,55 +102,6 @@
         </tr>
       {% else %}
         <tr><td colspan="6" style="color:var(--muted);">Инвайт-ссылок пока нет.</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
-</div>
-
-<div class="card">
-  <h2>Учётные записи ({{ users|length }})</h2>
-  <table>
-    <thead><tr><th>Логин</th><th>Статус</th><th>Глобальные роли</th><th>Инвайт</th><th>Управление</th></tr></thead>
-    <tbody>
-      {% for u in users %}
-        <tr>
-          <td><strong>{{ u.login }}</strong></td>
-          <td>
-            <span class="badge {% if u.status == 'ACTIVE' %}b-ok{% elif u.status == 'PENDING' %}b-warn{% else %}b-red{% endif %}">{{ u.status }}</span>
-          </td>
-          <td>
-            {% for r in u.global_roles %}<span class="badge b-core">{{ r }}</span> {% endfor %}
-          </td>
-          <td><code>{{ u.invited_by_code or "—" }}</code></td>
-          <td style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-            {% if u.status != 'ACTIVE' %}
-              <form method="post" action="/admin/users/{{ u.user_id }}/status" style="margin:0;">
-                <input type="hidden" name="status_val" value="ACTIVE">
-                <button type="submit" class="btn btn--sm btn--primary">Одобрить / Активировать</button>
-              </form>
-            {% endif %}
-            {% if u.status != 'BLOCKED' and u.user_id != human.user_id %}
-              <form method="post" action="/admin/users/{{ u.user_id }}/status" style="margin:0;">
-                <input type="hidden" name="status_val" value="BLOCKED">
-                <button type="submit" class="btn btn--sm btn--danger">Заблокировать</button>
-              </form>
-            {% endif %}
-            <form method="post" action="/admin/users/{{ u.user_id }}/role" style="display:flex;gap:4px;margin:0;">
-              <select name="role_code" style="padding:3px 6px;font-size:12px;">
-                {% for r in known_roles %}<option value="{{ r }}">{{ r }}</option>{% endfor %}
-              </select>
-              <input type="hidden" name="action" value="add">
-              <button type="submit" class="btn btn--sm">+ роль</button>
-            </form>
-            {% if u.user_id != human.user_id %}
-              <form method="post" action="/admin/users/{{ u.user_id }}/delete" style="margin:0;">
-                <button type="submit" class="btn btn--sm">Удалить</button>
-              </form>
-            {% endif %}
-          </td>
-        </tr>
-      {% else %}
-        <tr><td colspan="5" style="color:var(--muted);">Пользователей пока нет.</td></tr>
       {% endfor %}
     </tbody>
   </table>

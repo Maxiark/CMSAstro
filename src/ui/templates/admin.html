@@ -2,48 +2,70 @@
 {% block title %}Управление — {{ site.site_title }}{% endblock %}
 {% block content %}
 <div class="card">
-  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
-    <h2 style="margin:0;">Мероприятия ({{ events|length }})</h2>
-    {% if is_admin %}
-      <a class="btn btn--sm" href="/admin/settings#modules-section">Модули и манифесты →</a>
-    {% endif %}
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+    <h2 style="margin:0;">Мероприятия</h2>
+    <div style="display:flex;gap:6px;align-items:center;">
+      <a class="btn btn--sm {% if show_tab == 'active' %}btn--primary{% endif %}" href="/admin?show=active">
+        Активные ({{ active_count }})
+      </a>
+      <a class="btn btn--sm {% if show_tab == 'archived' %}btn--primary{% endif %}" href="/admin?show=archived">
+        Архив ({{ archived_count }})
+      </a>
+    </div>
   </div>
-  {% if is_admin and modules %}
-    <form method="post" action="/admin/events/create" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+
+  {% if is_admin and modules and show_tab != 'archived' %}
+    <form method="post" action="/admin/events/create" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;align-items:center;">
       <select name="module_ref" required>
         {% for m in modules %}
-          <option value="{{ m.module_id }}|{{ m.version }}">{{ m.display_name }} ({{ m.module_id }} v{{ m.version }})</option>
+          <option value="{{ m.module_id }}|{{ m.version }}">{{ m.display_name }}</option>
         {% endfor %}
       </select>
-      <input type="text" name="title" placeholder="Название нового мероприятия (напр. Зимние сборы 2026)" required style="min-width:280px;">
-      <button type="submit" class="btn btn--primary">Создать мероприятие</button>
+      <input type="text" name="title" placeholder="Название мероприятия (напр. Зимние сборы 2026)" required style="min-width:250px;flex:1;">
+      <input type="text" name="dates" placeholder="Даты (напр. 12–19 октября 2026)" style="min-width:190px;">
+      <button type="submit" class="btn btn--primary">Создать</button>
     </form>
-  {% elif is_admin %}
+  {% elif is_admin and not modules %}
     <div class="alert-err">
-      Нет зарегистрированных модулей. Откройте <a href="/admin/settings#modules-section">Настройки → Модули</a> и нажмите «Зарегистрировать встроенные модули».
+      Нет зарегистрированных модулей. Откройте <a href="/admin/settings#modules-section">Настройки → Расширенные настройки</a> и нажмите «Зарегистрировать встроенные модули».
     </div>
   {% endif %}
+
   <table>
-    <thead><tr><th>Мероприятие</th><th>Статус</th><th>Аудит</th><th>Действия</th></tr></thead>
+    <thead>
+      <tr>
+        <th>Мероприятие и даты</th>
+        <th>Статус</th>
+        <th>Управление</th>
+      </tr>
+    </thead>
     <tbody>
       {% for ev in events %}
         {% include "partials/event_row.html" %}
       {% else %}
-        <tr><td colspan="4" style="color:var(--muted);">Мероприятий пока нет.</td></tr>
+        <tr>
+          <td colspan="3" style="color:var(--muted);">
+            {% if show_tab == 'archived' %}
+              В архиве пока нет мероприятий.
+            {% else %}
+              Активных мероприятий пока нет. Создайте первое выше.
+            {% endif %}
+          </td>
+        </tr>
       {% endfor %}
     </tbody>
   </table>
 </div>
 
 <div class="card">
-  <h2>Поиск учеников и запись на мероприятие (через временный pick_uid, без утечки gid)</h2>
+  <h2 style="margin-bottom:6px;">Поиск учеников</h2>
   <p style="margin:0 0 10px;font-size:13px;color:var(--muted);">
-    Нажмите «Сборы / Участники» у нужного мероприятия выше, чтобы назначить преподавателей, провести авто-отбор, собрать документы и вести рейтинг.
+    Начните вводить фамилию, логин или регион — результаты появятся ниже. Можно сразу открыть карточку ученика или записать его на мероприятие.
   </p>
-  <input type="text" name="q" placeholder="Начните вводить фамилию, логин или оставьте пустым..."
-    style="width:100%;max-width:420px;"
+  <input type="text" name="q" placeholder="Введите фамилию, логин или регион..."
+    style="width:100%;max-width:440px;"
     hx-get="/admin/search"
-    hx-trigger="keyup changed delay:400ms, load"
+    hx-trigger="keyup changed delay:350ms"
     hx-target="#search-results">
   <div id="manual-add-status" style="margin-top:8px;font-size:13px;color:var(--green);font-weight:600;"></div>
   <div id="search-results" style="margin-top:10px;"></div>

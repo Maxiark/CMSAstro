@@ -1,0 +1,72 @@
+{% if users %}
+<table>
+  <thead>
+    <tr>
+      <th>ФИО / Логин</th>
+      <th>Статус</th>
+      <th>Роли</th>
+      <th>Управление</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for u in users %}
+      <tr>
+        <td>
+          {% if u.display_name %}
+            {% if u.subject_gid %}
+              <a href="/admin/students/gid/{{ u.subject_gid }}" style="font-weight:700;text-decoration:none;">{{ u.display_name }}</a>
+            {% else %}
+              <strong>{{ u.display_name }}</strong>
+            {% endif %}
+            <br><code style="font-size:11.5px;">{{ u.login }}</code>
+            {% if u.grade or u.region %}<span style="font-size:11.5px;color:var(--muted);"> · {{ u.grade or "—" }} кл. · {{ u.region or "—" }}</span>{% endif %}
+          {% else %}
+            <strong>{{ u.login }}</strong>
+          {% endif %}
+        </td>
+        <td>
+          <span class="badge {% if u.status == 'ACTIVE' %}b-ok{% elif u.status == 'PENDING' %}b-warn{% else %}b-red{% endif %}">{{ u.status }}</span>
+        </td>
+        <td>
+          {% for r in u.global_roles %}<span class="badge b-core">{{ r }}</span> {% endfor %}
+        </td>
+        <td>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            {% if u.status != 'ACTIVE' %}
+              <form method="post" action="/admin/users/{{ u.user_id }}/status" style="margin:0;">
+                <input type="hidden" name="status_val" value="ACTIVE">
+                <button type="submit" class="btn btn--sm btn--primary">Одобрить</button>
+              </form>
+            {% endif %}
+            <details style="position:relative;display:inline-block;">
+              <summary class="btn btn--sm" style="list-style:none;cursor:pointer;">Действия ▾</summary>
+              <div style="position:absolute;right:0;top:110%;z-index:30;background:#fff;border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(15,23,42,.12);padding:10px;min-width:250px;display:flex;flex-direction:column;gap:8px;">
+                <form method="post" action="/admin/users/{{ u.user_id }}/role" style="display:flex;gap:4px;margin:0;">
+                  <select name="role_code" style="padding:3px 6px;font-size:12px;flex:1;">
+                    {% for r in known_roles %}<option value="{{ r }}">{{ r }}</option>{% endfor %}
+                  </select>
+                  <input type="hidden" name="action" value="add">
+                  <button type="submit" class="btn btn--sm">+ роль</button>
+                </form>
+                {% if u.status != 'BLOCKED' and u.user_id != human.user_id %}
+                  <form method="post" action="/admin/users/{{ u.user_id }}/status" style="margin:0;">
+                    <input type="hidden" name="status_val" value="BLOCKED">
+                    <button type="submit" class="btn btn--sm btn--danger" style="width:100%;">Заблокировать</button>
+                  </form>
+                {% endif %}
+                {% if u.user_id != human.user_id %}
+                  <form method="post" action="/admin/users/{{ u.user_id }}/delete" style="margin:0;">
+                    <button type="submit" class="btn btn--sm" style="width:100%;">Удалить (если нет данных)</button>
+                  </form>
+                {% endif %}
+              </div>
+            </details>
+          </div>
+        </td>
+      </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+  <p style="margin:8px 0 0;color:var(--muted);font-size:13px;">Подходящих учётных записей не найдено.</p>
+{% endif %}

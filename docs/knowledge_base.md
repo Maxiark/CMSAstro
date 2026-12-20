@@ -102,6 +102,8 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `merge_subjects(self, loser_gid: UUID, winner_gid: UUID) -> int` — Non-destructively merge loser_gid into winner_gid and return moved fact count.
   - `list_events(self) -> list[dict[str, Any]]` — List all events ordered by creation time descending.
   - `create_event(self, module_id: str, module_version: str, title: str, config_json: dict[str, Any]) -> dict[str, Any]` — Create a new event instance under a registered module.
+  - `toggle_event_archived(self, event_id: UUID, archived: bool) -> dict[str, Any] | None` — Set or clear the archived flag on an event in config_json.
+  - `search_users_admin(self, query: str, status_filter: str, limit: int, pii_cipher: Any | None) -> list[dict[str, Any]]` — Search user accounts by login or decrypted full name (FIO) with optional status filter.
   - `register_module(self, manifest: dict[str, Any], api_key_hash: str) -> None` — Register or update a module manifest and its declared writes in module_registry.
   - `list_modules(self) -> list[dict[str, Any]]` — List active registered modules with their display_name and manifest.
   - `list_my_events(self, gid: UUID) -> list[dict[str, Any]]` — List events where gid is registered in core.id_map.
@@ -154,6 +156,19 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `get_camp_headcount(self, event_id: UUID, pii_cipher: Any) -> dict[str, Any]` — Compute current on-site headcount (students + staff) and day-by-day meal forecast.
   - `update_camp_headcount_dates(self, event_id: UUID, start_date: str, end_date: str) -> bool` — Set forecast date window for camp headcount/meals.
   - `update_camp_headcount_person(self, event_id: UUID, kind: str, person_key: str, payload: dict[str, Any]) -> bool` — Update arrival/departure schedule, on-site status, and dietary note for a student or staff member.
+  - `get_camp_schedule(self, event_id: UUID) -> list[dict[str, Any]]` — Return day-by-day camp lesson schedule slots from event config_json.
+  - `upsert_camp_schedule_slot(self, event_id: UUID, day: str, time_range: str, group_name: str, subject: str, teacher: str, room: str, note: str, slot_id: str) -> dict[str, Any]` — Create or update a camp schedule slot in event config_json.
+  - `delete_camp_schedule_slot(self, event_id: UUID, slot_id: str) -> bool` — Delete a camp schedule slot by slot_id.
+  - `list_camp_groups(self, event_id: UUID) -> list[dict[str, Any]]` — List defined study groups for a camp event.
+  - `save_camp_group(self, event_id: UUID, name: str, curator: str, room: str, note: str, group_id: str) -> dict[str, Any]` — Create or update a study group definition in camp config_json.
+  - `delete_camp_group(self, event_id: UUID, group_id: str) -> bool` — Delete a study group definition by group_id.
+  - `resolve_local_id_to_gid(self, event_id: UUID, local_id: str) -> UUID | None` — Resolve an event-scoped local_id back to its global subject gid.
+  - `user_has_event_access_to_subject(self, user_id: UUID, gid: UUID) -> bool` — Return True if user_id is assigned as staff on any event where gid participates.
+  - `get_student_dossier(self, gid: UUID, pii_cipher: Any, include_full: bool) -> dict[str, Any] | None` — Build a brief or full student dossier including events, scores, parents, and (when full) roommate history.
+  - `update_student_pii_card(self, gid: UUID, updates: dict[str, Any], grade: int | None, region: str | None, pii_cipher: Any) -> bool` — Merge updated PII fields into pii_vault and optionally update subject grade and region.
+  - `get_camp_plusnik(self, event_id: UUID) -> dict[str, Any]` — Return olympiad plusnik sheets and marks for a camp event.
+  - `create_camp_plusnik_sheet(self, event_id: UUID, title: str, problems_count: int, group_name: str, problem_labels: list[str] | None) -> dict[str, Any]` — Create a new problem sheet in the camp plusnik.
+  - `set_camp_plusnik_mark(self, event_id: UUID, sheet_id: str, local_id: str, problem: str, mark: str, graded_by: str) -> dict[str, Any]` — Record a plusnik mark (+, +., ±, -., -, or empty) and sync sheet total to core.facts.
   - `get_camp_sheet(self, event_id: UUID, pii_cipher: Any) -> dict[str, Any]` — Return camp spreadsheet columns and participant rows with cells.
   - `add_camp_sheet_column(self, event_id: UUID, col_key: str, label: str, col_type: str, visible_to_student: bool) -> dict[str, Any] | None` — Add a custom column to the camp sheet.
   - `remove_camp_sheet_column(self, event_id: UUID, col_key: str) -> bool` — Remove a custom column from the camp sheet.
@@ -191,7 +206,8 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `resolve_pick_uid(self, session_id: UUID, pick_uid: str) -> UUID | None` — Resolve session-bound pick_uid back to internal gid.
   - `manual_add_subject(self, event_id: UUID, gid: UUID) -> str` — Allocate or reuse local_id in core.id_map for manual cohort addition.
   - `merge_subjects(self, loser_gid: UUID, winner_gid: UUID) -> int` — Re-link facts, files, and relations from loser_gid to winner_gid in one ACID transaction.
-  - `list_events(self) -> list[dict[str, Any]]` — Fetch all events for the Admin console.
+  - `list_events(self) -> list[dict[str, Any]]` — Fetch all events for the Admin console including dates and archive flag.
+  - `toggle_event_archived(self, event_id: UUID, archived: bool) -> dict[str, Any] | None` — Set or clear the archived flag in event config_json and return the updated event.
   - `create_event(self, module_id: str, module_version: str, title: str, config_json: dict[str, Any]) -> dict[str, Any]` — Insert a new event instance in core.events.
   - `register_module(self, manifest: dict[str, Any], api_key_hash: str) -> None` — Register a module manifest in Postgres module_registry and register its field writes.
   - `list_modules(self) -> list[dict[str, Any]]` — Fetch active registered modules.
@@ -209,6 +225,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `revoke_invite(self, code: str) -> bool` — Mark invite as revoked.
   - `register_user(self, login: str, password: str, grade: int | None, region: str | None, invite_code: str | None) -> dict[str, Any]` — Register a new user obeying site registration_mode and invite rules.
   - `list_users_admin(self) -> list[dict[str, Any]]` — List human accounts with roles and status (no gid, no PII).
+  - `search_users_admin(self, query: str, status_filter: str, limit: int, pii_cipher: Any | None) -> list[dict[str, Any]]` — Search human accounts by login or decrypted full name (FIO) with optional status filter.
   - `set_user_status(self, user_id: UUID, status_val: str) -> bool` — Update user status and revoke active sessions if BLOCKED or PENDING.
   - `set_user_global_role(self, user_id: UUID, role_code: str, action: str) -> list[str]` — Add or remove a global role for user_id.
   - `delete_user_if_clean(self, user_id: UUID) -> tuple[bool, str]` — Delete user only if they have zero facts and zero files.
@@ -245,6 +262,19 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `get_camp_headcount(self, event_id: UUID, pii_cipher: Any) -> dict[str, Any]` — Compute on-site headcount (students + staff) and day-by-day meal forecast.
   - `update_camp_headcount_dates(self, event_id: UUID, start_date: str, end_date: str) -> bool` — Update forecast start/end dates for camp headcount and meals.
   - `update_camp_headcount_person(self, event_id: UUID, kind: str, person_key: str, payload: dict[str, Any]) -> bool` — Update arrival/departure schedule, on-site flag, and dietary note for a person.
+  - `get_camp_schedule(self, event_id: UUID) -> list[dict[str, Any]]` — Return day-by-day camp lesson schedule slots sorted by day, time, and group.
+  - `upsert_camp_schedule_slot(self, event_id: UUID, day: str, time_range: str, group_name: str, subject: str, teacher: str, room: str, note: str, slot_id: str) -> dict[str, Any]` — Create or update a camp schedule slot in Postgres config_json.
+  - `delete_camp_schedule_slot(self, event_id: UUID, slot_id: str) -> bool` — Delete a camp schedule slot from Postgres config_json.
+  - `list_camp_groups(self, event_id: UUID) -> list[dict[str, Any]]` — Return study group definitions for a camp event from Postgres config_json.
+  - `save_camp_group(self, event_id: UUID, name: str, curator: str, room: str, note: str, group_id: str) -> dict[str, Any]` — Create or update a study group definition in Postgres config_json.
+  - `delete_camp_group(self, event_id: UUID, group_id: str) -> bool` — Delete a study group definition by group_id in Postgres config_json.
+  - `resolve_local_id_to_gid(self, event_id: UUID, local_id: str) -> UUID | None` — Resolve an event-scoped local_id back to its global subject gid in Postgres.
+  - `user_has_event_access_to_subject(self, user_id: UUID, gid: UUID) -> bool` — Return True if user_id has a staff role on any event where gid is registered in Postgres.
+  - `get_student_dossier(self, gid: UUID, pii_cipher: Any, include_full: bool) -> dict[str, Any] | None` — Build brief or full student dossier from Postgres subjects, pii_vault, facts, and camp records.
+  - `update_student_pii_card(self, gid: UUID, updates: dict[str, Any], grade: int | None, region: str | None, pii_cipher: Any) -> bool` — Merge updated PII fields into Postgres pii_vault.subject_pii and optionally update grade/region.
+  - `get_camp_plusnik(self, event_id: UUID) -> dict[str, Any]` — Return olympiad plusnik sheets and marks from Postgres config_json.
+  - `create_camp_plusnik_sheet(self, event_id: UUID, title: str, problems_count: int, group_name: str, problem_labels: list[str] | None) -> dict[str, Any]` — Create a new problem sheet inside the camp plusnik in Postgres config_json.
+  - `set_camp_plusnik_mark(self, event_id: UUID, sheet_id: str, local_id: str, problem: str, mark: str, graded_by: str) -> dict[str, Any]` — Record a plusnik mark in Postgres config_json and sync sheet total to core.facts.
   - `get_camp_sheet(self, event_id: UUID, pii_cipher: Any) -> dict[str, Any]` — Return camp spreadsheet columns and participant rows with cell values.
   - `add_camp_sheet_column(self, event_id: UUID, col_key: str, label: str, col_type: str, visible_to_student: bool) -> dict[str, Any] | None` — Add a custom column to the camp spreadsheet schema.
   - `remove_camp_sheet_column(self, event_id: UUID, col_key: str) -> bool` — Remove a custom column from the camp spreadsheet schema.
@@ -280,7 +310,8 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `resolve_pick_uid(self, session_id: UUID, pick_uid: str) -> UUID | None` — Resolve session-bound pick_uid to internal gid.
   - `manual_add_subject(self, event_id: UUID, gid: UUID) -> str` — Allocate or reuse local_id for manual override.
   - `merge_subjects(self, loser_gid: UUID, winner_gid: UUID) -> int` — Re-link in-memory facts from loser_gid to winner_gid and mark loser MERGED.
-  - `list_events(self) -> list[dict[str, Any]]` — Return all in-memory events formatted for Admin UI.
+  - `list_events(self) -> list[dict[str, Any]]` — Return all in-memory events formatted for Admin UI including dates and archive flag.
+  - `toggle_event_archived(self, event_id: UUID, archived: bool) -> dict[str, Any] | None` — Set or clear the archived flag in an in-memory event's config_json.
   - `create_event(self, module_id: str, module_version: str, title: str, config_json: dict[str, Any]) -> dict[str, Any]` — Insert a new in-memory event.
   - `register_module(self, manifest: dict[str, Any], api_key_hash: str) -> None` — Register a module manifest in memory.
   - `list_modules(self) -> list[dict[str, Any]]` — Return registered in-memory modules.
@@ -298,6 +329,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `revoke_invite(self, code: str) -> bool` — Revoke an in-memory invite.
   - `register_user(self, login: str, password: str, grade: int | None, region: str | None, invite_code: str | None) -> dict[str, Any]` — Register an in-memory user respecting registration_mode and invite constraints.
   - `list_users_admin(self) -> list[dict[str, Any]]` — List in-memory users without exposing gid or PII.
+  - `search_users_admin(self, query: str, status_filter: str, limit: int, pii_cipher: Any | None) -> list[dict[str, Any]]` — Search in-memory human accounts by login or decrypted full name (FIO) with optional status filter.
   - `set_user_status(self, user_id: UUID, status_val: str) -> bool` — Update in-memory user status and drop active sessions if blocked/pending.
   - `set_user_global_role(self, user_id: UUID, role_code: str, action: str) -> list[str]` — Add or remove a global role in memory.
   - `delete_user_if_clean(self, user_id: UUID) -> tuple[bool, str]` — Delete in-memory user only if zero facts/files exist.
@@ -334,6 +366,19 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `get_camp_headcount(self, event_id: UUID, pii_cipher: Any) -> dict[str, Any]` — Compute on-site headcount (students + staff) and day-by-day meal forecast.
   - `update_camp_headcount_dates(self, event_id: UUID, start_date: str, end_date: str) -> bool` — Update forecast start/end dates for camp headcount and meals.
   - `update_camp_headcount_person(self, event_id: UUID, kind: str, person_key: str, payload: dict[str, Any]) -> bool` — Update arrival/departure schedule, on-site flag, and dietary note for a person.
+  - `get_camp_schedule(self, event_id: UUID) -> list[dict[str, Any]]` — Return in-memory camp lesson schedule slots sorted by day, time, and group.
+  - `upsert_camp_schedule_slot(self, event_id: UUID, day: str, time_range: str, group_name: str, subject: str, teacher: str, room: str, note: str, slot_id: str) -> dict[str, Any]` — Create or update an in-memory camp schedule slot.
+  - `delete_camp_schedule_slot(self, event_id: UUID, slot_id: str) -> bool` — Delete an in-memory camp schedule slot by slot_id.
+  - `list_camp_groups(self, event_id: UUID) -> list[dict[str, Any]]` — Return in-memory study group definitions for a camp event.
+  - `save_camp_group(self, event_id: UUID, name: str, curator: str, room: str, note: str, group_id: str) -> dict[str, Any]` — Create or update an in-memory study group definition.
+  - `delete_camp_group(self, event_id: UUID, group_id: str) -> bool` — Delete an in-memory study group definition by group_id.
+  - `resolve_local_id_to_gid(self, event_id: UUID, local_id: str) -> UUID | None` — Resolve an in-memory event-scoped local_id back to its global subject gid.
+  - `user_has_event_access_to_subject(self, user_id: UUID, gid: UUID) -> bool` — Return True if user_id is assigned as staff on any in-memory event where gid participates.
+  - `get_student_dossier(self, gid: UUID, pii_cipher: Any, include_full: bool) -> dict[str, Any] | None` — Build brief or full in-memory student dossier including events, scores, parents, and roommate history.
+  - `update_student_pii_card(self, gid: UUID, updates: dict[str, Any], grade: int | None, region: str | None, pii_cipher: Any) -> bool` — Update in-memory subject PII fields, grade, and region.
+  - `get_camp_plusnik(self, event_id: UUID) -> dict[str, Any]` — Return in-memory olympiad plusnik sheets and marks for a camp event.
+  - `create_camp_plusnik_sheet(self, event_id: UUID, title: str, problems_count: int, group_name: str, problem_labels: list[str] | None) -> dict[str, Any]` — Create a new in-memory problem sheet inside the camp plusnik.
+  - `set_camp_plusnik_mark(self, event_id: UUID, sheet_id: str, local_id: str, problem: str, mark: str, graded_by: str) -> dict[str, Any]` — Record an in-memory plusnik mark and sync sheet total to core.facts.
   - `get_camp_sheet(self, event_id: UUID, pii_cipher: Any) -> dict[str, Any]` — Return camp spreadsheet columns and participant rows with cell values.
   - `add_camp_sheet_column(self, event_id: UUID, col_key: str, label: str, col_type: str, visible_to_student: bool) -> dict[str, Any] | None` — Add a custom column to the camp spreadsheet schema.
   - `remove_camp_sheet_column(self, event_id: UUID, col_key: str) -> bool` — Remove a custom column from the camp spreadsheet schema.

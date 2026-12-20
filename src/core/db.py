@@ -26,6 +26,8 @@ DEFAULT_SITE_SETTINGS: dict[str, Any] = {
 }
 
 
+PLUSNIK_WEIGHTS: dict[str, float] = {"+": 1.0, "+.": 0.8, "±": 0.5, "-.": 0.2, "-": 0.0, "": 0.0}
+
 DEFAULT_CAMP_FORM_CONFIG: dict[str, Any] = {
     "questions": [
         {
@@ -467,6 +469,18 @@ class CoreStore(Protocol):
     ) -> dict[str, Any]:
         """Create a new event instance under a registered module."""
 
+    async def toggle_event_archived(self, event_id: UUID, archived: bool) -> dict[str, Any] | None:
+        """Set or clear the archived flag on an event in config_json."""
+
+    async def search_users_admin(
+        self,
+        query: str = "",
+        status_filter: str = "",
+        limit: int = 40,
+        pii_cipher: Any | None = None,
+    ) -> list[dict[str, Any]]:
+        """Search user accounts by login or decrypted full name (FIO) with optional status filter."""
+
     async def register_module(self, manifest: dict[str, Any], api_key_hash: str) -> None:
         """Register or update a module manifest and its declared writes in module_registry."""
 
@@ -732,6 +746,88 @@ class CoreStore(Protocol):
         self, event_id: UUID, kind: str, person_key: str, payload: dict[str, Any]
     ) -> bool:
         """Update arrival/departure schedule, on-site status, and dietary note for a student or staff member."""
+
+    async def get_camp_schedule(self, event_id: UUID) -> list[dict[str, Any]]:
+        """Return day-by-day camp lesson schedule slots from event config_json."""
+
+    async def upsert_camp_schedule_slot(
+        self,
+        event_id: UUID,
+        day: str,
+        time_range: str,
+        group_name: str,
+        subject: str,
+        teacher: str = "",
+        room: str = "",
+        note: str = "",
+        slot_id: str = "",
+    ) -> dict[str, Any]:
+        """Create or update a camp schedule slot in event config_json."""
+
+    async def delete_camp_schedule_slot(self, event_id: UUID, slot_id: str) -> bool:
+        """Delete a camp schedule slot by slot_id."""
+
+    async def list_camp_groups(self, event_id: UUID) -> list[dict[str, Any]]:
+        """List defined study groups for a camp event."""
+
+    async def save_camp_group(
+        self,
+        event_id: UUID,
+        name: str,
+        curator: str = "",
+        room: str = "",
+        note: str = "",
+        group_id: str = "",
+    ) -> dict[str, Any]:
+        """Create or update a study group definition in camp config_json."""
+
+    async def delete_camp_group(self, event_id: UUID, group_id: str) -> bool:
+        """Delete a study group definition by group_id."""
+
+    async def resolve_local_id_to_gid(self, event_id: UUID, local_id: str) -> UUID | None:
+        """Resolve an event-scoped local_id back to its global subject gid."""
+
+    async def user_has_event_access_to_subject(self, user_id: UUID, gid: UUID) -> bool:
+        """Return True if user_id is assigned as staff on any event where gid participates."""
+
+    async def get_student_dossier(
+        self, gid: UUID, pii_cipher: Any = None, include_full: bool = False
+    ) -> dict[str, Any] | None:
+        """Build a brief or full student dossier including events, scores, parents, and (when full) roommate history."""
+
+    async def update_student_pii_card(
+        self,
+        gid: UUID,
+        updates: dict[str, Any],
+        grade: int | None = None,
+        region: str | None = None,
+        pii_cipher: Any = None,
+    ) -> bool:
+        """Merge updated PII fields into pii_vault and optionally update subject grade and region."""
+
+    async def get_camp_plusnik(self, event_id: UUID) -> dict[str, Any]:
+        """Return olympiad plusnik sheets and marks for a camp event."""
+
+    async def create_camp_plusnik_sheet(
+        self,
+        event_id: UUID,
+        title: str,
+        problems_count: int = 6,
+        group_name: str = "",
+        problem_labels: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Create a new problem sheet in the camp plusnik."""
+
+    async def set_camp_plusnik_mark(
+        self,
+        event_id: UUID,
+        sheet_id: str,
+        local_id: str,
+        problem: str,
+        mark: str,
+        graded_by: str,
+    ) -> dict[str, Any]:
+        """Record a plusnik mark (+, +., ±, -., -, or empty) and sync sheet total to core.facts."""
 
     async def get_camp_sheet(self, event_id: UUID, pii_cipher: Any = None) -> dict[str, Any]:
         """Return camp spreadsheet columns and participant rows with cells."""
@@ -1121,13 +1217,44 @@ class PostgresCoreStore:
                 return int(res.split()[-1])
 
     async def list_events(self) -> list[dict[str, Any]]:
-        """Fetch all events for the Admin console."""
+        """Fetch all events for the Admin console including dates and archive flag."""
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
                 "SELECT event_id, module_id, module_version, title, status, audit_level, "
-                "(frozen_at IS NOT NULL) AS frozen FROM core.events ORDER BY created_at DESC"
+                "(frozen_at IS NOT NULL) AS frozen, config_json FROM core.events ORDER BY created_at DESC"
             )
-            return [dict(r) for r in rows]
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                d = dict(r)
+                raw_cfg = d.pop("config_json", None)
+                cfg = json.loads(raw_cfg) if isinstance(raw_cfg, str) else (raw_cfg or {})
+                info = cfg.get("info") if isinstance(cfg.get("info"), dict) else {}
+                d["archived"] = bool(cfg.get("archived", False))
+                d["event_dates"] = str(info.get("dates") or cfg.get("dates") or "").strip()
+                out.append(d)
+            return out
+
+    async def toggle_event_archived(self, event_id: UUID, archived: bool) -> dict[str, Any] | None:
+        """Set or clear the archived flag in event config_json and return the updated event."""
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "UPDATE core.events "
+                "SET config_json = jsonb_set(COALESCE(config_json, '{}'::jsonb), '{archived}', to_jsonb($2::boolean), true) "
+                "WHERE event_id = $1 "
+                "RETURNING event_id, module_id, module_version, title, status, audit_level, "
+                "(frozen_at IS NOT NULL) AS frozen, config_json",
+                event_id,
+                bool(archived),
+            )
+            if row is None:
+                return None
+            d = dict(row)
+            raw_cfg = d.pop("config_json", None)
+            cfg = json.loads(raw_cfg) if isinstance(raw_cfg, str) else (raw_cfg or {})
+            info = cfg.get("info") if isinstance(cfg.get("info"), dict) else {}
+            d["archived"] = bool(cfg.get("archived", False))
+            d["event_dates"] = str(info.get("dates") or cfg.get("dates") or "").strip()
+            return d
 
     async def create_event(
         self, module_id: str, module_version: str, title: str, config_json: dict[str, Any]
@@ -1583,6 +1710,65 @@ class PostgresCoreStore:
                 }
                 for r in rows
             ]
+
+    async def search_users_admin(
+        self,
+        query: str = "",
+        status_filter: str = "",
+        limit: int = 40,
+        pii_cipher: Any | None = None,
+    ) -> list[dict[str, Any]]:
+        """Search human accounts by login or decrypted full name (FIO) with optional status filter."""
+        needle = (query or "").strip().lower()
+        st_f = (status_filter or "").strip().upper()
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT u.user_id, u.login, u.role, u.status, u.is_active, u.invited_by_code, "
+                "u.created_at, u.subject_gid, s.grade, s.region, "
+                "p.ciphertext, p.nonce, "
+                "COALESCE(array_agg(r.role_code) FILTER (WHERE r.role_code IS NOT NULL), ARRAY[]::text[]) AS global_roles "
+                "FROM core.users u "
+                "LEFT JOIN core.user_global_roles r ON r.user_id = u.user_id "
+                "LEFT JOIN core.subjects s ON s.gid = u.subject_gid "
+                "LEFT JOIN pii_vault.subject_pii p ON p.gid = u.subject_gid "
+                "GROUP BY u.user_id, s.grade, s.region, p.ciphertext, p.nonce "
+                "ORDER BY u.created_at DESC LIMIT 500"
+            )
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            if st_f and str(r["status"]).upper() != st_f:
+                continue
+            display_name = ""
+            if pii_cipher is not None and r["subject_gid"] is not None and r["ciphertext"] is not None and r["nonce"] is not None:
+                try:
+                    pii = pii_cipher.decrypt_pii(
+                        bytes(r["ciphertext"]), bytes(r["nonce"]), str(r["subject_gid"])
+                    )
+                    display_name = str(pii.get("full_name") or "").strip()
+                except Exception:
+                    display_name = ""
+            if needle:
+                hay = f"{r['login']} {display_name} {r['region'] or ''}".lower()
+                if needle not in hay:
+                    continue
+            out.append(
+                {
+                    "user_id": r["user_id"],
+                    "login": r["login"],
+                    "display_name": display_name,
+                    "subject_gid": r["subject_gid"],
+                    "grade": r["grade"],
+                    "region": r["region"],
+                    "role": r["role"],
+                    "status": r["status"],
+                    "global_roles": sorted(r["global_roles"]),
+                    "invited_by_code": r["invited_by_code"],
+                    "created_at": r["created_at"],
+                }
+            )
+            if len(out) >= limit:
+                break
+        return out
 
     async def set_user_status(self, user_id: UUID, status_val: str) -> bool:
         """Update user status and revoke active sessions if BLOCKED or PENDING."""
@@ -2539,6 +2725,409 @@ class PostgresCoreStore:
             )
         return True
 
+    async def _get_event_cfg_pg(self, conn: Any, event_id: UUID) -> dict[str, Any]:
+        """Read and decode config_json for an event inside an active Postgres connection."""
+        raw = await conn.fetchval("SELECT config_json FROM core.events WHERE event_id = $1", event_id)
+        if isinstance(raw, str):
+            return json.loads(raw)
+        return dict(raw or {})
+
+    async def _save_event_cfg_pg(self, conn: Any, event_id: UUID, cfg: dict[str, Any]) -> None:
+        """Persist config_json back to core.events inside an active Postgres connection."""
+        await conn.execute(
+            "UPDATE core.events SET config_json = $2::jsonb WHERE event_id = $1",
+            event_id,
+            json.dumps(cfg, ensure_ascii=False),
+        )
+
+    async def get_camp_schedule(self, event_id: UUID) -> list[dict[str, Any]]:
+        """Return day-by-day camp lesson schedule slots sorted by day, time, and group."""
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+        slots = list(cfg.get("schedule") or [])
+        slots.sort(key=lambda s: (str(s.get("day", "")), str(s.get("time_range", "")), str(s.get("group_name", ""))))
+        return slots
+
+    async def upsert_camp_schedule_slot(
+        self,
+        event_id: UUID,
+        day: str,
+        time_range: str,
+        group_name: str,
+        subject: str,
+        teacher: str = "",
+        room: str = "",
+        note: str = "",
+        slot_id: str = "",
+    ) -> dict[str, Any]:
+        """Create or update a camp schedule slot in Postgres config_json."""
+        sid = slot_id.strip() or f"slot_{uuid4().hex[:8]}"
+        item = {
+            "slot_id": sid,
+            "day": day.strip(),
+            "time_range": time_range.strip(),
+            "group_name": group_name.strip(),
+            "subject": subject.strip(),
+            "teacher": teacher.strip(),
+            "room": room.strip(),
+            "note": note.strip(),
+        }
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+            slots = [s for s in (cfg.get("schedule") or []) if s.get("slot_id") != sid]
+            slots.append(item)
+            cfg["schedule"] = slots
+            await self._save_event_cfg_pg(conn, event_id, cfg)
+        return item
+
+    async def delete_camp_schedule_slot(self, event_id: UUID, slot_id: str) -> bool:
+        """Delete a camp schedule slot from Postgres config_json."""
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+            before = list(cfg.get("schedule") or [])
+            after = [s for s in before if s.get("slot_id") != slot_id]
+            cfg["schedule"] = after
+            await self._save_event_cfg_pg(conn, event_id, cfg)
+            return len(after) < len(before)
+
+    async def list_camp_groups(self, event_id: UUID) -> list[dict[str, Any]]:
+        """Return study group definitions for a camp event from Postgres config_json."""
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+        return list(cfg.get("study_groups") or [])
+
+    async def save_camp_group(
+        self,
+        event_id: UUID,
+        name: str,
+        curator: str = "",
+        room: str = "",
+        note: str = "",
+        group_id: str = "",
+    ) -> dict[str, Any]:
+        """Create or update a study group definition in Postgres config_json."""
+        gid_key = group_id.strip() or f"grp_{uuid4().hex[:8]}"
+        item = {
+            "group_id": gid_key,
+            "name": name.strip(),
+            "curator": curator.strip(),
+            "room": room.strip(),
+            "note": note.strip(),
+        }
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+            groups = [g for g in (cfg.get("study_groups") or []) if g.get("group_id") != gid_key]
+            groups.append(item)
+            cfg["study_groups"] = groups
+            await self._save_event_cfg_pg(conn, event_id, cfg)
+        return item
+
+    async def delete_camp_group(self, event_id: UUID, group_id: str) -> bool:
+        """Delete a study group definition by group_id in Postgres config_json."""
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+            before = list(cfg.get("study_groups") or [])
+            after = [g for g in before if g.get("group_id") != group_id]
+            cfg["study_groups"] = after
+            await self._save_event_cfg_pg(conn, event_id, cfg)
+            return len(after) < len(before)
+
+    async def resolve_local_id_to_gid(self, event_id: UUID, local_id: str) -> UUID | None:
+        """Resolve an event-scoped local_id back to its global subject gid in Postgres."""
+        async with self._pool.acquire() as conn:
+            return await conn.fetchval(
+                "SELECT gid FROM core.id_map WHERE event_id = $1 AND local_id = $2",
+                event_id,
+                local_id,
+            )
+
+    async def user_has_event_access_to_subject(self, user_id: UUID, gid: UUID) -> bool:
+        """Return True if user_id has a staff role on any event where gid is registered in Postgres."""
+        async with self._pool.acquire() as conn:
+            val = await conn.fetchval(
+                "SELECT 1 FROM core.event_roles era "
+                "JOIN core.id_map m ON m.event_id = era.event_id "
+                "WHERE era.user_id = $1 AND m.gid = $2 LIMIT 1",
+                user_id,
+                gid,
+            )
+            return val is not None
+
+    async def get_student_dossier(
+        self, gid: UUID, pii_cipher: Any = None, include_full: bool = False
+    ) -> dict[str, Any] | None:
+        """Build brief or full student dossier from Postgres subjects, pii_vault, facts, and camp records."""
+        async with self._pool.acquire() as conn:
+            subj = await conn.fetchrow(
+                "SELECT s.gid, s.grade, s.region, s.status, u.login, p.ciphertext, p.nonce "
+                "FROM core.subjects s "
+                "LEFT JOIN core.users u ON u.subject_gid = s.gid "
+                "LEFT JOIN pii_vault.subject_pii p ON p.gid = s.gid "
+                "WHERE s.gid = $1",
+                gid,
+            )
+            if subj is None:
+                return None
+            pii: dict[str, Any] = {}
+            if pii_cipher is not None and subj["ciphertext"] is not None and subj["nonce"] is not None:
+                try:
+                    pii = dict(pii_cipher.decrypt_pii(bytes(subj["ciphertext"]), bytes(subj["nonce"]), str(gid)))
+                except Exception:
+                    pii = {}
+
+            parent_rows = await conn.fetch(
+                "SELECT u.login, r.relation_type FROM core.subject_relations r "
+                "JOIN core.users u ON u.user_id = r.user_id WHERE r.subject_gid = $1",
+                gid,
+            )
+            linked_parents = [{"login": pr["login"], "relation_type": pr["relation_type"]} for pr in parent_rows]
+
+            ev_rows = await conn.fetch(
+                "SELECT e.event_id, e.title, e.module_id, e.config_json, m.local_id, "
+                "a.status AS camp_status, a.questionnaire_json, a.docs_json, a.moderator_comment "
+                "FROM core.id_map m "
+                "JOIN core.events e ON e.event_id = m.event_id "
+                "LEFT JOIN core.camp_applications a ON a.event_id = m.event_id AND a.gid = m.gid "
+                "WHERE m.gid = $1 ORDER BY e.created_at DESC",
+                gid,
+            )
+            fact_rows = await conn.fetch(
+                "SELECT event_id, field_key, value_json, recorded_at FROM core.facts "
+                "WHERE gid = $1 ORDER BY recorded_at DESC",
+                gid,
+            )
+            facts_by_ev: dict[UUID, list[dict[str, Any]]] = {}
+            for fr in fact_rows:
+                val = json.loads(fr["value_json"]) if isinstance(fr["value_json"], str) else fr["value_json"]
+                facts_by_ev.setdefault(fr["event_id"], []).append(
+                    {"field_key": fr["field_key"], "value": val, "recorded_at": str(fr["recorded_at"])[:16]}
+                )
+
+            events_history: list[dict[str, Any]] = []
+            roommate_history: list[dict[str, Any]] = []
+            documents: list[dict[str, Any]] = []
+            staff_notes: list[dict[str, Any]] = []
+
+            for er in ev_rows:
+                cfg = json.loads(er["config_json"]) if isinstance(er["config_json"], str) else dict(er["config_json"] or {})
+                info = cfg.get("info") if isinstance(cfg.get("info"), dict) else {}
+                sheet_vals = (cfg.get("sheet_values") or {}).get(er["local_id"], {})
+                room = str(sheet_vals.get("room") or "").strip()
+                study_group = str(sheet_vals.get("study_group") or "").strip()
+                q_json = json.loads(er["questionnaire_json"]) if isinstance(er["questionnaire_json"], str) else dict(er["questionnaire_json"] or {})
+                if not pii.get("parent_phone") and q_json.get("parent_phone"):
+                    pii["parent_phone"] = str(q_json.get("parent_phone"))
+                events_history.append(
+                    {
+                        "event_id": er["event_id"],
+                        "title": er["title"],
+                        "module_id": er["module_id"],
+                        "event_dates": str(info.get("dates") or "").strip(),
+                        "local_id": er["local_id"],
+                        "status": er["camp_status"] or "PARTICIPANT",
+                        "study_group": study_group,
+                        "room": room,
+                        "scores": facts_by_ev.get(er["event_id"], []),
+                    }
+                )
+                if include_full:
+                    if er["moderator_comment"]:
+                        staff_notes.append({"event_title": er["title"], "note": er["moderator_comment"]})
+                    if sheet_vals.get("notes"):
+                        staff_notes.append({"event_title": er["title"], "note": str(sheet_vals.get("notes"))})
+                    d_json = json.loads(er["docs_json"]) if isinstance(er["docs_json"], str) else dict(er["docs_json"] or {})
+                    for dk, dv in d_json.items():
+                        if isinstance(dv, dict) and dv.get("file_id"):
+                            documents.append(
+                                {
+                                    "event_id": er["event_id"],
+                                    "event_title": er["title"],
+                                    "doc_key": dk,
+                                    "file_id": dv["file_id"],
+                                    "filename": dv.get("filename") or dk,
+                                }
+                            )
+                    if room:
+                        mate_lids = [
+                            lid for lid, cells in (cfg.get("sheet_values") or {}).items()
+                            if lid != er["local_id"] and str((cells or {}).get("room") or "").strip() == room
+                        ]
+                        mate_names: list[str] = []
+                        if mate_lids:
+                            m_rows = await conn.fetch(
+                                "SELECT m.local_id, m.gid, u.login, p.ciphertext, p.nonce "
+                                "FROM core.id_map m "
+                                "LEFT JOIN core.users u ON u.subject_gid = m.gid "
+                                "LEFT JOIN pii_vault.subject_pii p ON p.gid = m.gid "
+                                "WHERE m.event_id = $1 AND m.local_id = ANY($2::text[])",
+                                er["event_id"],
+                                mate_lids,
+                            )
+                            for mr in m_rows:
+                                mn = ""
+                                if pii_cipher is not None and mr["ciphertext"] is not None and mr["nonce"] is not None:
+                                    try:
+                                        mp = pii_cipher.decrypt_pii(bytes(mr["ciphertext"]), bytes(mr["nonce"]), str(mr["gid"]))
+                                        mn = str(mp.get("full_name") or "").strip()
+                                    except Exception:
+                                        mn = ""
+                                mate_names.append(mn or str(mr["login"] or mr["local_id"]))
+                        roommate_history.append(
+                            {
+                                "event_id": er["event_id"],
+                                "title": er["title"],
+                                "event_dates": str(info.get("dates") or "").strip(),
+                                "room": room,
+                                "roommates": mate_names,
+                            }
+                        )
+
+        return {
+            "gid": subj["gid"],
+            "login": subj["login"] or "",
+            "grade": subj["grade"],
+            "region": subj["region"] or "",
+            "status": subj["status"],
+            "pii": pii,
+            "linked_parents": linked_parents,
+            "events_history": events_history,
+            "roommate_history": roommate_history if include_full else [],
+            "documents": documents if include_full else [],
+            "staff_notes": staff_notes if include_full else [],
+        }
+
+    async def update_student_pii_card(
+        self,
+        gid: UUID,
+        updates: dict[str, Any],
+        grade: int | None = None,
+        region: str | None = None,
+        pii_cipher: Any = None,
+    ) -> bool:
+        """Merge updated PII fields into Postgres pii_vault.subject_pii and optionally update grade/region."""
+        async with self._pool.acquire() as conn:
+            exists = await conn.fetchval("SELECT 1 FROM core.subjects WHERE gid = $1", gid)
+            if not exists:
+                return False
+            if grade is not None or region is not None:
+                await conn.execute(
+                    "UPDATE core.subjects SET grade = COALESCE($2, grade), region = COALESCE($3, region) WHERE gid = $1",
+                    gid,
+                    grade,
+                    region,
+                )
+            if pii_cipher is not None:
+                row = await conn.fetchrow(
+                    "SELECT ciphertext, nonce FROM pii_vault.subject_pii WHERE gid = $1", gid
+                )
+                merged: dict[str, Any] = {}
+                if row is not None and row["ciphertext"] is not None:
+                    try:
+                        merged = dict(pii_cipher.decrypt_pii(bytes(row["ciphertext"]), bytes(row["nonce"]), str(gid)))
+                    except Exception:
+                        merged = {}
+                for k, v in updates.items():
+                    if v is not None:
+                        merged[k] = str(v).strip()
+                ct, nonce = pii_cipher.encrypt_pii(merged, aad_gid=str(gid))
+                fn = str(merged.get("full_name") or "").lower()
+                id_hash = pii_cipher.identity_hash(f"{fn}|{grade or ''}|{gid}")
+                await conn.execute(
+                    "INSERT INTO pii_vault.subject_pii (gid, ciphertext, nonce, key_version, identity_hash) "
+                    "VALUES ($1, $2, $3, $4, $5) "
+                    "ON CONFLICT (gid) DO UPDATE SET ciphertext = EXCLUDED.ciphertext, nonce = EXCLUDED.nonce, updated_at = NOW()",
+                    gid,
+                    ct,
+                    nonce,
+                    pii_cipher.key_version,
+                    id_hash,
+                )
+        return True
+
+    async def get_camp_plusnik(self, event_id: UUID) -> dict[str, Any]:
+        """Return olympiad plusnik sheets and marks from Postgres config_json."""
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+        pl = cfg.get("plusnik") if isinstance(cfg.get("plusnik"), dict) else {}
+        return {"sheets": list(pl.get("sheets") or []), "marks": dict(pl.get("marks") or {})}
+
+    async def create_camp_plusnik_sheet(
+        self,
+        event_id: UUID,
+        title: str,
+        problems_count: int = 6,
+        group_name: str = "",
+        problem_labels: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Create a new problem sheet inside the camp plusnik in Postgres config_json."""
+        sid = f"sh_{uuid4().hex[:8]}"
+        probs = (
+            [str(x).strip() for x in problem_labels if str(x).strip()]
+            if problem_labels
+            else [str(i) for i in range(1, max(1, min(30, int(problems_count))) + 1)]
+        )
+        sheet = {
+            "sheet_id": sid,
+            "title": title.strip() or "Листок",
+            "group_name": group_name.strip(),
+            "problems": probs,
+        }
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+            pl = cfg.setdefault("plusnik", {"sheets": [], "marks": {}})
+            pl.setdefault("sheets", []).append(sheet)
+            pl.setdefault("marks", {})[sid] = {}
+            await self._save_event_cfg_pg(conn, event_id, cfg)
+        return sheet
+
+    async def set_camp_plusnik_mark(
+        self,
+        event_id: UUID,
+        sheet_id: str,
+        local_id: str,
+        problem: str,
+        mark: str,
+        graded_by: str,
+    ) -> dict[str, Any]:
+        """Record a plusnik mark in Postgres config_json and sync sheet total to core.facts."""
+        clean_mark = mark.strip()
+        if clean_mark not in PLUSNIK_WEIGHTS:
+            clean_mark = ""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        sheet_title = sheet_id
+        total = 0.0
+        gid_val: UUID | None = None
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+            pl = cfg.setdefault("plusnik", {"sheets": [], "marks": {}})
+            for sh in pl.get("sheets") or []:
+                if sh.get("sheet_id") == sheet_id:
+                    sheet_title = str(sh.get("title") or sheet_id)
+                    break
+            sheet_marks = pl.setdefault("marks", {}).setdefault(sheet_id, {})
+            stu_marks = sheet_marks.setdefault(local_id, {})
+            if clean_mark:
+                stu_marks[problem] = {"mark": clean_mark, "by": graded_by, "at": now_iso}
+            else:
+                stu_marks.pop(problem, None)
+            total = round(sum(PLUSNIK_WEIGHTS.get(str(v.get("mark", "")), 0.0) for v in stu_marks.values()), 2)
+            await self._save_event_cfg_pg(conn, event_id, cfg)
+            gid_val = await conn.fetchval(
+                "SELECT gid FROM core.id_map WHERE event_id = $1 AND local_id = $2",
+                event_id,
+                local_id,
+            )
+        if gid_val is not None:
+            await self.write_fact(
+                gid=gid_val,
+                event_id=event_id,
+                field_key=f"mod.camp_plusnik.{sheet_id}",
+                value=total,
+                idempotency_key=f"plusnik-{event_id}-{sheet_id}-{local_id}-{total}-{now_iso}",
+                created_by=f"staff:{graded_by}",
+            )
+        return {"mark": clean_mark, "total": total, "sheet_title": sheet_title}
+
     async def get_camp_sheet(self, event_id: UUID, pii_cipher: Any = None) -> dict[str, Any]:
         """Return camp spreadsheet columns and participant rows with cell values."""
         apps = await self.list_camp_applications(event_id, pii_cipher=pii_cipher)
@@ -3416,9 +4005,11 @@ class InMemoryCoreStore:
         return moved
 
     async def list_events(self) -> list[dict[str, Any]]:
-        """Return all in-memory events formatted for Admin UI."""
+        """Return all in-memory events formatted for Admin UI including dates and archive flag."""
         out: list[dict[str, Any]] = []
         for eid, ev in self.events.items():
+            cfg = ev.get("config_json") or {}
+            info = cfg.get("info") if isinstance(cfg.get("info"), dict) else {}
             out.append(
                 {
                     "event_id": eid,
@@ -3428,9 +4019,31 @@ class InMemoryCoreStore:
                     "status": ev.get("status", "OPEN"),
                     "audit_level": ev.get("audit_level", "STANDARD"),
                     "frozen": ev.get("frozen_at") is not None,
+                    "archived": bool(cfg.get("archived", False)),
+                    "event_dates": str(info.get("dates") or cfg.get("dates") or "").strip(),
                 }
             )
         return out
+
+    async def toggle_event_archived(self, event_id: UUID, archived: bool) -> dict[str, Any] | None:
+        """Set or clear the archived flag in an in-memory event's config_json."""
+        ev = self.events.get(event_id)
+        if ev is None:
+            return None
+        cfg = ev.setdefault("config_json", {})
+        cfg["archived"] = bool(archived)
+        info = cfg.get("info") if isinstance(cfg.get("info"), dict) else {}
+        return {
+            "event_id": event_id,
+            "module_id": ev["module_id"],
+            "module_version": ev.get("module_version", "1.0.0"),
+            "title": ev.get("title", ev["module_id"]),
+            "status": ev.get("status", "OPEN"),
+            "audit_level": ev.get("audit_level", "STANDARD"),
+            "frozen": ev.get("frozen_at") is not None,
+            "archived": bool(cfg.get("archived", False)),
+            "event_dates": str(info.get("dates") or cfg.get("dates") or "").strip(),
+        }
 
     async def create_event(
         self, module_id: str, module_version: str, title: str, config_json: dict[str, Any]
@@ -3745,6 +4358,48 @@ class InMemoryCoreStore:
                     "created_at": u.get("created_at", datetime.now(timezone.utc)),
                 }
             )
+        return out
+
+    async def search_users_admin(
+        self,
+        query: str = "",
+        status_filter: str = "",
+        limit: int = 40,
+        pii_cipher: Any | None = None,
+    ) -> list[dict[str, Any]]:
+        """Search in-memory human accounts by login or decrypted full name (FIO) with optional status filter."""
+        needle = (query or "").strip().lower()
+        st_f = (status_filter or "").strip().upper()
+        out: list[dict[str, Any]] = []
+        for login, u in self.users.items():
+            st = str(u.get("status", "ACTIVE"))
+            if st_f and st.upper() != st_f:
+                continue
+            gid = u.get("subject_gid")
+            subj = self.subjects.get(gid) if gid else None
+            display_name = str((subj or {}).get("full_name") or "").strip()
+            region = (subj or {}).get("region")
+            if needle:
+                hay = f"{login} {display_name} {region or ''}".lower()
+                if needle not in hay:
+                    continue
+            out.append(
+                {
+                    "user_id": u["user_id"],
+                    "login": login,
+                    "display_name": display_name,
+                    "subject_gid": gid,
+                    "grade": (subj or {}).get("grade"),
+                    "region": region,
+                    "role": u["role"],
+                    "status": st,
+                    "global_roles": sorted(u.get("global_roles") or ({u["role"]})),
+                    "invited_by_code": u.get("invited_by_code"),
+                    "created_at": u.get("created_at", datetime.now(timezone.utc)),
+                }
+            )
+            if len(out) >= limit:
+                break
         return out
 
     async def set_user_status(self, user_id: UUID, status_val: str) -> bool:
@@ -4484,6 +5139,315 @@ class InMemoryCoreStore:
         cfg["headcount"] = hc
         ev["config_json"] = cfg
         return True
+
+    async def get_camp_schedule(self, event_id: UUID) -> list[dict[str, Any]]:
+        """Return in-memory camp lesson schedule slots sorted by day, time, and group."""
+        ev = self.events.get(event_id) or {}
+        slots = list((ev.get("config_json") or {}).get("schedule") or [])
+        slots.sort(key=lambda s: (str(s.get("day", "")), str(s.get("time_range", "")), str(s.get("group_name", ""))))
+        return slots
+
+    async def upsert_camp_schedule_slot(
+        self,
+        event_id: UUID,
+        day: str,
+        time_range: str,
+        group_name: str,
+        subject: str,
+        teacher: str = "",
+        room: str = "",
+        note: str = "",
+        slot_id: str = "",
+    ) -> dict[str, Any]:
+        """Create or update an in-memory camp schedule slot."""
+        ev = self.events[event_id]
+        cfg = ev.setdefault("config_json", {})
+        sid = slot_id.strip() or f"slot_{uuid4().hex[:8]}"
+        item = {
+            "slot_id": sid,
+            "day": day.strip(),
+            "time_range": time_range.strip(),
+            "group_name": group_name.strip(),
+            "subject": subject.strip(),
+            "teacher": teacher.strip(),
+            "room": room.strip(),
+            "note": note.strip(),
+        }
+        slots = [s for s in (cfg.get("schedule") or []) if s.get("slot_id") != sid]
+        slots.append(item)
+        cfg["schedule"] = slots
+        return item
+
+    async def delete_camp_schedule_slot(self, event_id: UUID, slot_id: str) -> bool:
+        """Delete an in-memory camp schedule slot by slot_id."""
+        ev = self.events.get(event_id)
+        if ev is None:
+            return False
+        cfg = ev.setdefault("config_json", {})
+        before = list(cfg.get("schedule") or [])
+        after = [s for s in before if s.get("slot_id") != slot_id]
+        cfg["schedule"] = after
+        return len(after) < len(before)
+
+    async def list_camp_groups(self, event_id: UUID) -> list[dict[str, Any]]:
+        """Return in-memory study group definitions for a camp event."""
+        ev = self.events.get(event_id) or {}
+        return list((ev.get("config_json") or {}).get("study_groups") or [])
+
+    async def save_camp_group(
+        self,
+        event_id: UUID,
+        name: str,
+        curator: str = "",
+        room: str = "",
+        note: str = "",
+        group_id: str = "",
+    ) -> dict[str, Any]:
+        """Create or update an in-memory study group definition."""
+        ev = self.events[event_id]
+        cfg = ev.setdefault("config_json", {})
+        gid_key = group_id.strip() or f"grp_{uuid4().hex[:8]}"
+        item = {
+            "group_id": gid_key,
+            "name": name.strip(),
+            "curator": curator.strip(),
+            "room": room.strip(),
+            "note": note.strip(),
+        }
+        groups = [g for g in (cfg.get("study_groups") or []) if g.get("group_id") != gid_key]
+        groups.append(item)
+        cfg["study_groups"] = groups
+        return item
+
+    async def delete_camp_group(self, event_id: UUID, group_id: str) -> bool:
+        """Delete an in-memory study group definition by group_id."""
+        ev = self.events.get(event_id)
+        if ev is None:
+            return False
+        cfg = ev.setdefault("config_json", {})
+        before = list(cfg.get("study_groups") or [])
+        after = [g for g in before if g.get("group_id") != group_id]
+        cfg["study_groups"] = after
+        return len(after) < len(before)
+
+    async def resolve_local_id_to_gid(self, event_id: UUID, local_id: str) -> UUID | None:
+        """Resolve an in-memory event-scoped local_id back to its global subject gid."""
+        return self.id_map.get((event_id, local_id))
+
+    async def user_has_event_access_to_subject(self, user_id: UUID, gid: UUID) -> bool:
+        """Return True if user_id is assigned as staff on any in-memory event where gid participates."""
+        for er in self.event_roles:
+            if er.get("user_id") == user_id and (er.get("event_id"), gid) in self.rev_id_map:
+                return True
+        return False
+
+    async def get_student_dossier(
+        self, gid: UUID, pii_cipher: Any = None, include_full: bool = False
+    ) -> dict[str, Any] | None:
+        """Build brief or full in-memory student dossier including events, scores, parents, and roommate history."""
+        subj = self.subjects.get(gid)
+        if subj is None:
+            return None
+        login = next((l for l, u in self.users.items() if u.get("subject_gid") == gid), "")
+        pii: dict[str, Any] = {
+            k: str(subj.get(k) or "").strip()
+            for k in ("full_name", "birth_date", "school", "phone", "email", "telegram", "parent_name", "parent_phone", "notes")
+            if subj.get(k)
+        }
+        linked_parents: list[dict[str, Any]] = []
+        for rel in getattr(self, "subject_relations", []):
+            if rel.get("subject_gid") == gid:
+                p_login = next((l for l, u in self.users.items() if u["user_id"] == rel.get("user_id")), "")
+                linked_parents.append({"login": p_login, "relation_type": rel.get("relation_type", "PARENT")})
+
+        facts_by_ev: dict[UUID, list[dict[str, Any]]] = {}
+        for f in self.facts:
+            if f.get("gid") == gid:
+                facts_by_ev.setdefault(f["event_id"], []).append(
+                    {
+                        "field_key": f["field_key"],
+                        "value": f["value"],
+                        "recorded_at": str(f.get("recorded_at", ""))[:16],
+                    }
+                )
+
+        events_history: list[dict[str, Any]] = []
+        roommate_history: list[dict[str, Any]] = []
+        documents: list[dict[str, Any]] = []
+        staff_notes: list[dict[str, Any]] = []
+
+        for eid, ev in self.events.items():
+            lid = self.rev_id_map.get((eid, gid))
+            if lid is None:
+                continue
+            cfg = ev.get("config_json") or {}
+            info = cfg.get("info") if isinstance(cfg.get("info"), dict) else {}
+            app = self.camp_applications.get((eid, gid)) or {}
+            sheet_vals = (cfg.get("sheet_values") or {}).get(lid, {})
+            room = str(sheet_vals.get("room") or "").strip()
+            study_group = str(sheet_vals.get("study_group") or "").strip()
+            q_json = app.get("questionnaire") or {}
+            if not pii.get("parent_phone") and q_json.get("parent_phone"):
+                pii["parent_phone"] = str(q_json.get("parent_phone"))
+            events_history.append(
+                {
+                    "event_id": eid,
+                    "title": ev.get("title", ev["module_id"]),
+                    "module_id": ev["module_id"],
+                    "event_dates": str(info.get("dates") or "").strip(),
+                    "local_id": lid,
+                    "status": app.get("status") or "PARTICIPANT",
+                    "study_group": study_group,
+                    "room": room,
+                    "scores": facts_by_ev.get(eid, []),
+                }
+            )
+            if include_full:
+                if app.get("moderator_comment"):
+                    staff_notes.append({"event_title": ev.get("title", ""), "note": app["moderator_comment"]})
+                if sheet_vals.get("notes"):
+                    staff_notes.append({"event_title": ev.get("title", ""), "note": str(sheet_vals["notes"])})
+                for dk, dv in (app.get("docs") or {}).items():
+                    if isinstance(dv, dict) and dv.get("file_id"):
+                        documents.append(
+                            {
+                                "event_id": eid,
+                                "event_title": ev.get("title", ""),
+                                "doc_key": dk,
+                                "file_id": dv["file_id"],
+                                "filename": dv.get("filename") or dk,
+                            }
+                        )
+                if room:
+                    mate_names: list[str] = []
+                    for other_lid, cells in (cfg.get("sheet_values") or {}).items():
+                        if other_lid != lid and str((cells or {}).get("room") or "").strip() == room:
+                            other_gid = self.id_map.get((eid, other_lid))
+                            other_subj = self.subjects.get(other_gid) if other_gid else None
+                            other_name = str((other_subj or {}).get("full_name") or "").strip()
+                            other_login = next((l for l, u in self.users.items() if u.get("subject_gid") == other_gid), "")
+                            mate_names.append(other_name or other_login or other_lid)
+                    roommate_history.append(
+                        {
+                            "event_id": eid,
+                            "title": ev.get("title", ""),
+                            "event_dates": str(info.get("dates") or "").strip(),
+                            "room": room,
+                            "roommates": mate_names,
+                        }
+                    )
+
+        return {
+            "gid": gid,
+            "login": login,
+            "grade": subj.get("grade"),
+            "region": subj.get("region") or "",
+            "status": subj.get("status", "ACTIVE"),
+            "pii": pii,
+            "linked_parents": linked_parents,
+            "events_history": events_history,
+            "roommate_history": roommate_history if include_full else [],
+            "documents": documents if include_full else [],
+            "staff_notes": staff_notes if include_full else [],
+        }
+
+    async def update_student_pii_card(
+        self,
+        gid: UUID,
+        updates: dict[str, Any],
+        grade: int | None = None,
+        region: str | None = None,
+        pii_cipher: Any = None,
+    ) -> bool:
+        """Update in-memory subject PII fields, grade, and region."""
+        subj = self.subjects.get(gid)
+        if subj is None:
+            return False
+        if grade is not None:
+            subj["grade"] = grade
+        if region is not None:
+            subj["region"] = region
+        for k, v in updates.items():
+            if v is not None:
+                subj[k] = str(v).strip()
+        return True
+
+    async def get_camp_plusnik(self, event_id: UUID) -> dict[str, Any]:
+        """Return in-memory olympiad plusnik sheets and marks for a camp event."""
+        ev = self.events.get(event_id) or {}
+        pl = (ev.get("config_json") or {}).get("plusnik")
+        if not isinstance(pl, dict):
+            return {"sheets": [], "marks": {}}
+        return {"sheets": list(pl.get("sheets") or []), "marks": dict(pl.get("marks") or {})}
+
+    async def create_camp_plusnik_sheet(
+        self,
+        event_id: UUID,
+        title: str,
+        problems_count: int = 6,
+        group_name: str = "",
+        problem_labels: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Create a new in-memory problem sheet inside the camp plusnik."""
+        ev = self.events[event_id]
+        cfg = ev.setdefault("config_json", {})
+        pl = cfg.setdefault("plusnik", {"sheets": [], "marks": {}})
+        sid = f"sh_{uuid4().hex[:8]}"
+        probs = (
+            [str(x).strip() for x in problem_labels if str(x).strip()]
+            if problem_labels
+            else [str(i) for i in range(1, max(1, min(30, int(problems_count))) + 1)]
+        )
+        sheet = {
+            "sheet_id": sid,
+            "title": title.strip() or "Листок",
+            "group_name": group_name.strip(),
+            "problems": probs,
+        }
+        pl.setdefault("sheets", []).append(sheet)
+        pl.setdefault("marks", {})[sid] = {}
+        return sheet
+
+    async def set_camp_plusnik_mark(
+        self,
+        event_id: UUID,
+        sheet_id: str,
+        local_id: str,
+        problem: str,
+        mark: str,
+        graded_by: str,
+    ) -> dict[str, Any]:
+        """Record an in-memory plusnik mark and sync sheet total to core.facts."""
+        ev = self.events[event_id]
+        cfg = ev.setdefault("config_json", {})
+        pl = cfg.setdefault("plusnik", {"sheets": [], "marks": {}})
+        clean_mark = mark.strip()
+        if clean_mark not in PLUSNIK_WEIGHTS:
+            clean_mark = ""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        sheet_title = sheet_id
+        for sh in pl.get("sheets") or []:
+            if sh.get("sheet_id") == sheet_id:
+                sheet_title = str(sh.get("title") or sheet_id)
+                break
+        sheet_marks = pl.setdefault("marks", {}).setdefault(sheet_id, {})
+        stu_marks = sheet_marks.setdefault(local_id, {})
+        if clean_mark:
+            stu_marks[problem] = {"mark": clean_mark, "by": graded_by, "at": now_iso}
+        else:
+            stu_marks.pop(problem, None)
+        total = round(sum(PLUSNIK_WEIGHTS.get(str(v.get("mark", "")), 0.0) for v in stu_marks.values()), 2)
+        gid_val = self.id_map.get((event_id, local_id))
+        if gid_val is not None:
+            await self.write_fact(
+                gid=gid_val,
+                event_id=event_id,
+                field_key=f"mod.camp_plusnik.{sheet_id}",
+                value=total,
+                idempotency_key=f"plusnik-{event_id}-{sheet_id}-{local_id}-{total}-{now_iso}",
+                created_by=f"staff:{graded_by}",
+            )
+        return {"mark": clean_mark, "total": total, "sheet_title": sheet_title}
 
     async def get_camp_sheet(self, event_id: UUID, pii_cipher: Any = None) -> dict[str, Any]:
         """Return camp spreadsheet columns and participant rows with cell values."""

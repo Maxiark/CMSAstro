@@ -1,0 +1,87 @@
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+    <h2 style="margin:0;">Олимпиадный плюсник</h2>
+    <a class="btn btn--sm" href="/admin/camps/{{ event.event_id }}/sheet">Открыть общую ведомость →</a>
+  </div>
+
+  <form method="post" action="/admin/camps/{{ event.event_id }}/plusnik/create-sheet" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;padding:10px;background:#f8fafc;border:1px solid var(--border);border-radius:8px;align-items:center;">
+    <input type="text" name="title" placeholder="Название листка (напр. Листок 1: Небесная механика)" required style="min-width:260px;flex:1;">
+    <input type="number" name="problems_count" value="6" min="1" max="20" style="width:90px;" title="Количество задач">
+    <select name="group_name" style="width:160px;">
+      <option value="">Для всех групп</option>
+      {% for gn in group_names %}<option value="{{ gn }}">{{ gn }}</option>{% endfor %}
+    </select>
+    <button type="submit" class="btn btn--primary btn--sm">+ Создать листок</button>
+  </form>
+
+  {% if plusnik_sheets %}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
+      {% for sh in plusnik_sheets %}
+        <a class="btn btn--sm {% if active_sheet and sh.sheet_id == active_sheet.sheet_id %}btn--primary{% endif %}"
+           href="/admin/camps/{{ event.event_id }}?tab=grades&sheet_id={{ sh.sheet_id }}{% if group_filter %}&group_filter={{ group_filter }}{% endif %}">
+          {{ sh.title }}
+        </a>
+      {% endfor %}
+      {% if group_names %}
+        <span style="margin-left:auto;font-size:12.5px;color:var(--muted);">Фильтр группы:</span>
+        <a class="btn btn--sm {% if not group_filter %}btn--primary{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=grades&sheet_id={{ active_sheet.sheet_id }}">Все</a>
+        {% for gn in group_names %}
+          <a class="btn btn--sm {% if group_filter == gn %}btn--primary{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=grades&sheet_id={{ active_sheet.sheet_id }}&group_filter={{ gn }}">{{ gn }}</a>
+        {% endfor %}
+      {% endif %}
+    </div>
+
+    {% if active_sheet %}
+      <p style="margin:0 0 8px;font-size:12px;color:var(--muted);">
+        Вес отметок: <strong>+</strong> = 1.0 · <strong>+.</strong> = 0.8 · <strong>±</strong> = 0.5 · <strong>-.</strong> = 0.2 · <strong>-</strong> = 0. Сумма автоматически сохраняется в профиль ученика (<code>core.facts</code>).
+      </p>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Участник</th>
+              <th>Группа</th>
+              {% for pr in active_sheet.problems %}
+                <th style="text-align:center;">№{{ pr }}</th>
+              {% endfor %}
+              <th style="text-align:center;">Сумма</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for a in plusnik_apps %}
+              {% set st_marks = plusnik_marks.get(a.local_id, {}) %}
+              <tr>
+                <td><strong>{{ a.display_label }}</strong></td>
+                <td><span style="font-size:12px;color:var(--muted);">{{ a.study_group or "—" }}</span></td>
+                {% for pr in active_sheet.problems %}
+                  {% set cell = st_marks.get(pr, {}) %}
+                  {% set m_val = cell.get('mark', '') if cell is mapping else '' %}
+                  {% set bg = '#dcfce7' if m_val == '+' else ('#ecfccb' if m_val == '+.' else ('#fef9c3' if m_val == '±' else ('#fee2e2' if m_val in ['-.', '-'] else '#fff'))) %}
+                  <td style="text-align:center;">
+                    <select name="mark"
+                      hx-post="/admin/camps/{{ event.event_id }}/plusnik/mark"
+                      hx-vals='{"sheet_id":"{{ active_sheet.sheet_id }}","local_id":"{{ a.local_id }}","problem":"{{ pr }}"}'
+                      hx-swap="outerHTML"
+                      title="{% if cell is mapping and cell.by %}Проверил: {{ cell.by }}{% endif %}"
+                      style="width:52px;padding:3px;text-align:center;font-weight:700;background:{{ bg }};border-radius:6px;">
+                      {% for opt in ['', '+', '+.', '±', '-.', '-'] %}
+                        <option value="{{ opt }}" {% if opt == m_val %}selected{% endif %}>{{ opt or '·' }}</option>
+                      {% endfor %}
+                    </select>
+                  </td>
+                {% endfor %}
+                <td style="text-align:center;">
+                  <span id="pl-total-{{ a.local_id }}" style="font-weight:700;">{{ plusnik_totals.get(a.local_id, 0.0) }}</span>
+                </td>
+              </tr>
+            {% else %}
+              <tr><td colspan="{{ active_sheet.problems|length + 3 }}" style="color:var(--muted);">В выбранной группе нет участников.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% endif %}
+  {% else %}
+    <p style="margin:0;color:var(--muted);font-size:13px;">Создайте первый листок задач выше, чтобы начать выставлять плюсы.</p>
+  {% endif %}
+</div>
