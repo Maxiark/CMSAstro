@@ -1,27 +1,32 @@
+{% set _cp = camp_perms if camp_perms is defined else {} %}
+{% set can_view_scans = _cp.get('docs_scans', 'edit') in ('view', 'edit') %}
+{% set can_mark_orig = (_cp.get('docs_originals', 'edit') == 'edit') %}
 <div class="card">
-  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px;">
     <div>
-      <h2 style="margin:0;">Матрица документов и модерация</h2>
-      <p style="margin:3px 0 0;font-size:12.5px;color:var(--muted);">
-        Зелёная галочка «✓» — документ загружен (нажмите для просмотра). Список обязательных документов настраивается в <a href="/admin/camps/{{ event.event_id }}?tab=form">Конструкторе анкеты</a>.
+      <h2 style="margin:0;">Документы и анкеты участников</h2>
+      <p class="muted" style="font-size:12.5px;margin:2px 0 0;">
+        Кликайте по <b>○ Ориг.</b> для мгновенной отметки очной сдачи бумажного документа.
+        {% if not can_view_scans %}Просмотр сканов ограничен правами доступа.{% endif %}
       </p>
     </div>
-    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
       <span class="badge b-warn">На проверке: {{ counts.DOCS_UPLOADED }}</span>
       <span class="badge b-ok">Подтверждено: {{ counts.CONFIRMED + counts.CHECKED_IN }}</span>
+      <a href="/admin/camps/{{ event.event_id }}?tab=form" class="btn btn-outline btn-sm">📝 Настроить анкету и документы</a>
     </div>
   </div>
 
-  <div style="overflow-x:auto;">
+  <div class="table-wrap" style="overflow-x:auto;">
     <table>
       <thead>
         <tr>
-          <th style="position:sticky;left:0;background:var(--soft);z-index:2;min-width:190px;">Участник</th>
+          <th style="min-width:185px;">Участник</th>
           <th>Статус</th>
-          {% for doc_spec in form_config.documents %}
+          {% for d in form_config.documents %}
             <th style="text-align:center;min-width:105px;font-size:12px;">
-              {{ doc_spec.label }}
-              {% if doc_spec.required %}<span style="color:var(--red);">*</span>{% endif %}
+              {{ d.label }}{% if d.required %}<span style="color:var(--red);">*</span>{% endif %}
+              {% if d.require_original %}<div style="font-size:10px;color:#b45309;font-weight:700;">треб. оригинал</div>{% endif %}
             </th>
           {% endfor %}
           <th>Анкета</th>
@@ -31,103 +36,125 @@
       <tbody>
         {% set known_doc_keys = form_config.documents | map(attribute='key') | list %}
         {% for a in apps %}
-          {% set docs_map = a.docs or {} %}
-          <tr>
-            <td style="position:sticky;left:0;background:#fff;z-index:1;">
-              <a href="/admin/camps/{{ event.event_id }}/student/{{ a.local_id }}" style="font-weight:600;text-decoration:none;color:var(--ink);">
-                {{ a.display_label }}
-              </a>
-              <div style="font-size:11px;color:var(--muted);">
-                {{ a.grade or "—" }} кл.{% if a.study_group %} · {{ a.study_group }}{% endif %}
+        {% set docs_map = a.docs or {} %}
+        {% set stu_orig = (doc_originals if doc_originals is defined else {}).get(a.local_id, {}) %}
+        <tr>
+          <td>
+            <a href="/admin/camps/{{ event.event_id }}/student/{{ a.local_id }}?back=/admin/camps/{{ event.event_id }}?tab=docs" style="font-weight:600;text-decoration:none;color:var(--ink);">
+              {{ a.full_name or a.display_label or a.login }}
+            </a>
+            <div style="font-size:11px;color:var(--muted);">
+              {{ a.grade or "—" }} кл.{% if a.study_group %} · {{ a.study_group }}{% endif %}
+            </div>
+          </td>
+          <td>
+            {% if a.status in ('CHECKED_IN', 'CONFIRMED') %}<span class="badge b-ok">{{ a.status }}</span>
+            {% elif a.status == 'DOCS_UPLOADED' %}<span class="badge b-warn">{{ a.status }}</span>
+            {% elif a.status == 'DOCS_REJECTED' %}<span class="badge b-red">{{ a.status }}</span>
+            {% else %}<span class="badge b-core">{{ a.status }}</span>{% endif %}
+            {% if a.total_score %}
+              <div style="font-size:11px;color:var(--muted);margin-top:2px;">Балл: <strong>{{ a.total_score }}</strong></div>
+            {% endif %}
+            {% if a.moderator_comment %}
+              <div style="font-size:11px;color:var(--muted);margin-top:2px;max-width:190px;">{{ a.moderator_comment }}</div>
+            {% endif %}
+          </td>
+          {% for d in form_config.documents %}
+            {% set dval = docs_map.get(d.key) %}
+            {% set fid = dval.file_id if (dval is mapping and dval.file_id) else (dval if dval is string else '') %}
+            {% set orig_rec = (stu_orig.get(d.key) or {}).get('received', False) %}
+            <td style="text-align:center;vertical-align:middle;">
+              <div style="display:flex;flex-direction:column;align-items:center;gap:4px;">
+                {% if fid %}
+                  {% if can_view_scans %}
+                    <a href="/admin/camps/{{ event.event_id }}/files/{{ fid }}" target="_blank" style="color:#16a34a;font-weight:700;text-decoration:none;font-size:12px;" title="Открыть загруженный скан">✓ Скан</a>
+                  {% else %}
+                    <span style="color:#16a34a;font-weight:700;font-size:12px;">✓ Загружен</span>
+                  {% endif %}
+                {% else %}
+                  <span class="muted" style="font-size:11.5px;">—</span>
+                {% endif %}
+
+                {% if can_mark_orig %}
+                  <button type="button"
+                          hx-post="/admin/camps/{{ event.event_id }}/docs/toggle-original"
+                          hx-vals='{"local_id": "{{ a.local_id }}", "doc_key": "{{ d.key }}", "received": "{% if orig_rec %}0{% else %}1{% endif %}"}'
+                          hx-swap="outerHTML"
+                          title="Нажмите, чтобы отметить/снять очную сдачу оригинала"
+                          style="padding:2px 6px;font-size:11px;border:1px solid #cbd5e1;border-radius:6px;background:{% if orig_rec %}#16a34a{% else %}#f1f5f9{% endif %};color:{% if orig_rec %}#fff{% else %}#64748b{% endif %};font-weight:700;cursor:pointer;">
+                    {% if orig_rec %}✓ Ориг.{% else %}○ Ориг.{% endif %}
+                  </button>
+                {% else %}
+                  <span style="font-size:11px;color:{% if orig_rec %}#16a34a{% else %}#94a3b8{% endif %};">{% if orig_rec %}✓ Ориг.{% else %}○{% endif %}</span>
+                {% endif %}
               </div>
             </td>
-            <td>
-              {% if a.status == 'CHECKED_IN' %}<span class="badge b-ok">CHECKED_IN</span>
-              {% elif a.status == 'CONFIRMED' %}<span class="badge b-ok">CONFIRMED</span>
-              {% elif a.status == 'DOCS_UPLOADED' %}<span class="badge b-warn">DOCS_UPLOADED</span>
-              {% elif a.status == 'DOCS_REJECTED' %}<span class="badge b-red">DOCS_REJECTED</span>
-              {% else %}<span class="badge b-core">{{ a.status }}</span>{% endif %}
-              {% if a.total_score %}
-                <div style="font-size:11px;color:var(--muted);margin-top:2px;">Балл: <strong>{{ a.total_score }}</strong></div>
-              {% endif %}
-              {% if a.moderator_comment %}
-                <div style="font-size:11px;color:var(--muted);margin-top:2px;max-width:190px;">{{ a.moderator_comment }}</div>
-              {% endif %}
-            </td>
-            {% for doc_spec in form_config.documents %}
-              {% set dval = docs_map.get(doc_spec.key) %}
-              {% set fid = dval.file_id if (dval is mapping and dval.file_id) else (dval if dval is string else '') %}
-              <td style="text-align:center;">
-                {% if fid %}
-                  <a href="/admin/camps/{{ event.event_id }}/files/{{ fid }}" target="_blank"
-                     title="Открыть: {{ doc_spec.label }}"
-                     style="display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:7px;background:#dcfce7;color:#166534;font-weight:800;text-decoration:none;border:1px solid #86efac;">✓</a>
-                {% else %}
-                  <span style="color:#cbd5e1;font-weight:700;">—</span>
-                {% endif %}
-              </td>
-            {% endfor %}
-            <td style="font-size:12px;max-width:240px;">
-              {% if a.questionnaire %}
-                {% for qk, qv in a.questionnaire.items() %}
-                  {% if qv %}<span style="display:inline-block;margin-right:6px;"><strong>{{ qk }}:</strong> {{ qv }}</span>{% endif %}
-                {% endfor %}
-              {% else %}
-                <span style="color:var(--muted);">—</span>
-              {% endif %}
-              {% for dk, dv in docs_map.items() %}
-                {% if dk not in known_doc_keys %}
-                  {% set efid = dv.file_id if (dv is mapping and dv.file_id) else (dv if dv is string else '') %}
-                  {% if efid %}
+          {% endfor %}
+          <td style="font-size:12px;max-width:220px;">
+            {% if a.questionnaire %}
+              {% for qk, qv in a.questionnaire.items() %}
+                {% if qv %}<span style="display:inline-block;margin-right:6px;"><strong>{{ qk }}:</strong> {{ qv }}</span>{% endif %}
+              {% endfor %}
+            {% else %}
+              <span class="muted">—</span>
+            {% endif %}
+            {% for dk, dv in docs_map.items() %}
+              {% if dk not in known_doc_keys %}
+                {% set efid = dv.file_id if (dv is mapping and dv.file_id) else (dv if dv is string else '') %}
+                {% if efid %}
+                  {% if can_view_scans %}
                     <div><a href="/admin/camps/{{ event.event_id }}/files/{{ efid }}" target="_blank" style="font-size:11.5px;">📎 {{ dk }}</a></div>
+                  {% else %}
+                    <div style="font-size:11.5px;color:#16a34a;">📎 {{ dk }} (загружен)</div>
                   {% endif %}
                 {% endif %}
-              {% endfor %}
-            </td>
-            <td style="white-space:nowrap;">
-              <details style="position:relative;display:inline-block;">
-                <summary class="btn btn--sm" style="list-style:none;cursor:pointer;">Действия ▾</summary>
-                <div style="position:absolute;right:0;top:115%;z-index:35;background:#fff;border:1px solid var(--border);border-radius:10px;box-shadow:0 8px 24px rgba(15,23,42,.14);padding:10px;min-width:240px;display:flex;flex-direction:column;gap:8px;white-space:normal;">
-                  <a class="btn btn--sm" style="text-align:center;" href="/admin/camps/{{ event.event_id }}/student/{{ a.local_id }}">Открыть досье ученика</a>
-                  <form method="post" action="/admin/camps/{{ event.event_id }}/moderate" style="margin:0;">
-                    <input type="hidden" name="local_id" value="{{ a.local_id }}">
-                    <input type="hidden" name="decision" value="approve">
-                    <input type="hidden" name="comment" value="">
-                    <button type="submit" class="btn btn--sm btn--primary" style="width:100%;">Одобрить документы</button>
-                  </form>
-                  <form method="post" action="/admin/camps/{{ event.event_id }}/moderate" style="display:flex;gap:4px;margin:0;">
-                    <input type="hidden" name="local_id" value="{{ a.local_id }}">
-                    <input type="hidden" name="decision" value="reject">
-                    <input type="text" name="comment" placeholder="Замечание..." style="padding:4px 6px;font-size:12px;flex:1;">
-                    <button type="submit" class="btn btn--sm btn--danger">Отклонить</button>
-                  </form>
-                  <div style="border-top:1px solid var(--border);padding-top:6px;display:flex;flex-direction:column;gap:6px;">
-                    {% if a.status != 'CHECKED_IN' %}
-                      <form method="post" action="/admin/camps/{{ event.event_id }}/operational-status" style="margin:0;">
-                        <input type="hidden" name="local_id" value="{{ a.local_id }}">
-                        <input type="hidden" name="status_val" value="CHECKED_IN">
-                        <button type="submit" class="btn btn--sm" style="width:100%;">Отметить: Заехал</button>
-                      </form>
-                    {% endif %}
-                    {% if a.status != 'DEPARTED' %}
-                      <form method="post" action="/admin/camps/{{ event.event_id }}/operational-status" style="display:flex;gap:4px;margin:0;">
-                        <input type="hidden" name="local_id" value="{{ a.local_id }}">
-                        <input type="hidden" name="status_val" value="DEPARTED">
-                        <input type="text" name="comment" placeholder="Причина отъезда..." style="padding:4px 6px;font-size:12px;flex:1;">
-                        <button type="submit" class="btn btn--sm btn--danger">Уехал</button>
-                      </form>
-                    {% endif %}
-                  </div>
+              {% endif %}
+            {% endfor %}
+          </td>
+          <td style="white-space:nowrap;">
+            <details style="position:relative;display:inline-block;">
+              <summary class="btn btn--sm" style="list-style:none;cursor:pointer;">Действия ▾</summary>
+              <div style="position:absolute;right:0;top:115%;z-index:35;background:#fff;border:1px solid var(--border);border-radius:10px;box-shadow:0 8px 24px rgba(15,23,42,.14);padding:10px;min-width:240px;display:flex;flex-direction:column;gap:8px;white-space:normal;">
+                <a class="btn btn--sm" style="text-align:center;" href="/admin/camps/{{ event.event_id }}/student/{{ a.local_id }}?back=/admin/camps/{{ event.event_id }}?tab=docs">Открыть досье ученика</a>
+                <form method="post" action="/admin/camps/{{ event.event_id }}/moderate" style="margin:0;">
+                  <input type="hidden" name="local_id" value="{{ a.local_id }}">
+                  <input type="hidden" name="decision" value="approve">
+                  <input type="hidden" name="comment" value="">
+                  <button type="submit" class="btn btn--sm btn--primary" style="width:100%;">Одобрить документы</button>
+                </form>
+                <form method="post" action="/admin/camps/{{ event.event_id }}/moderate" style="display:flex;gap:4px;margin:0;">
+                  <input type="hidden" name="local_id" value="{{ a.local_id }}">
+                  <input type="hidden" name="decision" value="reject">
+                  <input type="text" name="comment" placeholder="Замечание..." style="padding:4px 6px;font-size:12px;flex:1;">
+                  <button type="submit" class="btn btn--sm btn--danger">Отклонить</button>
+                </form>
+                <div style="border-top:1px solid var(--border);padding-top:6px;display:flex;flex-direction:column;gap:6px;">
+                  {% if a.status != 'CHECKED_IN' %}
+                    <form method="post" action="/admin/camps/{{ event.event_id }}/operational-status" style="margin:0;">
+                      <input type="hidden" name="local_id" value="{{ a.local_id }}">
+                      <input type="hidden" name="status_val" value="CHECKED_IN">
+                      <button type="submit" class="btn btn--sm" style="width:100%;">Отметить: Заехал</button>
+                    </form>
+                  {% endif %}
+                  {% if a.status != 'DEPARTED' %}
+                    <form method="post" action="/admin/camps/{{ event.event_id }}/operational-status" style="display:flex;gap:4px;margin:0;">
+                      <input type="hidden" name="local_id" value="{{ a.local_id }}">
+                      <input type="hidden" name="status_val" value="DEPARTED">
+                      <input type="text" name="comment" placeholder="Причина отъезда..." style="padding:4px 6px;font-size:12px;flex:1;">
+                      <button type="submit" class="btn btn--sm btn--danger">Уехал</button>
+                    </form>
+                  {% endif %}
                 </div>
-              </details>
-            </td>
-          </tr>
+              </div>
+            </details>
+          </td>
+        </tr>
         {% else %}
-          <tr>
-            <td colspan="{{ form_config.documents|length + 4 }}" style="color:var(--muted);">
-              Участников пока нет. Откройте <a href="/admin/camps/{{ event.event_id }}?tab=selection">Набор и приглашения</a>.
-            </td>
-          </tr>
+        <tr>
+          <td colspan="{{ form_config.documents|length + 4 }}" class="muted" style="text-align:center;">
+            Участников пока нет. Откройте <a href="/admin/camps/{{ event.event_id }}?tab=selection">Отбор и рассылка</a>.
+          </td>
+        </tr>
         {% endfor %}
       </tbody>
     </table>
@@ -137,7 +164,7 @@
 {% if rating_metrics %}
 <div class="card" style="padding:12px 16px;">
   <details>
-    <summary style="cursor:pointer;font-weight:600;font-size:13.5px;color:var(--muted);">Быстрый авто-отбор по рейтингу / пробнику (подробнее в разделе «Набор и приглашения»)</summary>
+    <summary style="cursor:pointer;font-weight:600;font-size:13.5px;color:var(--muted);">Быстрый авто-отбор по рейтингу / пробнику (подробнее в разделе «Отбор и рассылка»)</summary>
     <form hx-post="/admin/camps/{{ event.event_id }}/select-rating/preview" hx-target="#docs-quick-preview" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px;">
       <select name="metric_key" required>
         {% for rm in rating_metrics %}

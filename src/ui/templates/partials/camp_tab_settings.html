@@ -1,65 +1,154 @@
 <div class="card">
-  <h2 style="margin-bottom:8px;">Даты сборов и памятка участника</h2>
-  <p style="margin:0 0 12px;font-size:12.5px;color:var(--muted);">
-    Указанные даты начала и окончания автоматически синхронизируются с календарём мероприятий на главной странице и графиком «Питание и явка».
-  </p>
-  <form method="post" action="/admin/camps/{{ event.event_id }}/info" style="display:flex;flex-direction:column;gap:10px;margin-bottom:20px;">
-    <div class="grid-2">
-      <label style="font-size:12.5px;display:flex;flex-direction:column;gap:4px;">
-        <strong>Дата начала (для календаря и явки)</strong>
-        <input type="date" name="start_date" value="{{ event_info.start_date or event.start_date or '' }}">
-      </label>
-      <label style="font-size:12.5px;display:flex;flex-direction:column;gap:4px;">
-        <strong>Дата окончания</strong>
-        <input type="date" name="end_date" value="{{ event_info.end_date or event.end_date or '' }}">
-      </label>
+  <h2 style="margin:0 0 8px;">Даты, база и общая информация</h2>
+  <form method="post" action="/admin/camps/{{ event.event_id }}/info" style="display:grid;grid-template-columns:repeat(auto-fit, minmax(210px, 1fr));gap:10px;">
+    <div>
+      <label class="muted" style="font-size:12px;">Дата начала сборов</label>
+      <input type="date" name="start_date" value="{{ event_info.start_date or '' }}">
     </div>
-    <div class="grid-2">
-      <input type="text" name="dates" value="{{ event_info.dates }}" placeholder="Текстовое описание дат (необязательно)">
-      <input type="text" name="location" value="{{ event_info.location }}" placeholder="Место проведения / адрес базы">
+    <div>
+      <label class="muted" style="font-size:12px;">Дата окончания сборов</label>
+      <input type="date" name="end_date" value="{{ event_info.end_date or '' }}">
     </div>
-    <textarea name="packing_list" rows="3" placeholder="Что взять с собой...">{{ event_info.packing_list }}</textarea>
-    <div class="grid-2">
-      <input type="text" name="contacts" value="{{ event_info.contacts }}" placeholder="Контакты кураторов">
-      <input type="text" name="notes" value="{{ event_info.notes }}" placeholder="Дополнительные заметки">
+    <div>
+      <label class="muted" style="font-size:12px;">Место проведения / база</label>
+      <input type="text" name="location" value="{{ event_info.location or '' }}" placeholder="Напр. База МФТИ / Сириус">
     </div>
-    <div><button type="submit" class="btn btn--primary btn--sm">Сохранить настройки и памятку</button></div>
+    <div>
+      <label class="muted" style="font-size:12px;">Контакт организатора</label>
+      <input type="text" name="contact" value="{{ event_info.contact or '' }}" placeholder="Telegram / телефон">
+    </div>
+    <div style="grid-column:1 / -1;">
+      <label class="muted" style="font-size:12px;">Памятка для участников</label>
+      <textarea name="memo" rows="2" placeholder="Что взять с собой, время заезда...">{{ event_info.memo or '' }}</textarea>
+    </div>
+    <div style="grid-column:1 / -1;">
+      <button type="submit" class="btn btn-sm">Сохранить настройки</button>
+    </div>
   </form>
-
-  <h3 style="margin:0 0 8px;font-size:15px;">Преподаватели, кураторы и жюри ({{ staff|length }})</h3>
-  {% if is_admin %}
-    <form method="post" action="/admin/camps/{{ event.event_id }}/staff/add" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
-      <select name="user_id" required style="min-width:190px;">
-        {% for u in all_users %}
-          <option value="{{ u.user_id }}">{{ u.login }} ({{ u.global_roles|join(', ') }})</option>
-        {% endfor %}
-      </select>
-      <select name="role_code" required>
-        {% for sr in staff_roles %}<option value="{{ sr }}">{{ sr }}</option>{% endfor %}
-      </select>
-      <button type="submit" class="btn btn--primary btn--sm">Назначить</button>
-    </form>
-  {% endif %}
-  <table>
-    <thead><tr><th>Логин</th><th>Роль</th><th>Действие</th></tr></thead>
-    <tbody>
-      {% for st in staff %}
-        <tr>
-          <td><strong>{{ st.login }}</strong></td>
-          <td><span class="badge b-core">{{ st.role_code }}</span></td>
-          <td>
-            {% if is_admin %}
-              <form method="post" action="/admin/camps/{{ event.event_id }}/staff/remove" style="margin:0;">
-                <input type="hidden" name="user_id" value="{{ st.user_id }}">
-                <input type="hidden" name="role_code" value="{{ st.role_code }}">
-                <button type="submit" class="btn btn--sm btn--danger">Снять</button>
-              </form>
-            {% else %}—{% endif %}
-          </td>
-        </tr>
-      {% else %}
-        <tr><td colspan="3" style="color:var(--muted);">Сотрудники пока не назначены.</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
 </div>
+
+{% if is_admin %}
+<div class="card">
+  <h2 style="margin:0 0 6px;">Преподаватели, кураторы, вожатые и жюри</h2>
+  <p class="muted" style="font-size:12.5px;margin:0 0 10px;">Поиск показывает только сотрудников и пользователей с нестуденческими ролями (чистые ученики исключены).</p>
+
+  {% if staff %}
+  <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;">
+    {% for s in staff %}
+    <div style="display:inline-flex;align-items:center;gap:6px;padding:4px 10px;background:#f1f5f9;border-radius:999px;font-size:12.5px;">
+      <strong>{{ s.login }}</strong>
+      <span class="badge b-info" style="font-size:10.5px;">{{ s.role_code }}</span>
+      <form method="post" action="/admin/camps/{{ event.event_id }}/staff/remove" style="margin:0;display:inline;">
+        <input type="hidden" name="user_id" value="{{ s.user_id }}">
+        <input type="hidden" name="role_code" value="{{ s.role_code }}">
+        <button type="submit" style="border:none;background:none;color:#b91c1c;cursor:pointer;font-weight:700;" title="Снять роль">×</button>
+      </form>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  <form method="post" action="/admin/camps/{{ event.event_id }}/staff/add" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px;">
+    <div style="display:grid;grid-template-columns:1.5fr 1fr auto;gap:8px;align-items:center;margin-bottom:8px;">
+      <input type="text" name="q" placeholder="Поиск сотрудника по логину или роли..."
+             hx-get="/admin/camps/{{ event.event_id }}/staff/search"
+             hx-trigger="keyup changed delay:200ms"
+             hx-target="#staffSearchBox">
+      <select name="role_code">
+        <option value="CAMP_CURATOR">Куратор сборов (CURATOR)</option>
+        <option value="TEAM_LEADER">Вожатый / руководитель (COUNSELOR)</option>
+        <option value="TEACHER">Педагог (TEACHER)</option>
+        <option value="JURY">Жюри (JURY)</option>
+        <option value="EVENT_ORGANIZER">Организатор</option>
+      </select>
+      <button type="submit" class="btn btn-sm">+ Назначить</button>
+    </div>
+    <div id="staffSearchBox" style="max-height:170px;overflow-y:auto;background:#fff;border:1px solid #e2e8f0;border-radius:8px;">
+      {% for u in staff_candidates %}
+        <label style="display:flex;align-items:center;gap:8px;padding:5px 8px;border-bottom:1px solid #f1f5f9;cursor:pointer;font-size:13px;">
+          <input type="radio" name="user_id" value="{{ u.user_id }}" required>
+          <strong>{{ u.login }}</strong>
+          <span class="muted" style="font-size:11.5px;">({{ (u.global_roles or [u.role])|join(', ') }})</span>
+        </label>
+      {% else %}
+        <div class="muted" style="font-size:12px;padding:8px;">Нет подходящих сотрудников (чистые ученики скрыты).</div>
+      {% endfor %}
+    </div>
+  </form>
+</div>
+
+<div class="card">
+  <h2 style="margin:0 0 6px;">Права доступа к разделам сборов</h2>
+  <p class="muted" style="font-size:12.5px;margin:0 0 10px;">Администратор всегда имеет полный доступ. Для остальных ролей права настраиваются гибко.</p>
+  <form method="post" action="/admin/camps/{{ event.event_id }}/permissions">
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Раздел сборов</th>
+            <th>Куратор</th>
+            <th>Вожатый</th>
+            <th>Педагог</th>
+            <th>Жюри</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% set sec_labels = {
+            'plusnik': 'Плюсник / Задачи',
+            'summary': 'Сводная ведомость',
+            'schedule': 'Расписание',
+            'housing': 'Расселение',
+            'groups': 'Учебные группы',
+            'headcount': 'Явка и Питание',
+            'docs_scans': 'Просмотр сканов документов',
+            'docs_originals': 'Отметка сдачи оригиналов',
+            'announcements': 'Объявления',
+            'forms': 'Конструктор анкет'
+          } %}
+          {% for sec, lbl in sec_labels.items() %}
+          {% set rmap = camp_perms_matrix.get(sec, {}) %}
+          <tr>
+            <td><strong>{{ lbl }}</strong></td>
+            {% for role in ['CURATOR', 'COUNSELOR', 'TEACHER', 'JURY'] %}
+              {% set cur = rmap.get(role, 'none') %}
+              <td>
+                <select name="perm_{{ sec }}_{{ role }}" style="padding:4px 6px;font-size:12px;">
+                  <option value="none" {% if cur == 'none' %}selected{% endif %}>Скрыто</option>
+                  <option value="view" {% if cur == 'view' %}selected{% endif %}>Просмотр</option>
+                  <option value="edit" {% if cur == 'edit' %}selected{% endif %}>Редактирование</option>
+                </select>
+              </td>
+            {% endfor %}
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div style="margin-top:10px;">
+      <button type="submit" class="btn btn-sm">Сохранить матрицу прав</button>
+    </div>
+  </form>
+</div>
+
+<div class="card">
+  <h2 style="margin:0 0 6px;">Анонимная ссылка для базы (Питание и Расселение)</h2>
+  <p class="muted" style="font-size:12.5px;margin:0 0 10px;">Позволяет столовой и администрации базы видеть сводку питания по дням и заполненность комнат без входа в систему и без доступа к личным документам.</p>
+  {% if base_share_token %}
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
+      <input type="text" readonly value="/public/camp/{{ base_share_token }}/base-view" style="max-width:420px;font-family:monospace;font-size:12px;" onclick="this.select()">
+      <a href="/public/camp/{{ base_share_token }}/base-view" target="_blank" class="btn btn-outline btn-sm">Открыть просмотр ↗</a>
+    </div>
+  {% endif %}
+  <div style="display:flex;gap:8px;">
+    <form method="post" action="/admin/camps/{{ event.event_id }}/base-token" style="margin:0;">
+      <button type="submit" class="btn btn-sm">{% if base_share_token %}Перевыпустить ссылку{% else %}Создать ссылку для базы{% endif %}</button>
+    </form>
+    {% if base_share_token %}
+    <form method="post" action="/admin/camps/{{ event.event_id }}/base-token" style="margin:0;">
+      <input type="hidden" name="disable" value="1">
+      <button type="submit" class="btn btn-outline btn-sm" style="color:#b91c1c;">Отключить ссылку</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+{% endif %}

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{{ event.title }} — Сводка для базы (Питание и Расселение)</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background:#f8fafc; color:#0f172a; margin:0; padding:20px; }
+    .wrap { max-width:960px; margin:0 auto; }
+    .card { background:#fff; border:1px solid #e2e8f0; border-radius:12px; padding:18px; margin-bottom:16px; }
+    table { width:100%; border-collapse:collapse; font-size:13.5px; }
+    th, td { border-bottom:1px solid #e2e8f0; padding:8px 10px; text-align:left; }
+    th { background:#f1f5f9; font-size:12px; color:#475569; }
+    .muted { color:#64748b; font-size:12.5px; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1 style="margin:0 0 4px;font-size:22px;">{{ event.title }} — Сводка для базы</h1>
+    <div class="muted">Анонимный просмотр (только чтение): прогноз питания по дням и заполненность комнат.</div>
+  </div>
+
+  <div class="card">
+    <h2 style="margin:0 0 10px;font-size:17px;">Питание по дням (чел.)</h2>
+    <div style="overflow-x:auto;">
+      <table>
+        <thead>
+          <tr>
+            <th>Дата</th>
+            <th>Завтрак (всего)</th>
+            <th>Обед (всего)</th>
+            <th>Ужин (всего)</th>
+            <th>Дети (З / О / У)</th>
+            <th>Штаб (З / О / У)</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for fc in hc.forecast %}
+          <tr>
+            <td><strong>{{ fc.date }}</strong></td>
+            <td><strong>{{ fc.total_breakfast }}</strong></td>
+            <td><strong>{{ fc.total_lunch }}</strong></td>
+            <td><strong>{{ fc.total_dinner }}</strong></td>
+            <td class="muted">{{ fc.students_breakfast }} / {{ fc.students_lunch }} / {{ fc.students_dinner }}</td>
+            <td class="muted">{{ fc.staff_breakfast }} / {{ fc.staff_lunch }} / {{ fc.staff_dinner }}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="6" class="muted">Даты ещё не заданы.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2 style="margin:0 0 10px;font-size:17px;">Заполненность комнат</h2>
+    {% if rooms_sorted %}
+    <div style="display:grid;grid-template-columns:repeat(auto-fill, minmax(150px, 1fr));gap:10px;">
+      {% for room_no, cnt in rooms_sorted %}
+      <div style="border:1px solid #e2e8f0;border-radius:8px;padding:10px;background:#f8fafc;">
+        <strong>Комната {{ room_no }}</strong>
+        <div class="muted" style="margin-top:4px;">{{ cnt }} чел.</div>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+      <div class="muted">Комнаты ещё не распределены.</div>
+    {% endif %}
+  </div>
+</div>
+</body>
+</html>

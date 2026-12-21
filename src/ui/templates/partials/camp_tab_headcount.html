@@ -1,133 +1,305 @@
 <div class="card">
-  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
+  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
     <div>
-      <h2 style="margin:0;">Питание и посуточная явка</h2>
-      <p style="margin:3px 0 0;font-size:12.5px;color:var(--muted);">
-        Нажмите на любой день (зелёный «✓» — на базе, красный «×» — отсутствует), чтобы отметить отъезд и повторный заезд. Изменения сохраняются мгновенно и сразу пересчитывают питание.
+      <h2 style="margin:0;">Явка и Питание</h2>
+      <p class="muted" style="font-size:12.5px;margin:2px 0 0;">
+        Дети: выезды, заезды и плановые отъезды фиксируются через действия в первой колонке и пишутся в журнал.
+        Преподаватели: можно отмечать мгновенно кликом по дням (с выбором позиции относительно приёма пищи).
       </p>
     </div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-      <a class="btn btn--sm" href="/admin/camps/{{ event.event_id }}/headcount/export.csv">Экспорт прогноза CSV</a>
-      <a class="btn btn--sm" href="/admin/camps/{{ event.event_id }}/headcount">Открыть отдельно ↗</a>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <a href="/admin/camps/{{ event.event_id }}/headcount/export.csv" class="btn btn-outline btn-sm">⬇ CSV питания</a>
     </div>
   </div>
 
-  <form method="post" action="/admin/camps/{{ event.event_id }}/headcount/dates" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px;padding:10px;background:var(--soft);border:1px solid var(--border);border-radius:10px;">
-    <span style="font-size:12.5px;font-weight:600;">Период смены:</span>
-    <input type="date" name="start_date" value="{{ hc.dates.start_date }}" required>
-    <span>—</span>
-    <input type="date" name="end_date" value="{{ hc.dates.end_date }}" required>
-    <button type="submit" class="btn btn--sm btn--primary">Обновить даты</button>
-    <span style="margin-left:auto;font-size:12.5px;">Сейчас на базе: <strong>{{ hc.now.total }}</strong> (участников: {{ hc.now.students }}, штаб: {{ hc.now.staff }})</span>
-  </form>
-
-  <h3 style="margin:0 0 8px;font-size:14.5px;">Прогноз питания по дням</h3>
-  <div style="overflow-x:auto;margin-bottom:16px;">
+  <!-- Meal forecast summary -->
+  <div class="table-wrap" style="margin-bottom:16px;">
     <table>
       <thead>
         <tr>
-          <th>Приём пищи</th>
-          {% for f in hc.forecast %}
-            <th style="text-align:center;font-size:11.5px;">{{ f.date[8:10] }}.{{ f.date[5:7] }}</th>
+          <th>Дата</th>
+          {% for fc in hc.forecast %}
+            <th style="text-align:center;font-size:11.5px;">{{ fc.date[8:10] }}.{{ fc.date[5:7] }}</th>
           {% endfor %}
         </tr>
       </thead>
       <tbody>
         <tr>
           <td><strong>Завтрак</strong></td>
-          {% for f in hc.forecast %}
-            <td style="text-align:center;font-weight:700;"><span id="hc-meal-b-{{ f.date }}">{{ f.total_breakfast }}</span></td>
+          {% for fc in hc.forecast %}
+            <td style="text-align:center;font-weight:700;"><span id="hc-meal-b-{{ fc.date }}">{{ fc.total_breakfast }}</span></td>
           {% endfor %}
         </tr>
         <tr>
           <td><strong>Обед</strong></td>
-          {% for f in hc.forecast %}
-            <td style="text-align:center;font-weight:700;"><span id="hc-meal-l-{{ f.date }}">{{ f.total_lunch }}</span></td>
+          {% for fc in hc.forecast %}
+            <td style="text-align:center;font-weight:700;"><span id="hc-meal-l-{{ fc.date }}">{{ fc.total_lunch }}</span></td>
           {% endfor %}
         </tr>
         <tr>
           <td><strong>Ужин</strong></td>
-          {% for f in hc.forecast %}
-            <td style="text-align:center;font-weight:700;"><span id="hc-meal-d-{{ f.date }}">{{ f.total_dinner }}</span></td>
+          {% for fc in hc.forecast %}
+            <td style="text-align:center;font-weight:700;"><span id="hc-meal-d-{{ fc.date }}">{{ fc.total_dinner }}</span></td>
           {% endfor %}
         </tr>
       </tbody>
     </table>
   </div>
 
-  <h3 style="margin:0 0 8px;font-size:14.5px;">График присутствия участников ({{ hc.students|length }})</h3>
-  <div style="overflow-x:auto;margin-bottom:16px;">
+  <!-- Children Presence Matrix (actions in first col, read-only cells) -->
+  <h3 style="margin:10px 0 6px;">Участники (логируемые заезды / выезды)</h3>
+  <div class="table-wrap" style="margin-bottom:16px;">
     <table>
       <thead>
         <tr>
-          <th style="position:sticky;left:0;background:var(--soft);z-index:2;min-width:190px;">Участник</th>
-          <th>Питание / аллергии</th>
+          <th style="min-width:250px;">Участник и действия</th>
           {% for d in hc.days %}
             <th style="text-align:center;font-size:11px;min-width:38px;">{{ d[8:10] }}.{{ d[5:7] }}</th>
           {% endfor %}
         </tr>
       </thead>
       <tbody>
-        {% for st in hc.students %}
-          <tr>
-            <td style="position:sticky;left:0;background:#fff;z-index:1;">
-              <strong>{{ st.full_name }}</strong>
-              <span style="color:var(--muted);font-size:11px;">({{ st.grade or "—" }} кл.)</span>
+        {% for s in hc.students %}
+        <tr>
+          <td>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+              <div>
+                <strong>{{ s.full_name }}</strong>
+                {% if s.grade %}<span class="muted" style="font-size:11px;">({{ s.grade }})</span>{% endif %}
+                {% if s.dietary %}<div style="font-size:11px;color:#b45309;">🍽 {{ s.dietary }}</div>{% endif %}
+              </div>
+              <div style="display:flex;gap:4px;">
+                <button type="button" class="btn btn-outline btn-sm" style="padding:2px 6px;font-size:11px;color:#b91c1c;"
+                        onclick="openPresenceModal('student','{{ s.local_id }}','{{ s.full_name|e }}','depart')">Уехал</button>
+                <button type="button" class="btn btn-outline btn-sm" style="padding:2px 6px;font-size:11px;color:#15803d;"
+                        onclick="openPresenceModal('student','{{ s.local_id }}','{{ s.full_name|e }}','arrive')">Заехал</button>
+              </div>
+            </div>
+          </td>
+          {% for d in hc.days %}
+            {% set is_p = s.day_presence.get(d, False) %}
+            {% set meta = s.day_meta.get(d, '') %}
+            <td style="text-align:center;padding:3px;" title="{{ d }}{% if meta %}: {{ meta }}{% else %}: {% if is_p %}на базе{% else %}отсутствует{% endif %}{% endif %}">
+              <span style="display:inline-flex;align-items:center;justify-content:center;width:28px;height:26px;border-radius:6px;font-weight:800;font-size:12px;background:{% if is_p %}#22c55e{% else %}#fca5a5{% endif %};color:{% if is_p %}#fff{% else %}#7f1d1d{% endif %};">
+                {% if is_p %}✓{% else %}×{% endif %}{% if meta %}<sup style="font-size:8px;">•</sup>{% endif %}
+              </span>
             </td>
-            <td style="font-size:12px;">
-              {% if st.dietary %}<span class="badge b-warn">{{ st.dietary }}</span>{% else %}<span style="color:var(--muted);">—</span>{% endif %}
-            </td>
-            {% for d in hc.days %}
-              {% set pres = st.day_presence.get(d, False) %}
-              <td style="text-align:center;padding:3px;">
-                <button type="button"
-                  hx-post="/admin/camps/{{ event.event_id }}/headcount/toggle-day"
-                  hx-vals='{"kind":"student","person_key":"{{ st.local_id }}","day_iso":"{{ d }}","next_present":"{{ "0" if pres else "1" }}"}'
-                  hx-swap="outerHTML"
-                  title="{{ d }}: {{ 'на базе' if pres else 'отсутствует' }} (нажмите для переключения)"
-                  style="width:30px;height:28px;border:none;border-radius:6px;background:{{ '#22c55e' if pres else '#fca5a5' }};color:{{ '#fff' if pres else '#7f1d1d' }};font-weight:800;cursor:pointer;">{{ "✓" if pres else "×" }}</button>
-              </td>
-            {% endfor %}
-          </tr>
+          {% endfor %}
+        </tr>
         {% else %}
-          <tr><td colspan="{{ hc.days|length + 2 }}" style="color:var(--muted);">Участников пока нет.</td></tr>
+        <tr><td colspan="15" class="muted" style="text-align:center;">Нет участников.</td></tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
 
-  {% if hc.staff %}
-  <h3 style="margin:0 0 8px;font-size:14.5px;">Штаб и преподаватели ({{ hc.staff|length }})</h3>
-  <div style="overflow-x:auto;">
+  <!-- Staff Presence Matrix (smart click + meal position popover) -->
+  <h3 style="margin:10px 0 6px;">Преподаватели и штаб (мгновенные отметки с учётом приёма пищи)</h3>
+  <div class="table-wrap" style="margin-bottom:16px;">
     <table>
       <thead>
         <tr>
-          <th style="position:sticky;left:0;background:var(--soft);z-index:2;min-width:190px;">Сотрудник</th>
-          <th>Роль</th>
+          <th style="min-width:220px;">Сотрудник</th>
           {% for d in hc.days %}
             <th style="text-align:center;font-size:11px;min-width:38px;">{{ d[8:10] }}.{{ d[5:7] }}</th>
           {% endfor %}
         </tr>
       </thead>
       <tbody>
-        {% for sf in hc.staff %}
-          <tr>
-            <td style="position:sticky;left:0;background:#fff;z-index:1;"><strong>{{ sf.login }}</strong></td>
-            <td><span class="badge b-core">{{ sf.role_code }}</span></td>
-            {% for d in hc.days %}
-              {% set pres = sf.day_presence.get(d, False) %}
-              <td style="text-align:center;padding:3px;">
-                <button type="button"
-                  hx-post="/admin/camps/{{ event.event_id }}/headcount/toggle-day"
-                  hx-vals='{"kind":"staff","person_key":"{{ sf.user_id }}","day_iso":"{{ d }}","next_present":"{{ "0" if pres else "1" }}"}'
-                  hx-swap="outerHTML"
-                  style="width:30px;height:28px;border:none;border-radius:6px;background:{{ '#22c55e' if pres else '#fca5a5' }};color:{{ '#fff' if pres else '#7f1d1d' }};font-weight:800;cursor:pointer;">{{ "✓" if pres else "×" }}</button>
-              </td>
-            {% endfor %}
-          </tr>
+        {% for st in hc.staff %}
+        <tr>
+          <td>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+              <div><strong>{{ st.login }}</strong> <span class="muted" style="font-size:11px;">({{ st.role_code }})</span></div>
+              <button type="button" class="btn btn-outline btn-sm" style="padding:2px 6px;font-size:11px;"
+                      onclick="openPresenceModal('staff','{{ st.user_id }}','{{ st.login|e }}','depart')">План</button>
+            </div>
+          </td>
+          {% for d in hc.days %}
+            {% set is_p = st.day_presence.get(d, False) %}
+            {% set prev_p = st.day_presence.get(hc.days[loop.index0 - 1], is_p) if loop.index0 > 0 else is_p %}
+            {% set meta = st.day_meta.get(d, '') %}
+            <td style="text-align:center;padding:3px;">
+              <button type="button"
+                      id="st-cell-{{ st.user_id }}-{{ d }}"
+                      data-person="{{ st.user_id }}"
+                      data-day="{{ d }}"
+                      data-pres="{{ '1' if is_p else '0' }}"
+                      data-prev="{{ '1' if prev_p else '0' }}"
+                      onclick="handleStaffDayClick(this, '{{ event.event_id }}')"
+                      title="{{ d }}{% if meta %}: {{ meta }}{% else %}: {% if is_p %}на базе{% else %}отсутствует{% endif %}{% endif %}"
+                      style="width:30px;height:28px;border:none;border-radius:6px;background:{% if is_p %}#22c55e{% else %}#fca5a5{% endif %};color:{% if is_p %}#fff{% else %}#7f1d1d{% endif %};font-weight:800;cursor:pointer;">
+                {% if is_p %}✓{% else %}×{% endif %}{% if meta %}<sup style="font-size:8px;">•</sup>{% endif %}
+              </button>
+            </td>
+          {% endfor %}
+        </tr>
+        {% else %}
+        <tr><td colspan="15" class="muted" style="text-align:center;">Штаб ещё не назначен.</td></tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
+
+  {% if hc.presence_log %}
+  <details open>
+    <summary style="cursor:pointer;font-weight:700;font-size:13.5px;margin-bottom:6px;">Журнал выездов и заездов ({{ hc.presence_log|length }})</summary>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Дата события</th><th>Тип</th><th>Участник / штаб</th><th>Время (питание)</th><th>Возвращение</th><th>Причина</th><th>Отметил</th></tr></thead>
+        <tbody>
+          {% set pos_map = {'before_breakfast':'До завтрака','after_breakfast':'После завтрака','after_lunch':'После обеда','after_dinner':'После ужина'} %}
+          {% for lg in hc.presence_log %}
+          <tr>
+            <td>{{ lg.date }}</td>
+            <td>{% if lg.event_type == 'depart' %}<span class="badge b-err">Уехал</span>{% else %}<span class="badge b-ok">Заехал</span>{% endif %}</td>
+            <td>{{ lg.person_key }}</td>
+            <td>{{ pos_map.get(lg.meal_pos, lg.meal_pos) }}</td>
+            <td>{{ lg.return_date or '—' }}</td>
+            <td class="muted">{{ lg.reason or '—' }}</td>
+            <td class="muted" style="font-size:11.5px;">{{ lg.actor or '—' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
   {% endif %}
 </div>
+
+<!-- Presence Event Modal (Students & Planned Staff) -->
+<dialog id="presenceModal" style="border:none;border-radius:12px;padding:18px;max-width:420px;width:92%;box-shadow:0 20px 50px rgba(15,23,42,.25);">
+  <form method="post" action="/admin/camps/{{ event.event_id }}/headcount/event" style="display:flex;flex-direction:column;gap:10px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <strong id="pmTitle" style="font-size:15px;">Отметка явки</strong>
+      <button type="button" onclick="document.getElementById('presenceModal').close()" style="border:none;background:none;font-size:18px;cursor:pointer;">×</button>
+    </div>
+    <input type="hidden" name="kind" id="pmKind" value="student">
+    <input type="hidden" name="person_key" id="pmPerson" value="">
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+      <div>
+        <label class="muted" style="font-size:11.5px;">Событие</label>
+        <select name="event_type" id="pmType" onchange="document.getElementById('pmReturnWrap').style.display=(this.value==='depart'?'block':'none')">
+          <option value="depart">Уехал / Запланировать выезд</option>
+          <option value="arrive">Заехал / Вернулся</option>
+        </select>
+      </div>
+      <div>
+        <label class="muted" style="font-size:11.5px;">Дата</label>
+        <input type="date" name="day_iso" id="pmDate" value="{{ hc.days[0] if hc.days else '' }}" required>
+      </div>
+    </div>
+    <div>
+      <label class="muted" style="font-size:11.5px;">Относительно приёма пищи</label>
+      <select name="meal_pos" id="pmMealPos">
+        <option value="before_breakfast">До завтрака</option>
+        <option value="after_breakfast">После завтрака</option>
+        <option value="after_lunch">После обеда</option>
+        <option value="after_dinner">После ужина</option>
+      </select>
+    </div>
+    <div id="pmReturnWrap">
+      <label class="muted" style="font-size:11.5px;">Дата возвращения (опционально — если не указана, все следующие дни красные)</label>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:3px;">
+        <input type="date" name="return_date" id="pmReturnDate">
+        <select name="return_meal_pos">
+          <option value="before_breakfast">До завтрака</option>
+          <option value="after_breakfast">После завтрака</option>
+          <option value="after_lunch">После обеда</option>
+          <option value="after_dinner">После ужина</option>
+        </select>
+      </div>
+    </div>
+    <div>
+      <label class="muted" style="font-size:11.5px;">Причина (опционально)</label>
+      <input type="text" name="reason" placeholder="Напр. олимпиада, заболел, по заявлению родителей">
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+      <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('presenceModal').close()">Отмена</button>
+      <button type="submit" class="btn btn-sm">Зафиксировать</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Staff Meal Position Popover -->
+<div id="staffMealPopover" style="display:none;position:fixed;z-index:50;background:#fff;border:1px solid #cbd5e1;border-radius:10px;padding:10px;box-shadow:0 10px 28px rgba(15,23,42,.18);min-width:200px;">
+  <div id="smpTitle" style="font-size:12px;font-weight:700;margin-bottom:6px;color:#0f172a;">Выберите позицию:</div>
+  <div style="display:flex;flex-direction:column;gap:4px;">
+    <button type="button" class="btn btn-outline btn-sm" onclick="submitStaffMealChoice('before_breakfast')">До завтрака</button>
+    <button type="button" class="btn btn-outline btn-sm" onclick="submitStaffMealChoice('after_breakfast')">После завтрака</button>
+    <button type="button" class="btn btn-outline btn-sm" onclick="submitStaffMealChoice('after_lunch')">После обеда</button>
+    <button type="button" class="btn btn-outline btn-sm" onclick="submitStaffMealChoice('after_dinner')">После ужина</button>
+    <button type="button" class="btn btn-outline btn-sm" style="color:#64748b;" onclick="document.getElementById('staffMealPopover').style.display='none'">Отмена</button>
+  </div>
+</div>
+
+<script>
+function openPresenceModal(kind, personKey, name, evType) {
+  document.getElementById('pmKind').value = kind;
+  document.getElementById('pmPerson').value = personKey;
+  document.getElementById('pmType').value = evType;
+  document.getElementById('pmTitle').textContent = (evType === 'depart' ? 'Выезд: ' : 'Заезд: ') + name;
+  document.getElementById('pmReturnWrap').style.display = (evType === 'depart') ? 'block' : 'none';
+  document.getElementById('presenceModal').showModal();
+}
+
+var _pendingStaffClick = null;
+function handleStaffDayClick(btn, eventId) {
+  var pres = btn.dataset.pres === '1';
+  var prev = btn.dataset.prev === '1';
+  var person = btn.dataset.person;
+  var day = btn.dataset.day;
+  // Rule: prev=X and click V -> instant X (continues absence); prev=V and click X -> instant V (continues presence)
+  if (!prev && pres) {
+    postStaffToggle(btn, eventId, person, day, '0', '', '');
+    return;
+  }
+  if (prev && !pres) {
+    postStaffToggle(btn, eventId, person, day, '1', '', '');
+    return;
+  }
+  // Transition day: prev=X & click X -> arriving (choose meal); prev=V & click V -> departing (choose meal)
+  var evType = (!prev && !pres) ? 'arrive' : 'depart';
+  _pendingStaffClick = { btn: btn, eventId: eventId, person: person, day: day, evType: evType };
+  var pop = document.getElementById('staffMealPopover');
+  document.getElementById('smpTitle').textContent = evType === 'arrive' ? 'Приезжает (' + day + '):' : 'Уезжает (' + day + '):';
+  var rect = btn.getBoundingClientRect();
+  pop.style.left = Math.min(window.innerWidth - 220, Math.max(10, rect.left)) + 'px';
+  pop.style.top = Math.min(window.innerHeight - 200, rect.bottom + 6) + 'px';
+  pop.style.display = 'block';
+}
+
+function submitStaffMealChoice(mealPos) {
+  var pop = document.getElementById('staffMealPopover');
+  pop.style.display = 'none';
+  if (!_pendingStaffClick) return;
+  var p = _pendingStaffClick;
+  _pendingStaffClick = null;
+  postStaffToggle(p.btn, p.eventId, p.person, p.day, p.evType === 'arrive' ? '1' : '0', p.evType, mealPos);
+}
+
+function postStaffToggle(btn, eventId, person, day, nextPresent, eventType, mealPos) {
+  var fd = new FormData();
+  fd.append('kind', 'staff');
+  fd.append('person_key', person);
+  fd.append('day_iso', day);
+  fd.append('next_present', nextPresent);
+  if (eventType) fd.append('event_type', eventType);
+  if (mealPos) fd.append('meal_pos', mealPos);
+  fetch('/admin/camps/' + eventId + '/headcount/toggle-day', { method: 'POST', body: fd })
+    .then(function(r) { return r.text(); })
+    .then(function(html) {
+      var tmp = document.createElement('div');
+      tmp.innerHTML = html;
+      tmp.querySelectorAll('[hx-swap-oob]').forEach(function(el) {
+        var target = document.getElementById(el.id);
+        if (target) target.textContent = el.textContent;
+      });
+      var isNow = nextPresent === '1';
+      btn.dataset.pres = isNow ? '1' : '0';
+      btn.style.background = isNow ? '#22c55e' : '#fca5a5';
+      btn.style.color = isNow ? '#fff' : '#7f1d1d';
+      btn.innerHTML = (isNow ? '✓' : '×') + (eventType ? '<sup style="font-size:8px;">•</sup>' : '');
+    });
+}
+</script>

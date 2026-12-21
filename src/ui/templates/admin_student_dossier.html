@@ -16,7 +16,7 @@
       </div>
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
-      <a class="btn btn--sm" href="{% if is_admin %}/admin{% else %}/staff/events{% endif %}">← Назад</a>
+      <a class="btn btn--sm" href="{{ back_url or ('/admin' if is_admin else '/staff/events') }}">← Назад</a>
       {% if can_full_dossier %}
         <a class="btn btn--sm btn--danger" href="/admin/students/gid/{{ dossier.gid }}/full-dossier">
           Полное досье (с обоснованием)
@@ -111,7 +111,7 @@
 {% if is_admin %}
 <div class="card">
   <details>
-    <summary style="cursor:pointer;font-weight:700;font-size:14.5px;">Редактировать карточку ученика (шифруется в PII Vault)</summary>
+    <summary style="cursor:pointer;font-weight:700;font-size:14.5px;">Редактировать карточку ученика</summary>
     <form method="post" action="/admin/students/gid/{{ dossier.gid }}/edit" style="margin-top:12px;display:flex;flex-direction:column;gap:10px;max-width:740px;">
       <div class="grid-2">
         <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">

@@ -1,6 +1,7 @@
 """Thin Unified Web Portal router (Jinja2 SSR + HTMX) over Minimal Core."""
 
 from __future__ import annotations
+from html import escape as html_escape
 
 import base64
 import csv
@@ -245,20 +246,39 @@ def _plusnik_pct_bg(pct: int) -> str:
     return "#fca5a5"
 
 
-def _build_plusnik_matrix(plusnik: dict[str, Any], apps: list[dict[str, Any]]) -> dict[str, Any]:
-    """Compute multi-sheet plusnik matrix: per-sheet sums & %, per-problem solve rates, and overall rating."""
-    sheets = plusnik.get("sheets") or []
+def _build_plusnik_matrix(
+    plusnik: dict[str, Any],
+    apps: list[dict[str, Any]],
+    study_group_filter: str = "",
+) -> dict[str, Any]:
+    """Compute multi-sheet plusnik matrix: per-sheet sums & %, per-problem solve rates, sheet groups, and overall rating."""
+    all_sheets = plusnik.get("sheets") or []
+    sg_list = plusnik.get("sheet_groups") or [{"group_id": "sg_default", "name": "Основная", "is_default": True}]
+    sg_name_by_id = {str(g.get("group_id")): str(g.get("name") or "Основная") for g in sg_list}
+    def_sg_id = next((str(g["group_id"]) for g in sg_list if g.get("is_default")), str(sg_list[0]["group_id"]))
+    if study_group_filter and study_group_filter != "__all__":
+        sheets = [
+            sh for sh in all_sheets
+            if (not str(sh.get("group_name") or "").strip()) or str(sh.get("group_name") or "").strip() == study_group_filter
+        ]
+    else:
+        sheets = list(all_sheets)
     all_marks = plusnik.get("marks") if isinstance(plusnik.get("marks"), dict) else {}
     n_students = len(apps)
     sheets_view: list[dict[str, Any]] = []
     rows_view: list[dict[str, Any]] = []
     for a in apps:
         lid = str(a["local_id"])
+        cur_grp = str(a.get("study_group") or "").strip()
+        transferred_to = ""
+        if study_group_filter and study_group_filter != "__all__" and cur_grp and cur_grp != study_group_filter:
+            transferred_to = cur_grp
         row = {
             "local_id": lid,
             "full_name": a.get("full_name") or a.get("display_label") or a.get("login") or lid,
             "grade": a.get("grade"),
-            "study_group": a.get("study_group") or "",
+            "study_group": cur_grp,
+            "transferred_to": transferred_to,
             "overall_total": 0.0,
             "overall_max": 0.0,
             "overall_pct": 0,
@@ -311,6 +331,9 @@ def _build_plusnik_matrix(plusnik: dict[str, Any], apps: list[dict[str, Any]]) -
                 "title": str(sh.get("title") or "Листок"),
                 "date": str(sh.get("date") or ""),
                 "group_name": str(sh.get("group_name") or ""),
+                "sheet_group_id": str(sh.get("sheet_group_id") or def_sg_id),
+                "sheet_group_name": sg_name_by_id.get(str(sh.get("sheet_group_id") or def_sg_id), sg_name_by_id.get(def_sg_id, "Основная")),
+                "default_max": float(sh.get("default_max") or 1.0),
                 "problems": probs,
                 "problem_max": p_max_map,
                 "max_total": max_total,
@@ -324,7 +347,7 @@ def _build_plusnik_matrix(plusnik: dict[str, Any], apps: list[dict[str, Any]]) -
         row["overall_pct"] = round((row["overall_total"] / grand_max) * 100) if grand_max > 0 else 0
         row["overall_bg"] = _plusnik_pct_bg(row["overall_pct"])
 
-    return {"sheets": sheets_view, "rows": rows_view, "grand_max": grand_max}
+    return {"sheets": sheets_view, "sheet_groups": sg_list, "rows": rows_view, "grand_max": grand_max}
 
 
 def _is_admin(human: HumanPrincipal) -> bool:
@@ -2049,6 +2072,38 @@ def build_ui_router(
 
     # --- Wave 7: Training Camp Lifecycle (/admin/camps/{event_id} & /me/camps/{event_id}) ---
 
+    async def _camp_user_perms(human: HumanPrincipal, event_id: UUID) -> dict[str, str]:
+        """Resolve effective section -> level ('none'|'view'|'edit') for human on a camp event."""
+        matrix = await store.get_camp_permissions(event_id)
+        if _is_admin(human):
+            return {sec: "edit" for sec in matrix}
+        staff_list = await store.list_event_staff(event_id)
+        raw_roles = {str(s.get("role_code") or "").upper() for s in staff_list if str(s.get("user_id")) == str(human.user_id)}
+        mapped_roles: set[str] = set()
+        for r in raw_roles | set(human.global_roles):
+            if r in {"ADMIN", "SYSTEM_ADMIN", "EVENT_ORGANIZER", "VENUE_ADMIN"}:
+                mapped_roles.add("ADMIN")
+            elif r in {"CURATOR", "CAMP_CURATOR"}:
+                mapped_roles.add("CURATOR")
+            elif r in {"COUNSELOR", "VOZHATY", "TEAM_LEADER"}:
+                mapped_roles.add("COUNSELOR")
+            elif r in {"JURY", "JURY_CHAIR"}:
+                mapped_roles.add("JURY")
+            elif r in {"TEACHER", "STAFF"}:
+                mapped_roles.add("TEACHER")
+        if not mapped_roles:
+            mapped_roles.add("TEACHER")
+        rank = {"none": 0, "view": 1, "edit": 2}
+        eff: dict[str, str] = {}
+        for sec, role_map in matrix.items():
+            best = "none"
+            for mr in mapped_roles:
+                lvl = role_map.get(mr, "none")
+                if rank.get(lvl, 0) > rank.get(best, 0):
+                    best = lvl
+            eff[sec] = best
+        return eff
+
     @router.get("/admin/camps/{event_id}", response_class=HTMLResponse)
     async def admin_camp_page(
         request: Request,
@@ -2058,6 +2113,9 @@ def build_ui_router(
         group_filter: str = "",
         grade_filter: str = "",
         sort_by: str = "name",
+        score_metric: str = "",
+        score_min: str = "",
+        score_max: str = "",
         day_filter: str = "",
         msg: str = "",
         human: HumanPrincipal | None = Depends(current_human_optional),
@@ -2119,14 +2177,53 @@ def build_ui_router(
         for a in apps:
             if a["study_group"] and a["study_group"] not in group_names:
                 group_names.append(a["study_group"])
+        metric_scores_map: dict[UUID, float] = {}
+        if score_metric.strip():
+            metric_scores_map = await store.get_metric_scores_by_gid(score_metric.strip())
+            for a in apps:
+                agid = await store.resolve_local_id_to_gid(event_id, a["local_id"])
+                a["metric_score"] = metric_scores_map.get(agid) if agid is not None else None
+        else:
+            for a in apps:
+                a["metric_score"] = None
+
+        def _parse_opt_f(v: str) -> float | None:
+            s = v.strip().replace(",", ".")
+            if not s:
+                return None
+            try:
+                return float(s)
+            except ValueError:
+                return None
+
+        s_min_val = _parse_opt_f(score_min)
+        s_max_val = _parse_opt_f(score_max)
+
         def _filter_sort_apps(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             out = list(items)
             if grade_filter.strip():
                 out = [x for x in out if str(x.get("grade") or "") == grade_filter.strip()]
-            if sort_by == "grade":
+            if score_metric.strip():
+                if s_min_val is not None:
+                    out = [x for x in out if x.get("metric_score") is not None and float(x["metric_score"]) >= s_min_val]
+                if s_max_val is not None:
+                    out = [x for x in out if x.get("metric_score") is not None and float(x["metric_score"]) <= s_max_val]
+            if sort_by == "name_desc":
+                out.sort(key=lambda x: str(x.get("full_name") or x.get("display_label") or ""), reverse=True)
+            elif sort_by == "grade":
                 out.sort(key=lambda x: (int(x.get("grade") or 99), str(x.get("full_name") or x.get("display_label") or "")))
             elif sort_by == "grade_desc":
                 out.sort(key=lambda x: (-int(x.get("grade") or 0), str(x.get("full_name") or x.get("display_label") or "")))
+            elif sort_by == "region":
+                out.sort(key=lambda x: (str(x.get("region") or ""), str(x.get("full_name") or "")))
+            elif sort_by == "region_desc":
+                out.sort(key=lambda x: (str(x.get("region") or ""), str(x.get("full_name") or "")), reverse=True)
+            elif sort_by == "group":
+                out.sort(key=lambda x: (str(x.get("study_group") or "яяя"), str(x.get("full_name") or "")))
+            elif sort_by == "score_desc":
+                out.sort(key=lambda x: (-(float(x["metric_score"]) if x.get("metric_score") is not None else -1e9), str(x.get("full_name") or "")))
+            elif sort_by == "score_asc":
+                out.sort(key=lambda x: ((float(x["metric_score"]) if x.get("metric_score") is not None else 1e9), str(x.get("full_name") or "")))
             else:
                 out.sort(key=lambda x: str(x.get("full_name") or x.get("display_label") or ""))
             return out
@@ -2158,15 +2255,39 @@ def build_ui_router(
         )
 
         plusnik_sheets = plusnik.get("sheets") or []
+        group_history = await store.get_camp_group_history(event_id)
+        eff_pgroup = group_filter.strip()
+        if not eff_pgroup and group_names and not _is_admin(human):
+            eff_pgroup = group_names[0]
+        # Include students currently in eff_pgroup OR previously in eff_pgroup (transfer history) OR with marks in its sheets
+        if eff_pgroup and eff_pgroup != "__all__":
+            grp_sheet_ids = {
+                sh["sheet_id"] for sh in plusnik_sheets
+                if str(sh.get("group_name") or "").strip() == eff_pgroup
+            }
+            marks_all = plusnik.get("marks") or {}
+            lids_with_marks = set()
+            for gsid in grp_sheet_ids:
+                lids_with_marks.update((marks_all.get(gsid) or {}).keys())
+            plusnik_apps = [
+                a for a in apps
+                if (a["study_group"] == eff_pgroup)
+                or (eff_pgroup in (group_history.get(a["local_id"]) or []))
+                or (a["local_id"] in lids_with_marks)
+            ]
+        else:
+            plusnik_apps = list(apps)
+        plusnik_matrix = _build_plusnik_matrix(plusnik, plusnik_apps, study_group_filter=eff_pgroup)
         active_sheet = None
-        if plusnik_sheets:
-            active_sheet = next((s for s in plusnik_sheets if s["sheet_id"] == sheet_id), plusnik_sheets[0])
+        if plusnik_matrix["sheets"]:
+            active_sheet = next((s for s in plusnik_matrix["sheets"] if s["sheet_id"] == sheet_id), plusnik_matrix["sheets"][0])
         plusnik_marks = (plusnik.get("marks") or {}).get(active_sheet["sheet_id"], {}) if active_sheet else {}
-        plusnik_apps = [
-            a for a in apps
-            if (not group_filter) or (a["study_group"] == group_filter)
-        ]
-        plusnik_matrix = _build_plusnik_matrix(plusnik, plusnik_apps)
+        camp_perms = await _camp_user_perms(human, event_id)
+        camp_perms_matrix = await store.get_camp_permissions(event_id)
+        base_share_token = await store.get_camp_base_token(event_id)
+        camp_surveys = await store.list_camp_surveys(event_id)
+        doc_originals = await store.get_camp_doc_originals(event_id)
+        staff_candidates = await store.search_staff_candidates("") if _is_admin(human) else []
         plusnik_totals: dict[str, float] = {}
         if active_sheet:
             asid = active_sheet["sheet_id"]
@@ -2218,7 +2339,17 @@ def build_ui_router(
                 available_grades=available_grades,
                 grade_filter=grade_filter,
                 sort_by=sort_by,
-                group_filter=group_filter,
+                group_filter=eff_pgroup,
+                score_metric=score_metric,
+                score_min=score_min,
+                score_max=score_max,
+                filtered_apps_for_groups=filtered_apps_for_groups,
+                camp_perms=camp_perms,
+                camp_perms_matrix=camp_perms_matrix,
+                base_share_token=base_share_token,
+                camp_surveys=camp_surveys,
+                doc_originals=doc_originals,
+                staff_candidates=staff_candidates,
                 msg=msg,
             ),
         )
@@ -2289,14 +2420,15 @@ def build_ui_router(
         subject: str = Form(default=""),
         teacher: str = Form(default=""),
         room: str = Form(default=""),
+        span: int = Form(default=1),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
-        """Update one (pair, group) cell in the camp timetable matrix."""
+        """Save one 3-line cell (subject, teacher, room, optional colspan) in the camp timetable matrix."""
         if not await _can_manage_event(human, event_id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
         await store.update_camp_timetable_cell(
             event_id, day_key=day_key, row_id=row_id, group_name=group_name,
-            subject=subject, teacher=teacher, room=room,
+            subject=subject, teacher=teacher, room=room, span=span,
         )
         return RedirectResponse(f"/admin/camps/{event_id}?tab=schedule&day_filter={day_key}&msg=Ячейка+сохранена", status_code=status.HTTP_303_SEE_OTHER)
 
@@ -2310,14 +2442,18 @@ def build_ui_router(
         time_str: str = Form(default=""),
         title: str = Form(default=""),
         delete: str = Form(default=""),
+        action: str = Form(default=""),
+        insert_at: str = Form(default=""),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
-        """Add, edit, or remove a row in the camp timetable matrix."""
+        """Add, reorder, insert at position, update, or delete a row in the camp timetable."""
         if not await _can_manage_event(human, event_id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
+        ins_idx = int(insert_at) if insert_at.strip().isdigit() else None
         await store.update_camp_timetable_row(
             event_id, day_key=day_key, row_id=row_id, kind=kind,
             label=label, time_str=time_str, title=title, delete=bool(delete),
+            action=action.strip(), insert_at=ins_idx,
         )
         return RedirectResponse(f"/admin/camps/{event_id}?tab=schedule&day_filter={day_key}&msg=Расписание+обновлено", status_code=status.HTTP_303_SEE_OTHER)
 
@@ -2395,6 +2531,8 @@ def build_ui_router(
                     groups_roster.setdefault(a["study_group"], []).append(a)
                 else:
                     unassigned_group.append(a)
+            camp_perms = await _camp_user_perms(human, event_id)
+            rating_metrics = await store.list_available_rating_metrics()
             return _render(
                 "partials/camp_tab_groups.html",
                 {
@@ -2404,9 +2542,15 @@ def build_ui_router(
                     "group_names": group_names,
                     "groups_roster": groups_roster,
                     "unassigned_group": unassigned_group,
+                    "filtered_apps_for_groups": filtered,
                     "available_grades": available_grades,
                     "grade_filter": grade_filter,
                     "sort_by": sort_by,
+                    "score_metric": "",
+                    "score_min": "",
+                    "score_max": "",
+                    "rating_metrics": rating_metrics,
+                    "camp_perms": camp_perms,
                 },
             )
         return RedirectResponse(f"/admin/camps/{event_id}?tab=groups&msg=Участник+переведён", status_code=status.HTTP_303_SEE_OTHER)
@@ -2417,11 +2561,12 @@ def build_ui_router(
         title: str = Form(...),
         problems_count: int = Form(default=6),
         group_name: str = Form(default=""),
+        sheet_group_id: str = Form(default=""),
         date_str: str = Form(default=""),
         default_max: float = Form(default=1.0),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
-        """Create a new problem sheet in the camp plusnik."""
+        """Create a new problem sheet in the camp olympiad plusnik."""
         if not await _can_manage_event(human, event_id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
         sh = await store.create_camp_plusnik_sheet(
@@ -2429,11 +2574,13 @@ def build_ui_router(
             title=title,
             problems_count=problems_count,
             group_name=group_name,
+            sheet_group_id=sheet_group_id,
             date_str=date_str,
             default_max=default_max,
         )
-        log_port.emit(f"user:{human.user_id}", "camp.plusnik.create_sheet", str(event_id), "ALLOW", {"sheet_id": sh["sheet_id"]})
-        return RedirectResponse(f"/admin/camps/{event_id}?tab=grades&sheet_id={sh['sheet_id']}&msg=Листок+создан", status_code=status.HTTP_303_SEE_OTHER)
+        log_port.emit(f"user:{human.user_id}", "camp.plusnik.create", str(event_id), "ALLOW", {"sheet_id": sh["sheet_id"]})
+        gf = f"&group_filter={group_name}" if group_name else ""
+        return RedirectResponse(f"/admin/camps/{event_id}?tab=grades&sheet_id={sh['sheet_id']}{gf}&msg=Листик+создан", status_code=status.HTTP_303_SEE_OTHER)
 
     @router.post("/admin/camps/{event_id}/plusnik/add-problem")
     async def admin_camp_plusnik_add_problem(
@@ -2473,13 +2620,325 @@ def build_ui_router(
         ov_total = row_info["overall_total"] if row_info else res["total"]
         ov_pct = row_info["overall_pct"] if row_info else res["pct"]
         ov_bg = row_info["overall_bg"] if row_info else _plusnik_pct_bg(ov_pct)
+        sh_view = next((s for s in mat["sheets"] if s["sheet_id"] == sheet_id), None)
+        sh_avg = sh_view["avg_pct"] if sh_view else 0.0
         return HTMLResponse(
-            f'<span style="color:var(--green);font-size:10px;"></span>'
-            f'<td id="pl-pct-{sheet_id}-{local_id}" hx-swap-oob="true" style="text-align:center;font-weight:700;background:{sh_info["bg"]};color:#0f172a;">{sh_info["pct"]}%</td>'
-            f'<td id="pl-sum-{sheet_id}-{local_id}" hx-swap-oob="true" style="text-align:center;font-weight:700;">{sh_info["total"]:g}</td>'
+            f'<span id="pl-pct-{sheet_id}-{local_id}" hx-swap-oob="true" style="display:block;padding:4px 6px;border-radius:4px;font-weight:700;background:{sh_info["bg"]};color:#0f172a;">{sh_info["pct"]}%</span>'
+            f'<span id="pl-sum-{sheet_id}-{local_id}" hx-swap-oob="true" style="font-weight:700;">{sh_info["total"]:g}</span>'
+            f'<span id="pl-shavg-{sheet_id}" hx-swap-oob="true">{sh_avg}%</span>'
             f'<span id="pl-total-{local_id}" hx-swap-oob="true" style="font-weight:700;">{sh_info["total"]:g}</span>'
-            f'<td id="pl-ov-pct-{local_id}" hx-swap-oob="true" style="text-align:center;font-weight:700;background:{ov_bg};color:#0f172a;">{ov_pct}%</td>'
-            f'<td id="pl-ov-sum-{local_id}" hx-swap-oob="true" style="text-align:center;font-weight:700;">{ov_total:g}</td>'
+            f'<span id="pl-ov-pct-{local_id}" hx-swap-oob="true" style="display:block;padding:4px 6px;border-radius:4px;font-weight:700;background:{ov_bg};color:#0f172a;">{ov_pct}%</span>'
+            f'<span id="pl-ov-sum-{local_id}" hx-swap-oob="true" style="font-weight:700;">{ov_total:g}</span>'
+        )
+
+    @router.post("/admin/camps/{event_id}/plusnik/sheet-group")
+    async def admin_camp_plusnik_sheet_group(
+        event_id: UUID,
+        name: str = Form(default=""),
+        group_id: str = Form(default=""),
+        is_default: str = Form(default=""),
+        delete: str = Form(default=""),
+        group_filter: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Create, rename, mark default, or delete a configurable plusnik sheet group."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
+        await store.save_camp_plusnik_sheet_group(
+            event_id, name=name, group_id=group_id, is_default=bool(is_default), delete=bool(delete)
+        )
+        qs = f"&group_filter={group_filter}" if group_filter else ""
+        return RedirectResponse(f"/admin/camps/{event_id}?tab=grades{qs}&msg=Группы+листиков+обновлены", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.post("/admin/camps/{event_id}/plusnik/edit-sheet")
+    async def admin_camp_plusnik_edit_sheet(
+        event_id: UUID,
+        sheet_id: str = Form(...),
+        title: str = Form(default=""),
+        sheet_group_id: str = Form(default=""),
+        group_name: str = Form(default=""),
+        date_str: str = Form(default=""),
+        default_max: str = Form(default=""),
+        group_filter: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Edit an existing plusnik sheet's title, sheet group, study group, date, or default max."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
+        dmax = float(default_max.replace(",", ".")) if default_max.strip() else None
+        await store.update_camp_plusnik_sheet(
+            event_id,
+            sheet_id=sheet_id,
+            title=title or None,
+            sheet_group_id=sheet_group_id or None,
+            study_group=group_name,
+            date_str=date_str or None,
+            default_max=dmax,
+        )
+        qs = f"&group_filter={group_filter}" if group_filter else ""
+        return RedirectResponse(f"/admin/camps/{event_id}?tab=grades{qs}&msg=Листик+обновлён", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.post("/admin/camps/{event_id}/plusnik/edit-problem")
+    async def admin_camp_plusnik_edit_problem(
+        event_id: UUID,
+        sheet_id: str = Form(...),
+        problem_id: str = Form(...),
+        new_label: str = Form(default=""),
+        max_score: str = Form(default=""),
+        group_filter: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Rename a problem column or update its max score inside a plusnik sheet."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
+        mx = float(max_score.replace(",", ".")) if max_score.strip() else None
+        await store.update_camp_plusnik_problem(
+            event_id, sheet_id=sheet_id, problem_id=problem_id, new_label=new_label, max_score=mx
+        )
+        qs = f"&group_filter={group_filter}" if group_filter else ""
+        return RedirectResponse(f"/admin/camps/{event_id}?tab=grades{qs}&msg=Задача+обновлена", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.post("/admin/camps/{event_id}/groups/bulk-assign")
+    async def admin_camp_groups_bulk_assign(
+        request: Request,
+        event_id: UUID,
+        group_name: str = Form(default=""),
+        local_ids: str = Form(default=""),
+        grade_filter: str = Form(default=""),
+        sort_by: str = Form(default="name"),
+        score_metric: str = Form(default=""),
+        score_min: str = Form(default=""),
+        score_max: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> Response:
+        """Assign all filtered camp participants to a single study group in one click."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
+        lids = [x.strip() for x in local_ids.split(",") if x.strip()]
+        cnt = await store.bulk_assign_camp_group(event_id, lids, group_name)
+        log_port.emit(f"user:{human.user_id}", "camp.groups.bulk_assign", str(event_id), "ALLOW", {"count": cnt, "group": group_name})
+        return RedirectResponse(
+            f"/admin/camps/{event_id}?tab=groups&grade_filter={grade_filter}&sort_by={sort_by}&score_metric={score_metric}&score_min={score_min}&score_max={score_max}&msg=Назначено+в+группу:+{cnt}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+
+    @router.post("/admin/camps/{event_id}/docs/toggle-original", response_class=HTMLResponse)
+    async def admin_camp_docs_toggle_original(
+        event_id: UUID,
+        local_id: str = Form(...),
+        doc_key: str = Form(...),
+        received: str = Form(default="1"),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> HTMLResponse:
+        """HTMX endpoint: toggle physical original document receipt checkbox without page reload."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
+        rec = received in {"1", "true", "True", "on"}
+        await store.toggle_camp_doc_original(event_id, local_id=local_id, doc_key=doc_key, received=rec)
+        next_v = "0" if rec else "1"
+        bg = "#16a34a" if rec else "#f1f5f9"
+        fg = "#fff" if rec else "#64748b"
+        lbl = "✓ Ориг." if rec else "○ Ориг."
+        vals_j = json.dumps({"local_id": local_id, "doc_key": doc_key, "received": next_v})
+        return HTMLResponse(
+            f'<button type="button" hx-post="/admin/camps/{event_id}/docs/toggle-original" '
+            f"hx-vals='{vals_j}' hx-swap='outerHTML' "
+            f'title="Нажмите, чтобы отметить/снять очную сдачу оригинала" '
+            f'style="padding:2px 6px;font-size:11px;border:1px solid #cbd5e1;border-radius:6px;background:{bg};color:{fg};font-weight:700;cursor:pointer;">{lbl}</button>'
+        )
+
+    @router.post("/admin/camps/{event_id}/surveys/create")
+    async def admin_camp_survey_create(
+        event_id: UUID,
+        title: str = Form(...),
+        audience: str = Form(default="all"),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Create an additional camp survey/questionnaire."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
+        await store.create_camp_survey(event_id, title=title, audience=audience)
+        return RedirectResponse(f"/admin/camps/{event_id}?tab=form&msg=Опрос+создан", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.post("/admin/camps/{event_id}/surveys/{survey_id}/add-question")
+    async def admin_camp_survey_add_question(
+        event_id: UUID,
+        survey_id: str,
+        label: str = Form(...),
+        field_type: str = Form(default="text"),
+        options_csv: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Append a question to an additional camp survey."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
+        surveys = await store.list_camp_surveys(event_id)
+        target = next((s for s in surveys if s.get("survey_id") == survey_id), None)
+        if target is not None and label.strip():
+            qs = list(target.get("questions") or [])
+            qs.append({
+                "key": f"q_{len(qs)+1}_{secrets.token_hex(2)}",
+                "label": label.strip(),
+                "type": field_type if field_type in {"text", "textarea", "select"} else "text",
+                "options": [o.strip() for o in options_csv.split(",") if o.strip()],
+            })
+            await store.update_camp_survey_questions(event_id, survey_id, qs)
+        return RedirectResponse(f"/admin/camps/{event_id}?tab=form&msg=Вопрос+добавлен+в+опрос", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.post("/admin/camps/{event_id}/surveys/{survey_id}/send")
+    async def admin_camp_survey_send(
+        event_id: UUID,
+        survey_id: str,
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Publish an additional camp survey to target participants."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
+        cnt = await store.send_camp_survey(event_id, survey_id)
+        return RedirectResponse(f"/admin/camps/{event_id}?tab=form&msg=Опрос+разослан+({cnt}+чел.)", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.post("/admin/camps/{event_id}/permissions")
+    async def admin_camp_permissions_save(
+        request: Request,
+        event_id: UUID,
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Save camp section-by-role permissions matrix."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        form_data = await request.form()
+        current = await store.get_camp_permissions(event_id)
+        updated: dict[str, dict[str, str]] = {}
+        for sec, role_map in current.items():
+            updated[sec] = {}
+            for role in role_map:
+                if role == "ADMIN":
+                    updated[sec][role] = "edit"
+                else:
+                    updated[sec][role] = str(form_data.get(f"perm_{sec}_{role}") or role_map[role])
+        await store.update_camp_permissions(event_id, updated)
+        return RedirectResponse(f"/admin/camps/{event_id}?tab=settings&msg=Права+доступа+сохранены", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.post("/admin/camps/{event_id}/base-token")
+    async def admin_camp_base_token_rotate(
+        event_id: UUID,
+        disable: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Generate, rotate, or disable anonymous base-view share link for meals & housing."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        await store.rotate_camp_base_token(event_id, disable=bool(disable))
+        msg_txt = "Анонимная+ссылка+отключена" if disable else "Анонимная+ссылка+для+базы+создана"
+        return RedirectResponse(f"/admin/camps/{event_id}?tab=settings&msg={msg_txt}", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.get("/public/camp/{token}/base-view", response_class=HTMLResponse)
+    async def public_camp_base_view(request: Request, token: str) -> HTMLResponse:
+        """Read-only anonymous view of camp meal forecast and room housing counts for the venue/base."""
+        ev = await store.resolve_camp_by_base_token(token)
+        if ev is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Link expired or invalid")
+        eid = ev["event_id"]
+        hc = await store.get_camp_headcount(eid, pii_cipher=pii_cipher)
+        sheet = await store.get_camp_sheet(eid, pii_cipher=pii_cipher)
+        rooms_counts: dict[str, int] = {}
+        for r in sheet["rows"]:
+            rm = str((r.get("cells") or {}).get("room") or "").strip()
+            if rm:
+                rooms_counts[rm] = rooms_counts.get(rm, 0) + 1
+        return _render(
+            "public_camp_base.html",
+            {
+                "request": request,
+                "event": ev,
+                "hc": hc,
+                "rooms_sorted": sorted(rooms_counts.items(), key=lambda kv: kv[0]),
+            },
+        )
+
+    @router.get("/admin/camps/{event_id}/staff/search", response_class=HTMLResponse)
+    async def admin_camp_staff_search(
+        event_id: UUID,
+        q: str = "",
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> HTMLResponse:
+        """HTMX live search for camp staff candidates (excludes pure STUDENT users)."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        cands = await store.search_staff_candidates(q)
+        if not cands:
+            return HTMLResponse('<div class="muted" style="font-size:12px;padding:6px;">Подходящие сотрудники не найдены (чистые ученики скрыты).</div>')
+        rows_html = []
+        for u in cands:
+            roles_str = ", ".join(sorted(u.get("global_roles") or [u.get("role") or ""]))
+            rows_html.append(
+                f'<label style="display:flex;align-items:center;gap:8px;padding:5px 8px;border-bottom:1px solid #f1f5f9;cursor:pointer;font-size:13px;">'
+                f'<input type="radio" name="user_id" value="{u["user_id"]}" required> '
+                f'<strong>{html_escape(str(u["login"]))}</strong> '
+                f'<span class="muted" style="font-size:11.5px;">({html_escape(roles_str)})</span>'
+                f'</label>'
+            )
+        return HTMLResponse("".join(rows_html))
+
+    @router.post("/admin/camps/{event_id}/headcount/event")
+    async def admin_camp_headcount_event(
+        event_id: UUID,
+        kind: str = Form(default="student"),
+        person_key: str = Form(...),
+        event_type: str = Form(...),
+        day_iso: str = Form(...),
+        meal_pos: str = Form(default="before_breakfast"),
+        reason: str = Form(default=""),
+        return_date: str = Form(default=""),
+        return_meal_pos: str = Form(default="before_breakfast"),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Record a logged departure/arrival/planned event with 4 meal positions and cascade daily presence."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
+        await store.record_camp_presence_event(
+            event_id,
+            kind=kind,
+            person_key=person_key,
+            event_type=event_type,
+            day_iso=day_iso,
+            meal_pos=meal_pos,
+            reason=reason,
+            return_date=return_date,
+            return_meal_pos=return_meal_pos,
+            actor=str(human.user_id),
+        )
+        log_port.emit(f"user:{human.user_id}", "camp.headcount.event", str(event_id), "ALLOW", {"kind": kind, "event_type": event_type, "day": day_iso, "meal_pos": meal_pos})
+        return RedirectResponse(f"/admin/camps/{event_id}?tab=headcount&msg=Событие+явки+зафиксировано", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.get("/help", response_class=HTMLResponse)
+    async def help_portal_page(
+        request: Request,
+        role_tab: str = "admin",
+        human: HumanPrincipal | None = Depends(current_human_optional),
+    ) -> Any:
+        """Interactive HTML Help Portal for Administrator, Curator, Teacher, and Counselor."""
+        if human is None:
+            return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
+        rt = role_tab if role_tab in {"admin", "curator", "teacher", "counselor"} else "admin"
+        return _render(
+            "help_portal.html",
+            await _ctx(request, human, active_nav="help", role_tab=rt, is_sysadmin=_is_admin(human)),
+        )
+
+    @router.get("/help/sysadmin", response_class=HTMLResponse)
+    async def help_sysadmin_page(
+        request: Request,
+        human: HumanPrincipal | None = Depends(current_human_optional),
+    ) -> Any:
+        """Hidden technical security & sysadmin documentation (SYSTEM_ADMIN only)."""
+        if human is None:
+            return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="SYSTEM_ADMIN required")
+        return _render(
+            "help_sysadmin.html",
+            await _ctx(request, human, active_nav="help"),
         )
 
     @router.post("/admin/camps/{event_id}/housing/assign")
@@ -2512,6 +2971,7 @@ def build_ui_router(
                 else:
                     unassigned_rooms.append(a)
             sorted_rooms = sorted(rooms_map.items(), key=lambda kv: kv[0])
+            camp_perms = await _camp_user_perms(human, event_id)
             return _render(
                 "partials/camp_tab_housing.html",
                 {
@@ -2520,6 +2980,7 @@ def build_ui_router(
                     "apps": apps,
                     "sorted_rooms": sorted_rooms,
                     "unassigned_rooms": unassigned_rooms,
+                    "camp_perms": camp_perms,
                 },
             )
         return RedirectResponse(f"/admin/camps/{event_id}?tab=housing&msg=Расселение+обновлено", status_code=status.HTTP_303_SEE_OTHER)
@@ -2774,6 +3235,7 @@ def build_ui_router(
         storage_class: str = Form(default="pii_vault"),
         ttl_days: int = Form(default=90),
         required: str = Form(default=""),
+        require_original: str = Form(default=""),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> Response:
         """Add a required/optional document upload slot with storage class (pii_vault or event_ttl)."""
@@ -2793,7 +3255,7 @@ def build_ui_router(
             key = f"{base_key}_{idx}"
             idx += 1
         cfg["documents"].append(
-            {"key": key, "label": clean_label, "required": bool(required), "storage_class": sc, "ttl_days": ttl}
+            {"key": key, "label": clean_label, "required": bool(required), "require_original": bool(require_original), "storage_class": sc, "ttl_days": ttl}
         )
         await store.update_camp_form_config(event_id, cfg)
         log_port.emit(
@@ -2814,6 +3276,7 @@ def build_ui_router(
         storage_class: str = Form(default="pii_vault"),
         ttl_days: int = Form(default=90),
         required: str = Form(default=""),
+        require_original: str = Form(default=""),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> Response:
         """Update an existing document slot including its storage class and TTL (HTMX-capable)."""
@@ -2829,6 +3292,7 @@ def build_ui_router(
             if d["key"] == doc_key:
                 d["label"] = clean_label
                 d["required"] = bool(required)
+                d["require_original"] = bool(require_original)
                 d["storage_class"] = sc
                 d["ttl_days"] = ttl
                 break
@@ -3183,9 +3647,11 @@ def build_ui_router(
         person_key: str = Form(...),
         day_iso: str = Form(...),
         next_present: str = Form(default=""),
+        event_type: str = Form(default=""),
+        meal_pos: str = Form(default=""),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> HTMLResponse:
-        """HTMX endpoint: instant click auto-save for multi-arrival daily presence timeline + OOB meal totals."""
+        """HTMX endpoint: instant click auto-save for daily presence timeline (with optional meal position) + OOB meal totals."""
         if not await _can_manage_event(human, event_id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
         pres_arg: bool | None = None
@@ -3193,7 +3659,15 @@ def build_ui_router(
             pres_arg = True
         elif next_present in {"0", "false", "False"}:
             pres_arg = False
-        res = await store.toggle_camp_presence_day(event_id, kind=kind, person_key=person_key, day_iso=day_iso, present=pres_arg)
+        res = await store.toggle_camp_presence_day(
+            event_id,
+            kind=kind,
+            person_key=person_key,
+            day_iso=day_iso,
+            present=pres_arg,
+            event_type=event_type.strip(),
+            meal_pos=meal_pos.strip(),
+        )
         hc = await store.get_camp_headcount(event_id, pii_cipher=pii_cipher)
         fc = next((f for f in hc["forecast"] if f["date"] == res["day"]), None)
         is_pres = bool(res["present"])
@@ -3305,9 +3779,15 @@ def build_ui_router(
         """Assign a teacher, curator, or jury member to an event."""
         if not _is_admin(human):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        all_u = await store.list_users_admin()
+        target_u = next((u for u in all_u if str(u.get("user_id")) == str(user_id)), None)
+        if target_u is not None:
+            u_roles = set(target_u.get("global_roles") or []) or {str(target_u.get("role") or "STUDENT").upper()}
+            if u_roles == {"STUDENT"}:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Нельзя назначить пользователя с единственной ролью STUDENT в штаб сборов")
         await store.assign_event_role(event_id, user_id, role_code.strip(), {}, human.user_id)
         log_port.emit(f"user:{human.user_id}", "event.staff_add", str(event_id), "ALLOW", {"role_code": role_code})
-        return _flash_redirect(f"/admin/camps/{event_id}", f"Преподаватель назначен ({role_code})")
+        return _flash_redirect(f"/admin/camps/{event_id}?tab=settings", f"Сотрудник назначен ({role_code})")
 
     @router.post("/admin/camps/{event_id}/staff/remove")
     async def admin_camp_staff_remove(
@@ -3959,6 +4439,7 @@ def build_ui_router(
         request: Request,
         gid: UUID,
         tab: str = "profile",
+        back: str = "",
         msg: str = "",
         human: HumanPrincipal | None = Depends(current_human_optional),
     ) -> Any:
@@ -3981,6 +4462,7 @@ def build_ui_router(
                 dossier=dossier,
                 active_tab=tab if tab in {"profile", "achievements"} else "profile",
                 can_full_dossier=_can_view_full_dossier(human),
+                back_url=(back if (back.startswith("/") and not back.startswith("//")) else ("/admin" if _is_admin(human) else "/staff/events")),
                 msg=msg,
             ),
         )

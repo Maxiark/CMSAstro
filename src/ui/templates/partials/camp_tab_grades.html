@@ -1,153 +1,286 @@
+{% set can_edit_plusnik = (camp_perms.get('plusnik', 'edit') == 'edit') %}
 <style>
-  .pl-wrap { overflow-x:auto; border:1px solid var(--border); border-radius:10px; background:#fff; }
+  .pl-wrap { overflow-x:auto; border:1px solid #cbd5e1; border-radius:10px; background:#fff; }
   .pl-tbl { border-collapse:separate; border-spacing:0; font-size:12px; width:max-content; min-width:100%; }
-  .pl-tbl th, .pl-tbl td { border-right:1px solid #cbd5e1; border-bottom:1px solid #cbd5e1; padding:3px 5px; white-space:nowrap; }
-  .pl-sticky-1 { position:sticky; left:0; z-index:4; background:#fff; min-width:185px; max-width:210px; overflow:hidden; text-overflow:ellipsis; }
-  .pl-sticky-2 { position:sticky; left:185px; z-index:4; background:#f8fafc; min-width:52px; text-align:center; }
-  .pl-sticky-3 { position:sticky; left:237px; z-index:4; background:#f8fafc; min-width:52px; text-align:center; border-right:2px solid #475569 !important; }
-  .pl-tbl thead .pl-sticky-1, .pl-tbl thead .pl-sticky-2, .pl-tbl thead .pl-sticky-3 { z-index:6; background:#f1f5f9; }
-  .pl-sheet-sep { border-left:2px solid #475569 !important; }
-  .pl-cell-inp { width:34px; height:24px; padding:1px 2px; text-align:center; border:1px solid transparent; border-radius:4px; font-size:12px; font-weight:600; background:transparent; }
-  .pl-cell-inp:focus { outline:none; border-color:var(--accent); background:#eff6ff; }
-  .pl-rate-cell { background:#fef9c3; color:#713f12; font-size:10.5px; font-weight:600; text-align:center; }
-  .pl-max-hdr { background:#fee2e2; color:#991b1b; font-weight:800; text-align:center; }
+  .pl-tbl th, .pl-tbl td { border-right:1px solid #e2e8f0; border-bottom:1px solid #e2e8f0; padding:3px 5px; }
+  .pl-sticky-1 { position:sticky; left:0; z-index:4; background:#fff; min-width:190px; max-width:220px; border-right:2px solid #cbd5e1 !important; }
+  .pl-sticky-2 { position:sticky; left:190px; z-index:4; background:#f8fafc; min-width:56px; text-align:center; }
+  .pl-sticky-3 { position:sticky; left:246px; z-index:4; background:#f8fafc; min-width:52px; text-align:center; border-right:2px solid #94a3b8 !important; }
+  thead .pl-sticky-1, thead .pl-sticky-2, thead .pl-sticky-3 { z-index:6; background:#f1f5f9; }
+  .pl-cell-inp { width:40px; padding:3px 2px; text-align:center; border:1px solid transparent; border-radius:4px; font-size:12px; font-weight:600; background:transparent; transition:background .25s, border-color .25s; }
+  .pl-cell-inp:focus { outline:none; border-color:#2563eb; background:#eff6ff; }
+  .pl-cell-inp.pl-saved { background:#dcfce7 !important; border-color:#16a34a !important; }
+  .pl-sheet-sep { border-left:2px solid #94a3b8 !important; }
+  .pl-rate-row th { font-size:10.5px; font-weight:600; color:#475569; background:#fefce8; text-align:center; padding:2px 3px; }
 </style>
 
 <div class="card">
-  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
+  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:10px;">
     <div>
-      <h2 style="margin:0;">Плюсник / Листики</h2>
-      <p style="margin:3px 0 0;font-size:12.5px;color:var(--muted);">
-        Вводите <code>+</code>, <code>+.</code>, <code>±</code>, <code>-.</code>, <code>-</code>, <code>н</code> или числовые баллы (<code>1</code>, <code>0.8</code>, <code>5</code>). Сохраняется в фоне без перезагрузки, <code>Enter</code> переводит на следующую строку.
+      <h2 style="margin:0;">
+        Плюсник
+        {% if group_filter and group_filter != '__all__' %}
+          <span class="badge b-info" style="font-size:13px;vertical-align:middle;">{{ group_filter }}</span>
+        {% else %}
+          <span class="badge b-warn" style="font-size:12px;vertical-align:middle;">Все участники</span>
+        {% endif %}
+      </h2>
+      <p class="muted" style="font-size:12px;margin:2px 0 0;">
+        Ввод: <code>1</code>, <code>0.8</code>, <code>5</code> или <code>+</code>, <code>+.</code>, <code>±</code>, <code>-.</code>, <code>-</code>, <code>н</code>.
+        Навигация: стрелки ← ↑ → ↓ и Enter. Суммы и % пересчитываются мгновенно при сохранении на сервер.
       </p>
     </div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-      <form method="get" action="/admin/camps/{{ event.event_id }}" style="display:flex;gap:6px;align-items:center;margin:0;">
-        <input type="hidden" name="tab" value="grades">
-        <select name="group_filter" onchange="this.form.submit()" style="padding:5px 8px;font-size:12.5px;">
-          <option value="">Все группы ({{ apps|length }})</option>
-          {% for gn in group_names %}
-            <option value="{{ gn }}" {% if group_filter == gn %}selected{% endif %}>{{ gn }}</option>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+      {% if can_edit_plusnik %}
+      <details style="display:inline-block;">
+        <summary class="btn btn-outline btn-sm" style="list-style:none;cursor:pointer;">⚙ Группы листиков ({{ plusnik_matrix.sheet_groups|length }})</summary>
+        <div style="position:absolute;z-index:20;margin-top:4px;right:24px;width:360px;background:#fff;border:1px solid #cbd5e1;border-radius:10px;padding:12px;box-shadow:0 10px 25px rgba(15,23,42,.12);">
+          <strong style="font-size:13px;display:block;margin-bottom:8px;">Настройка групп листиков (для рейтингов и сводной)</strong>
+          {% for sg in plusnik_matrix.sheet_groups %}
+          <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px;padding-bottom:6px;border-bottom:1px solid #f1f5f9;">
+            <form method="post" action="/admin/camps/{{ event.event_id }}/plusnik/sheet-group" style="display:flex;gap:4px;flex:1;align-items:center;margin:0;">
+              <input type="hidden" name="group_id" value="{{ sg.group_id }}">
+              <input type="hidden" name="group_filter" value="{{ group_filter }}">
+              <input type="text" name="name" value="{{ sg.name }}" style="padding:3px 6px;font-size:12px;">
+              <label style="font-size:11px;white-space:nowrap;display:flex;align-items:center;gap:2px;" title="Группа по умолчанию">
+                <input type="checkbox" name="is_default" value="1" {% if sg.is_default %}checked{% endif %} onchange="this.form.submit()"> деф.
+              </label>
+              <button type="submit" class="btn btn-outline btn-sm" style="padding:2px 6px;font-size:11px;">✓</button>
+            </form>
+            {% if plusnik_matrix.sheet_groups|length > 1 %}
+            <form method="post" action="/admin/camps/{{ event.event_id }}/plusnik/sheet-group" style="margin:0;">
+              <input type="hidden" name="group_id" value="{{ sg.group_id }}">
+              <input type="hidden" name="group_filter" value="{{ group_filter }}">
+              <input type="hidden" name="delete" value="1">
+              <button type="submit" class="btn btn-outline btn-sm" style="padding:2px 6px;font-size:11px;color:#b91c1c;" title="Удалить">×</button>
+            </form>
+            {% endif %}
+          </div>
           {% endfor %}
-        </select>
-      </form>
-      <details style="position:relative;">
-        <summary class="btn btn--sm btn--primary" style="list-style:none;cursor:pointer;">+ Новый листик</summary>
-        <div style="position:absolute;right:0;top:115%;z-index:40;background:#fff;border:1px solid var(--border);border-radius:10px;box-shadow:0 10px 26px rgba(15,23,42,.15);padding:12px;min-width:270px;">
-          <form method="post" action="/admin/camps/{{ event.event_id }}/plusnik/create-sheet" style="display:flex;flex-direction:column;gap:8px;margin:0;">
-            <strong style="font-size:13px;">Добавить листик</strong>
-            <input type="text" name="title" placeholder="Тема (напр. Календари)" required>
-            <div style="display:flex;gap:6px;">
-              <input type="number" name="problems_count" value="10" min="1" max="30" style="width:85px;" title="Кол-во задач" placeholder="Задач">
-              <input type="number" step="0.5" name="default_max" value="1" min="0.5" style="width:85px;" title="Макс. за задачу" placeholder="Макс">
-            </div>
-            <input type="text" name="date_str" placeholder="Дата (напр. 20.12.2026)">
-            <button type="submit" class="btn btn--primary btn--sm">Создать листик</button>
+          <form method="post" action="/admin/camps/{{ event.event_id }}/plusnik/sheet-group" style="display:flex;gap:6px;margin-top:8px;">
+            <input type="hidden" name="group_filter" value="{{ group_filter }}">
+            <input type="text" name="name" placeholder="Новая группа (напр. Праки)" required style="padding:4px 8px;font-size:12px;">
+            <button type="submit" class="btn btn-sm">+ Добавить</button>
           </form>
         </div>
       </details>
+
+      <details style="display:inline-block;">
+        <summary class="btn btn-sm" style="list-style:none;cursor:pointer;">+ Новый листик</summary>
+        <div style="position:absolute;z-index:20;margin-top:4px;right:24px;width:360px;background:#fff;border:1px solid #cbd5e1;border-radius:10px;padding:12px;box-shadow:0 10px 25px rgba(15,23,42,.12);">
+          <form method="post" action="/admin/camps/{{ event.event_id }}/plusnik/create-sheet" style="display:flex;flex-direction:column;gap:8px;">
+            <strong style="font-size:13px;">Создать листик</strong>
+            <input type="text" name="title" placeholder="Тема / название (напр. Праки 1-2)" required>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+              <div>
+                <label class="muted" style="font-size:11px;">Группа листиков</label>
+                <select name="sheet_group_id" style="padding:5px;">
+                  {% for sg in plusnik_matrix.sheet_groups %}
+                    <option value="{{ sg.group_id }}" {% if sg.is_default %}selected{% endif %}>{{ sg.name }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div>
+                <label class="muted" style="font-size:11px;">Учебная группа</label>
+                <select name="group_name" style="padding:5px;">
+                  <option value="">Общий (все)</option>
+                  {% for gn in group_names %}
+                    <option value="{{ gn }}" {% if group_filter == gn %}selected{% endif %}>{{ gn }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+              <div><label class="muted" style="font-size:11px;">Дата</label><input type="text" name="date_str" placeholder="20.12.2026" style="padding:5px;"></div>
+              <div><label class="muted" style="font-size:11px;">Задач</label><input type="number" name="problems_count" value="6" min="1" max="30" style="padding:5px;"></div>
+              <div><label class="muted" style="font-size:11px;">Макс/зад.</label><input type="number" step="0.1" name="default_max" value="1" min="0.1" style="padding:5px;"></div>
+            </div>
+            <button type="submit" class="btn btn-sm">Создать листик</button>
+          </form>
+        </div>
+      </details>
+      {% endif %}
     </div>
   </div>
 
   {% if plusnik_matrix.sheets %}
-    <div class="pl-wrap">
-      <table class="pl-tbl" id="plusnik-matrix-table">
-        <thead>
-          <tr>
-            <th rowspan="3" class="pl-sticky-1" style="text-align:left;vertical-align:bottom;padding:6px 8px;">Участник</th>
-            <th colspan="2" class="pl-sticky-2" style="background:#e2e8f0;font-weight:800;">Рейтинг</th>
-            {% for sh in plusnik_matrix.sheets %}
-              <th colspan="{{ sh.problems|length + 2 }}" class="pl-sheet-sep" style="background:#fff7ed;text-align:center;padding:5px 8px;">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                  <span style="font-weight:800;font-size:12.5px;color:#0f172a;">{{ sh.title }}</span>
-                  {% if sh.date %}<span style="font-size:11px;color:var(--muted);">{{ sh.date }}</span>{% endif %}
-                  <form method="post" action="/admin/camps/{{ event.event_id }}/plusnik/add-problem" style="display:inline-flex;gap:3px;margin:0;align-items:center;">
-                    <input type="hidden" name="sheet_id" value="{{ sh.sheet_id }}">
-                    <input type="text" name="label" placeholder="№" style="width:34px;padding:1px 4px;font-size:11px;" title="Название новой задачи (пусто = следующий номер)">
-                    <button type="submit" class="btn btn--sm" style="padding:1px 6px;font-size:11px;" title="Добавить столбец задачи в этот листик">+ Задача</button>
-                  </form>
-                </div>
+  <div class="pl-wrap">
+    <table class="pl-tbl" id="plusnikTable">
+      <thead>
+        <tr>
+          <th rowspan="3" class="pl-sticky-1" style="text-align:left;vertical-align:bottom;">Фамилия Имя</th>
+          <th colspan="2" class="pl-sticky-2" style="text-align:center;">Общий рейтинг</th>
+          {% for sh in plusnik_matrix.sheets %}
+            <th colspan="{{ 2 + sh.problems|length }}" class="pl-sheet-sep" style="text-align:center;background:#eff6ff;color:#1e3a8a;">
+              <div style="display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;">
+                <strong>{{ sh.title }}</strong>
+                <span class="badge b-info" style="font-size:10px;">{{ sh.sheet_group_name }}</span>
+                {% if sh.date %}<span class="muted" style="font-size:10.5px;">{{ sh.date }}</span>{% endif %}
+                {% if can_edit_plusnik %}
+                <details style="display:inline-block;position:relative;">
+                  <summary style="cursor:pointer;list-style:none;font-size:11px;color:#2563eb;" title="Редактировать листик">✎</summary>
+                  <div style="position:absolute;z-index:30;left:0;top:20px;width:270px;background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:10px;box-shadow:0 8px 20px rgba(0,0,0,.15);text-align:left;">
+                    <form method="post" action="/admin/camps/{{ event.event_id }}/plusnik/edit-sheet" style="display:flex;flex-direction:column;gap:6px;margin:0;">
+                      <input type="hidden" name="sheet_id" value="{{ sh.sheet_id }}">
+                      <input type="hidden" name="group_filter" value="{{ group_filter }}">
+                      <input type="text" name="title" value="{{ sh.title }}" placeholder="Название" style="padding:4px 6px;font-size:12px;">
+                      <select name="sheet_group_id" style="padding:4px;font-size:12px;">
+                        {% for sg in plusnik_matrix.sheet_groups %}
+                          <option value="{{ sg.group_id }}" {% if sh.sheet_group_id == sg.group_id %}selected{% endif %}>{{ sg.name }}</option>
+                        {% endfor %}
+                      </select>
+                      <select name="group_name" style="padding:4px;font-size:12px;">
+                        <option value="">Общий (все группы)</option>
+                        {% for gn in group_names %}
+                          <option value="{{ gn }}" {% if sh.group_name == gn %}selected{% endif %}>{{ gn }}</option>
+                        {% endfor %}
+                      </select>
+                      <div style="display:flex;gap:4px;">
+                        <input type="text" name="date_str" value="{{ sh.date }}" placeholder="Дата" style="padding:4px;font-size:11.5px;width:55%;">
+                        <input type="number" step="0.1" name="default_max" value="{{ sh.default_max }}" placeholder="Макс" style="padding:4px;font-size:11.5px;width:45%;">
+                      </div>
+                      <button type="submit" class="btn btn-sm">Сохранить листик</button>
+                    </form>
+                  </div>
+                </details>
+                <details style="display:inline-block;position:relative;">
+                  <summary style="cursor:pointer;list-style:none;font-size:10.5px;padding:1px 5px;border-radius:4px;background:#dbeafe;color:#1d4ed8;">+ Задача</summary>
+                  <div style="position:absolute;z-index:30;left:0;top:20px;width:210px;background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:8px;box-shadow:0 8px 20px rgba(0,0,0,.15);text-align:left;">
+                    <form method="post" action="/admin/camps/{{ event.event_id }}/plusnik/add-problem" style="display:flex;flex-direction:column;gap:5px;margin:0;">
+                      <input type="hidden" name="sheet_id" value="{{ sh.sheet_id }}">
+                      <input type="text" name="label" placeholder="№ / имя задачи (напр. 7 или М)" style="padding:4px 6px;font-size:12px;">
+                      <input type="number" step="0.1" name="max_score" value="{{ sh.default_max }}" placeholder="Макс. балл" style="padding:4px 6px;font-size:12px;">
+                      <button type="submit" class="btn btn-sm">Добавить</button>
+                    </form>
+                  </div>
+                </details>
+                {% endif %}
+              </div>
+            </th>
+          {% endfor %}
+        </tr>
+        <tr class="pl-rate-row">
+          <th class="pl-sticky-2">%</th>
+          <th class="pl-sticky-3">Σ ({{ plusnik_matrix.grand_max|round(1) }})</th>
+          {% for sh in plusnik_matrix.sheets %}
+            <th class="pl-sheet-sep" style="background:#f8fafc;">Ср.: <span id="pl-shavg-{{ sh.sheet_id }}">{{ sh.avg_pct }}%</span></th>
+            <th style="background:#f8fafc;">Макс: {{ sh.max_total|round(1) }}</th>
+            {% for pr in sh.problems %}
+              <th title="Решаемость задачи {{ pr }}">{{ sh.problem_rates[pr] }}</th>
+            {% endfor %}
+          {% endfor %}
+        </tr>
+        <tr>
+          <th class="pl-sticky-2" style="font-size:11px;">%</th>
+          <th class="pl-sticky-3" style="font-size:11px;">Балл</th>
+          {% for sh in plusnik_matrix.sheets %}
+            <th class="pl-sheet-sep" style="background:#f8fafc;min-width:48px;">%</th>
+            <th style="background:#f8fafc;min-width:46px;">Σ</th>
+            {% for pr in sh.problems %}
+              <th style="text-align:center;min-width:42px;background:#fff;">
+                {% if can_edit_plusnik %}
+                <details style="display:inline-block;position:relative;">
+                  <summary style="cursor:pointer;list-style:none;" title="Нажмите, чтобы переименовать задачу или изменить макс. балл">{{ pr }}</summary>
+                  <div style="position:absolute;z-index:30;left:-60px;top:18px;width:170px;background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:7px;box-shadow:0 8px 18px rgba(0,0,0,.15);text-align:left;">
+                    <form method="post" action="/admin/camps/{{ event.event_id }}/plusnik/edit-problem" style="display:flex;flex-direction:column;gap:4px;margin:0;">
+                      <input type="hidden" name="sheet_id" value="{{ sh.sheet_id }}">
+                      <input type="hidden" name="problem_id" value="{{ pr }}">
+                      <input type="hidden" name="group_filter" value="{{ group_filter }}">
+                      <input type="text" name="new_label" value="{{ pr }}" placeholder="Название" style="padding:3px 5px;font-size:11.5px;">
+                      <input type="number" step="0.1" name="max_score" value="{{ sh.problem_max[pr] }}" placeholder="Макс." style="padding:3px 5px;font-size:11.5px;">
+                      <button type="submit" class="btn btn-sm" style="padding:2px 6px;font-size:11px;">OK</button>
+                    </form>
+                  </div>
+                </details>
+                {% else %}
+                  {{ pr }}
+                {% endif %}
               </th>
             {% endfor %}
-          </tr>
-          <tr>
-            <th class="pl-sticky-2" style="font-size:11px;">%</th>
-            <th class="pl-sticky-3" style="font-size:11px;">Σ ({{ plusnik_matrix.grand_max|int if plusnik_matrix.grand_max == plusnik_matrix.grand_max|int else plusnik_matrix.grand_max }})</th>
-            {% for sh in plusnik_matrix.sheets %}
-              <th class="pl-sheet-sep" style="background:#f8fafc;font-size:11px;">Ср. реш.<br><span style="color:#475569;text-decoration:underline;">{{ sh.avg_pct }}%</span></th>
-              <th class="pl-max-hdr" style="font-size:11px;">Макс:<br>{{ sh.max_total|int if sh.max_total == sh.max_total|int else sh.max_total }}</th>
-              {% for pr in sh.problems %}
-                <th class="pl-rate-cell" title="Средняя решаемость задачи {{ pr }}">{{ sh.problem_rates.get(pr, 0.0) }}</th>
-              {% endfor %}
-            {% endfor %}
-          </tr>
-          <tr>
-            <th class="pl-sticky-2" style="font-size:10.5px;color:var(--muted);">Общ.</th>
-            <th class="pl-sticky-3" style="font-size:10.5px;color:var(--muted);">Балл</th>
-            {% for sh in plusnik_matrix.sheets %}
-              <th class="pl-sheet-sep" style="background:#f8fafc;font-size:10.5px;color:var(--muted);">%</th>
-              <th style="background:#fff1f2;font-size:10.5px;color:#991b1b;">Балл</th>
-              {% for pr in sh.problems %}
-                <th style="text-align:center;background:#f8fafc;font-weight:700;">{{ pr }}</th>
-              {% endfor %}
-            {% endfor %}
-          </tr>
-        </thead>
-        <tbody>
-          {% for row in plusnik_matrix.rows %}
-            {% set r_idx = loop.index0 %}
-            <tr>
-              <td class="pl-sticky-1" title="{{ row.full_name }}">
-                <strong>{{ row.full_name }}</strong>
-                {% if row.grade %}<span style="color:var(--muted);font-size:11px;">({{ row.grade }})</span>{% endif %}
-              </td>
-              <td id="pl-ov-pct-{{ row.local_id }}" class="pl-sticky-2" style="font-weight:700;background:{{ row.overall_bg }};color:#0f172a;">{{ row.overall_pct }}%</td>
-              <td id="pl-ov-sum-{{ row.local_id }}" class="pl-sticky-3" style="font-weight:700;">{{ row.overall_total|int if row.overall_total == row.overall_total|int else row.overall_total }}</td>
-              {% for sh in plusnik_matrix.sheets %}
-                {% set sc = row.sheets.get(sh.sheet_id, {'total': 0, 'pct': 0, 'bg': '#fca5a5', 'cells': {}}) %}
-                <td id="pl-pct-{{ sh.sheet_id }}-{{ row.local_id }}" class="pl-sheet-sep" style="text-align:center;font-weight:700;background:{{ sc.bg }};color:#0f172a;">{{ sc.pct }}%</td>
-                <td id="pl-sum-{{ sh.sheet_id }}-{{ row.local_id }}" style="text-align:center;font-weight:700;">{{ sc.total|int if sc.total == sc.total|int else sc.total }}</td>
-                {% for pr in sh.problems %}
-                  <td style="padding:1px 2px;text-align:center;">
-                    <input type="text"
-                      name="mark"
-                      value="{{ sc.cells.get(pr, '') }}"
-                      data-pl-col="{{ sh.sheet_id }}::{{ pr }}"
-                      data-pl-row="{{ r_idx }}"
-                      class="pl-cell-inp"
-                      hx-post="/admin/camps/{{ event.event_id }}/plusnik/mark"
-                      hx-trigger="change"
-                      hx-vals='{"sheet_id":"{{ sh.sheet_id }}","local_id":"{{ row.local_id }}","problem":"{{ pr }}"}'
-                      hx-swap="none"
-                      onkeydown="plusnikKeyNav(event, this)">
-                  </td>
-                {% endfor %}
-              {% endfor %}
-            </tr>
-          {% else %}
-            <tr>
-              <td colspan="6" style="padding:12px;color:var(--muted);">Участников пока нет.</td>
-            </tr>
           {% endfor %}
-        </tbody>
-      </table>
-    </div>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in plusnik_matrix.rows %}
+        {% set row_idx = loop.index0 %}
+        {% set col_counter = namespace(idx=0) %}
+        <tr>
+          <td class="pl-sticky-1">
+            <strong>{{ row.full_name }}</strong>
+            {% if row.grade %}<span class="muted" style="font-size:11px;">({{ row.grade }})</span>{% endif %}
+            {% if row.transferred_to %}
+              <span class="badge b-warn" style="font-size:10px;" title="Ученик переведён в другую группу, прошлые баллы сохранены">→ {{ row.transferred_to }}</span>
+            {% endif %}
+          </td>
+          <td class="pl-sticky-2" style="padding:2px;">
+            <span id="pl-ov-pct-{{ row.local_id }}" style="display:block;padding:4px 6px;border-radius:4px;font-weight:700;background:{{ row.overall_bg }};color:#0f172a;">{{ row.overall_pct }}%</span>
+          </td>
+          <td class="pl-sticky-3">
+            <span id="pl-ov-sum-{{ row.local_id }}" style="font-weight:700;">{{ '%g'|format(row.overall_total) }}</span>
+          </td>
+          {% for sh in plusnik_matrix.sheets %}
+            {% set st = row.sheets.get(sh.sheet_id, {'total': 0, 'pct': 0, 'bg': '#fca5a5', 'cells': {}}) %}
+            <td class="pl-sheet-sep" style="text-align:center;padding:2px;">
+              <span id="pl-pct-{{ sh.sheet_id }}-{{ row.local_id }}" style="display:block;padding:4px 6px;border-radius:4px;font-weight:700;background:{{ st.bg }};color:#0f172a;">{{ st.pct }}%</span>
+            </td>
+            <td style="text-align:center;">
+              <span id="pl-sum-{{ sh.sheet_id }}-{{ row.local_id }}" style="font-weight:700;">{{ '%g'|format(st.total) }}</span>
+            </td>
+            {% for pr in sh.problems %}
+              <td style="padding:1px;text-align:center;">
+                {% if can_edit_plusnik %}
+                <input type="text"
+                       class="pl-cell-inp"
+                       name="mark"
+                       value="{{ st.cells.get(pr, '') }}"
+                       data-row="{{ row_idx }}"
+                       data-col="{{ col_counter.idx }}"
+                       hx-post="/admin/camps/{{ event.event_id }}/plusnik/mark"
+                       hx-vals='{"sheet_id": "{{ sh.sheet_id }}", "local_id": "{{ row.local_id }}", "problem": "{{ pr }}"}'
+                       hx-trigger="change"
+                       hx-swap="none"
+                       hx-on::after-request="if(event.detail.successful){this.classList.add('pl-saved');setTimeout(()=>this.classList.remove('pl-saved'),650);}">
+                {% else %}
+                  <span>{{ st.cells.get(pr, '') }}</span>
+                {% endif %}
+              </td>
+              {% set col_counter.idx = col_counter.idx + 1 %}
+            {% endfor %}
+          {% endfor %}
+        </tr>
+        {% else %}
+        <tr><td colspan="20" class="muted" style="text-align:center;padding:16px;">В этой группе пока нет участников.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
   {% else %}
-    <div style="padding:20px;text-align:center;border:1px dashed var(--border);border-radius:10px;color:var(--muted);">
-      Листиков пока нет. Нажмите <strong>«+ Новый листик»</strong> сверху, чтобы добавить первый листик задач.
-    </div>
+    <p class="muted" style="font-size:13px;">Для этой группы ещё не создано ни одного листика. Нажмите «+ Новый листик» выше.</p>
   {% endif %}
 </div>
 
 <script>
-function plusnikKeyNav(ev, inp) {
-  if (ev.key === 'Enter') {
-    ev.preventDefault();
-    inp.dispatchEvent(new Event('change', { bubbles: true }));
-    var col = inp.getAttribute('data-pl-col');
-    var nextRow = parseInt(inp.getAttribute('data-pl-row'), 10) + 1;
-    var nextInp = document.querySelector('input[data-pl-col="' + col + '"][data-pl-row="' + nextRow + '"]');
-    if (nextInp) { nextInp.focus(); nextInp.select(); }
-  }
-}
+(function() {
+  var tbl = document.getElementById('plusnikTable');
+  if (!tbl) return;
+  tbl.addEventListener('keydown', function(e) {
+    var el = e.target;
+    if (!el || !el.classList.contains('pl-cell-inp')) return;
+    var r = parseInt(el.dataset.row, 10);
+    var c = parseInt(el.dataset.col, 10);
+    var nr = r, nc = c;
+    if (e.key === 'ArrowDown' || e.key === 'Enter') { nr = r + 1; }
+    else if (e.key === 'ArrowUp') { nr = r - 1; }
+    else if (e.key === 'ArrowRight' && el.selectionEnd === el.value.length) { nc = c + 1; }
+    else if (e.key === 'ArrowLeft' && el.selectionStart === 0) { nc = c - 1; }
+    else { return; }
+    var nxt = tbl.querySelector('input.pl-cell-inp[data-row="' + nr + '"][data-col="' + nc + '"]');
+    if (nxt) {
+      e.preventDefault();
+      if (e.key === 'Enter') { el.dispatchEvent(new Event('change', {bubbles: true})); }
+      nxt.focus();
+      nxt.select();
+    }
+  });
+})();
 </script>

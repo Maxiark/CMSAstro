@@ -101,15 +101,53 @@ def _sheet_problem_max(sheet: dict[str, Any], prob: str) -> float:
         return 1.0
 
 
-def _compute_plusnik_totals(plusnik_cfg: Any) -> dict[str, float]:
-    """Compute total plusnik score per local_id across all sheets."""
+def _normalize_plusnik_sheet_groups(plusnik_cfg: Any) -> list[dict[str, Any]]:
+    """Return normalized configurable sheet groups (e.g. Seminars, Practicums, Tests) with one default."""
+    raw = plusnik_cfg.get("sheet_groups") if isinstance(plusnik_cfg, dict) else None
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    if isinstance(raw, list):
+        for g in raw:
+            if not isinstance(g, dict):
+                continue
+            gid = str(g.get("group_id") or "").strip()
+            name = str(g.get("name") or "").strip()
+            if not gid or not name or gid in seen:
+                continue
+            seen.add(gid)
+            out.append({"group_id": gid, "name": name, "is_default": bool(g.get("is_default", False))})
+    if not out:
+        out = [{"group_id": "sg_default", "name": "Основная", "is_default": True}]
+    if not any(g["is_default"] for g in out):
+        out[0]["is_default"] = True
+    return out
+
+
+def _default_plusnik_sheet_group_id(plusnik_cfg: Any) -> str:
+    """Return group_id of the default sheet group."""
+    groups = _normalize_plusnik_sheet_groups(plusnik_cfg)
+    for g in groups:
+        if g.get("is_default"):
+            return str(g["group_id"])
+    return str(groups[0]["group_id"])
+
+
+def _compute_plusnik_totals_detailed(plusnik_cfg: Any) -> dict[str, Any]:
+    """Compute total and per-sheet-group plusnik scores per local_id."""
     if not isinstance(plusnik_cfg, dict):
-        return {}
+        return {"totals": {}, "by_group": {}, "sheet_groups": _normalize_plusnik_sheet_groups({})}
+    sheet_groups = _normalize_plusnik_sheet_groups(plusnik_cfg)
+    def_gid = _default_plusnik_sheet_group_id(plusnik_cfg)
+    valid_gids = {g["group_id"] for g in sheet_groups}
     sheets = plusnik_cfg.get("sheets") or []
     marks = plusnik_cfg.get("marks") if isinstance(plusnik_cfg.get("marks"), dict) else {}
     totals: dict[str, float] = {}
+    by_group: dict[str, dict[str, float]] = {}
     for sh in sheets:
         sid = str(sh.get("sheet_id") or "")
+        sgid = str(sh.get("sheet_group_id") or def_gid)
+        if sgid not in valid_gids:
+            sgid = def_gid
         smarks = marks.get(sid) if isinstance(marks.get(sid), dict) else {}
         for lid, stu_m in smarks.items():
             if not isinstance(stu_m, dict):
@@ -119,8 +157,84 @@ def _compute_plusnik_totals(plusnik_cfg: Any) -> dict[str, float]:
                 m_str = str(cell.get("mark", "")) if isinstance(cell, dict) else str(cell or "")
                 _, val = _parse_plusnik_mark_value(m_str, _sheet_problem_max(sh, str(prob)))
                 s_sum += val
-            totals[str(lid)] = round(totals.get(str(lid), 0.0) + s_sum, 2)
-    return totals
+            lid_s = str(lid)
+            totals[lid_s] = round(totals.get(lid_s, 0.0) + s_sum, 2)
+            bg = by_group.setdefault(lid_s, {})
+            bg[sgid] = round(bg.get(sgid, 0.0) + s_sum, 2)
+    return {"totals": totals, "by_group": by_group, "sheet_groups": sheet_groups}
+
+
+def _compute_plusnik_totals(plusnik_cfg: Any) -> dict[str, float]:
+    """Compute total plusnik score per local_id across all sheets."""
+    return _compute_plusnik_totals_detailed(plusnik_cfg)["totals"]
+
+
+DEFAULT_CAMP_PERMISSIONS: dict[str, dict[str, str]] = {
+    "plusnik":        {"ADMIN": "edit", "CURATOR": "edit", "COUNSELOR": "view", "TEACHER": "edit", "JURY": "edit"},
+    "summary":        {"ADMIN": "edit", "CURATOR": "edit", "COUNSELOR": "view", "TEACHER": "view", "JURY": "view"},
+    "schedule":       {"ADMIN": "edit", "CURATOR": "edit", "COUNSELOR": "view", "TEACHER": "view", "JURY": "view"},
+    "housing":        {"ADMIN": "edit", "CURATOR": "edit", "COUNSELOR": "edit", "TEACHER": "view", "JURY": "none"},
+    "groups":         {"ADMIN": "edit", "CURATOR": "edit", "COUNSELOR": "edit", "TEACHER": "view", "JURY": "view"},
+    "headcount":      {"ADMIN": "edit", "CURATOR": "edit", "COUNSELOR": "none", "TEACHER": "none", "JURY": "none"},
+    "docs_scans":     {"ADMIN": "edit", "CURATOR": "edit", "COUNSELOR": "none", "TEACHER": "none", "JURY": "none"},
+    "docs_originals": {"ADMIN": "edit", "CURATOR": "edit", "COUNSELOR": "edit", "TEACHER": "none", "JURY": "none"},
+    "announcements":  {"ADMIN": "edit", "CURATOR": "edit", "COUNSELOR": "edit", "TEACHER": "view", "JURY": "view"},
+    "forms":          {"ADMIN": "edit", "CURATOR": "edit", "COUNSELOR": "none", "TEACHER": "none", "JURY": "none"},
+}
+
+
+def _normalize_camp_permissions(raw: Any) -> dict[str, dict[str, str]]:
+    """Normalize camp section-by-role permissions matrix with defaults."""
+    out: dict[str, dict[str, str]] = {}
+    raw_d = raw if isinstance(raw, dict) else {}
+    for sec, defaults in DEFAULT_CAMP_PERMISSIONS.items():
+        sec_in = raw_d.get(sec) if isinstance(raw_d.get(sec), dict) else {}
+        sec_out: dict[str, str] = {}
+        for role, def_lvl in defaults.items():
+            if role == "ADMIN":
+                sec_out[role] = "edit"
+            else:
+                v = str(sec_in.get(role) or def_lvl).strip().lower()
+                sec_out[role] = v if v in {"none", "view", "edit"} else def_lvl
+        out[sec] = sec_out
+    return out
+
+
+MEAL_POS_LABELS: dict[str, str] = {
+    "before_breakfast": "До завтрака",
+    "after_breakfast": "После завтрака",
+    "after_lunch": "После обеда",
+    "after_dinner": "После ужина",
+}
+
+
+def _meals_from_override(entry: Any) -> tuple[bool, bool, bool, bool, str]:
+    """Return (breakfast, lunch, dinner, present_end_of_day, meta_label) from a daily override entry."""
+    if isinstance(entry, bool):
+        return (entry, entry, entry, entry, "")
+    if isinstance(entry, dict):
+        ev = str(entry.get("event") or "").strip()
+        pos = str(entry.get("meal_pos") or "before_breakfast").strip()
+        if ev == "depart":
+            if pos == "before_breakfast":
+                return (False, False, False, False, "Уехал до завтрака")
+            if pos == "after_breakfast":
+                return (True, False, False, False, "Уехал после завтрака")
+            if pos == "after_lunch":
+                return (True, True, False, False, "Уехал после обеда")
+            return (True, True, True, False, "Уехал после ужина")
+        if ev == "arrive":
+            if pos == "before_breakfast":
+                return (True, True, True, True, "Заехал до завтрака")
+            if pos == "after_breakfast":
+                return (False, True, True, True, "Заехал после завтрака")
+            if pos == "after_lunch":
+                return (False, False, True, True, "Заехал после обеда")
+            return (False, False, False, True, "Заехал после ужина")
+        pres = bool(entry.get("present", True))
+        return (pres, pres, pres, pres, str(entry.get("note") or ""))
+    pres = bool(entry)
+    return (pres, pres, pres, pres, "")
 
 DEFAULT_CAMP_FORM_CONFIG: dict[str, Any] = {
     "questions": [
@@ -198,6 +312,7 @@ def _normalize_camp_doc_spec(d: dict[str, Any]) -> dict[str, Any]:
         "key": str(d.get("key", "")).strip(),
         "label": str(d.get("label", "")).strip(),
         "required": bool(d.get("required", True)),
+        "require_original": bool(d.get("require_original", False)),
         "storage_class": sc,
         "ttl_days": ttl,
     }
@@ -339,12 +454,15 @@ def _build_headcount_report(
     daily_ov = hc.get("daily_overrides") if isinstance(hc.get("daily_overrides"), dict) else {}
     stu_ov = daily_ov.get("student") if isinstance(daily_ov.get("student"), dict) else {}
     stf_ov = daily_ov.get("staff") if isinstance(daily_ov.get("staff"), dict) else {}
+    presence_log = list(hc.get("presence_log") or [])
     for st_item in students_out:
         st_item["day_presence"] = {}
+        st_item["day_meta"] = {}
     for sf_item in staff_out:
         sf_item["day_presence"] = {}
+        sf_item["day_meta"] = {}
 
-    # Forecast by day (supporting multi-arrival/departure daily overrides)
+    # Forecast by day (supporting multi-arrival/departure daily overrides & 4 meal positions)
     forecast: list[dict[str, Any]] = []
     days_list: list[str] = []
     cur = start_d
@@ -358,10 +476,10 @@ def _build_headcount_report(
             ov_map = stu_ov.get(lid) if isinstance(stu_ov.get(lid), dict) else {}
             if st_item["status"] in {"DECLINED"} and day_iso not in ov_map:
                 st_item["day_presence"][day_iso] = False
+                st_item["day_meta"][day_iso] = ""
                 continue
             if day_iso in ov_map:
-                pres = bool(ov_map[day_iso])
-                b, l, dn = (True, True, True) if pres else (False, False, False)
+                b, l, dn, pres, meta_lbl = _meals_from_override(ov_map[day_iso])
             else:
                 b, l, dn = _meals_on_date(
                     cur,
@@ -371,7 +489,9 @@ def _build_headcount_report(
                     st_item["departure_slot"],
                 )
                 pres = bool(b or l or dn)
+                meta_lbl = ""
             st_item["day_presence"][day_iso] = pres
+            st_item["day_meta"][day_iso] = meta_lbl
             sb += int(b)
             sl += int(l)
             sd += int(dn)
@@ -379,8 +499,7 @@ def _build_headcount_report(
             uid = sf_item["user_id"]
             ov_map = stf_ov.get(uid) if isinstance(stf_ov.get(uid), dict) else {}
             if day_iso in ov_map:
-                pres = bool(ov_map[day_iso])
-                b, l, dn = (True, True, True) if pres else (False, False, False)
+                b, l, dn, pres, meta_lbl = _meals_from_override(ov_map[day_iso])
             else:
                 b, l, dn = _meals_on_date(
                     cur,
@@ -390,7 +509,9 @@ def _build_headcount_report(
                     sf_item["departure_slot"],
                 )
                 pres = bool(b or l or dn)
+                meta_lbl = ""
             sf_item["day_presence"][day_iso] = pres
+            sf_item["day_meta"][day_iso] = meta_lbl
             tb += int(b)
             tl += int(l)
             td += int(dn)
@@ -422,6 +543,7 @@ def _build_headcount_report(
         "staff": staff_out,
         "forecast": forecast,
         "dietary_alerts": dietary_alerts,
+        "presence_log": list(reversed(presence_log[-80:])),
     }
 
 
@@ -980,8 +1102,9 @@ class CoreStore(Protocol):
         subject: str,
         teacher: str = "",
         room: str = "",
+        span: int = 1,
     ) -> dict[str, Any]:
-        """Update one (row, group) cell in the camp timetable matrix."""
+        """Update one (row, group) cell with optional colspan in the camp timetable matrix."""
 
     async def update_camp_timetable_row(
         self,
@@ -993,8 +1116,10 @@ class CoreStore(Protocol):
         time_str: str = "",
         title: str = "",
         delete: bool = False,
+        action: str = "",
+        insert_at: int | None = None,
     ) -> bool:
-        """Add, update, or delete a row (pair or full-width regime event) in a camp timetable day."""
+        """Add, reorder, update, or delete a row in a camp timetable day."""
 
     async def get_camp_plusnik(self, event_id: UUID) -> dict[str, Any]:
         """Return olympiad plusnik sheets and marks for a camp event."""
@@ -1008,8 +1133,9 @@ class CoreStore(Protocol):
         problem_labels: list[str] | None = None,
         date_str: str = "",
         default_max: float = 1.0,
+        sheet_group_id: str = "",
     ) -> dict[str, Any]:
-        """Create a new problem sheet in the camp plusnik."""
+        """Create a new problem sheet inside the camp plusnik."""
 
     async def add_camp_plusnik_problem(
         self,
@@ -1038,8 +1164,120 @@ class CoreStore(Protocol):
         person_key: str,
         day_iso: str,
         present: bool | None = None,
+        event_type: str = "",
+        meal_pos: str = "",
     ) -> dict[str, Any]:
-        """Toggle or explicitly set a person's presence on a specific camp day for multi-arrival tracking."""
+        """Wave 16 store method."""
+
+    async def record_camp_presence_event(
+        self,
+        event_id: UUID,
+        kind: str,
+        person_key: str,
+        event_type: str,
+        day_iso: str,
+        meal_pos: str = "before_breakfast",
+        reason: str = "",
+        return_date: str = "",
+        return_meal_pos: str = "before_breakfast",
+        actor: str = "",
+    ) -> dict[str, Any]:
+        """Wave 16 store method."""
+
+    async def save_camp_plusnik_sheet_group(
+        self,
+        event_id: UUID,
+        name: str = "",
+        group_id: str = "",
+        is_default: bool = False,
+        delete: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Wave 16 store method."""
+
+    async def update_camp_plusnik_sheet(
+        self,
+        event_id: UUID,
+        sheet_id: str,
+        title: str | None = None,
+        sheet_group_id: str | None = None,
+        study_group: str | None = None,
+        date_str: str | None = None,
+        default_max: float | None = None,
+    ) -> dict[str, Any] | None:
+        """Wave 16 store method."""
+
+    async def update_camp_plusnik_problem(
+        self,
+        event_id: UUID,
+        sheet_id: str,
+        problem_id: str,
+        new_label: str = "",
+        max_score: float | None = None,
+    ) -> dict[str, Any] | None:
+        """Wave 16 store method."""
+
+    async def bulk_assign_camp_group(
+        self,
+        event_id: UUID,
+        local_ids: list[str],
+        group_name: str,
+    ) -> int:
+        """Wave 16 store method."""
+
+    async def get_camp_group_history(self, event_id: UUID) -> dict[str, list[str]]:
+        """Wave 16 store method."""
+
+    async def get_metric_scores_by_gid(self, field_key: str) -> dict[UUID, float]:
+        """Wave 16 store method."""
+
+    async def toggle_camp_doc_original(
+        self, event_id: UUID, local_id: str, doc_key: str, received: bool
+    ) -> dict[str, Any]:
+        """Wave 16 store method."""
+
+    async def get_camp_doc_originals(self, event_id: UUID) -> dict[str, dict[str, Any]]:
+        """Wave 16 store method."""
+
+    async def list_camp_surveys(self, event_id: UUID) -> list[dict[str, Any]]:
+        """Wave 16 store method."""
+
+    async def create_camp_survey(
+        self, event_id: UUID, title: str, audience: str = "all"
+    ) -> dict[str, Any]:
+        """Wave 16 store method."""
+
+    async def update_camp_survey_questions(
+        self, event_id: UUID, survey_id: str, questions: list[dict[str, Any]]
+    ) -> dict[str, Any] | None:
+        """Wave 16 store method."""
+
+    async def send_camp_survey(self, event_id: UUID, survey_id: str) -> int:
+        """Wave 16 store method."""
+
+    async def submit_camp_survey_response(
+        self, event_id: UUID, survey_id: str, local_id: str, answers: dict[str, Any]
+    ) -> bool:
+        """Wave 16 store method."""
+
+    async def get_camp_permissions(self, event_id: UUID) -> dict[str, dict[str, str]]:
+        """Wave 16 store method."""
+
+    async def update_camp_permissions(
+        self, event_id: UUID, perms: dict[str, dict[str, str]]
+    ) -> dict[str, dict[str, str]]:
+        """Wave 16 store method."""
+
+    async def get_camp_base_token(self, event_id: UUID) -> str:
+        """Wave 16 store method."""
+
+    async def rotate_camp_base_token(self, event_id: UUID, disable: bool = False) -> str:
+        """Wave 16 store method."""
+
+    async def resolve_camp_by_base_token(self, token: str) -> dict[str, Any] | None:
+        """Wave 16 store method."""
+
+    async def search_staff_candidates(self, query: str = "") -> list[dict[str, Any]]:
+        """Wave 16 store method."""
 
     async def get_camp_sheet(self, event_id: UUID, pii_cipher: Any = None) -> dict[str, Any]:
         """Return camp spreadsheet columns and participant rows with cells."""
@@ -2821,6 +3059,33 @@ class PostgresCoreStore:
                         "latest_at": dt_str,
                     }
                 )
+            # Enrich labels for plusnik aggregate keys
+            camp_rows = await conn.fetch(
+                "SELECT event_id, title, config_json FROM core.events WHERE module_id = 'camp' AND COALESCE(is_archived, FALSE) = FALSE"
+            )
+            seen_fk = {m["field_key"] for m in out}
+            for cr in camp_rows:
+                c_cfg = json.loads(cr["config_json"]) if isinstance(cr["config_json"], str) else dict(cr["config_json"] or {})
+                pl = c_cfg.get("plusnik") if isinstance(c_cfg.get("plusnik"), dict) else {}
+                if not (pl.get("sheets") or []):
+                    continue
+                ev_hex = str(cr["event_id"]).replace("-", "")[:12]
+                c_title = str(cr["title"] or "Сборы")
+                all_fk = f"mod.camp_plusnik.{ev_hex}.all"
+                for m in out:
+                    if m["field_key"] == all_fk:
+                        m["label"] = f"{c_title} — Плюсник (все листики) ({m['count']} чел.)"
+                if all_fk not in seen_fk:
+                    out.append({"field_key": all_fk, "label": f"{c_title} — Плюсник (все листики)", "count": 0, "latest_at": ""})
+                    seen_fk.add(all_fk)
+                for sg in _normalize_plusnik_sheet_groups(pl):
+                    sg_fk = f"mod.camp_plusnik.{ev_hex}.grp.{sg['group_id']}"
+                    for m in out:
+                        if m["field_key"] == sg_fk:
+                            m["label"] = f"{c_title} — Плюсник: {sg['name']} ({m['count']} чел.)"
+                    if sg_fk not in seen_fk:
+                        out.append({"field_key": sg_fk, "label": f"{c_title} — Плюсник: {sg['name']}", "count": 0, "latest_at": ""})
+                        seen_fk.add(sg_fk)
             return out
 
     async def preview_camp_by_rating(
@@ -3400,9 +3665,11 @@ class PostgresCoreStore:
         subject: str,
         teacher: str = "",
         room: str = "",
+        span: int = 1,
     ) -> dict[str, Any]:
-        """Update one (row, group) cell in the camp timetable matrix in Postgres."""
-        cell = {"subject": subject.strip(), "teacher": teacher.strip(), "room": room.strip()}
+        """Update one (row, group) cell with optional colspan in the camp timetable matrix in Postgres."""
+        sp = max(1, min(20, int(span or 1)))
+        cell = {"subject": subject.strip(), "teacher": teacher.strip(), "room": room.strip(), "span": sp}
         async with self._pool.acquire() as conn:
             cfg = await self._get_event_cfg_pg(conn, event_id)
             days = cfg.setdefault("timetable", {"days": {}}).setdefault("days", {})
@@ -3425,8 +3692,10 @@ class PostgresCoreStore:
         time_str: str = "",
         title: str = "",
         delete: bool = False,
+        action: str = "",
+        insert_at: int | None = None,
     ) -> bool:
-        """Add, update, or delete a row in a camp timetable day in Postgres."""
+        """Add, reorder, update, or delete a row in a camp timetable day in Postgres."""
         async with self._pool.acquire() as conn:
             cfg = await self._get_event_cfg_pg(conn, event_id)
             days = cfg.setdefault("timetable", {"days": {}}).setdefault("days", {})
@@ -3436,6 +3705,12 @@ class PostgresCoreStore:
             rows = day_obj.setdefault("rows", [])
             if delete and row_id:
                 day_obj["rows"] = [r for r in rows if r.get("row_id") != row_id]
+            elif action in {"move_up", "move_down"} and row_id:
+                idx = next((i for i, r in enumerate(rows) if r.get("row_id") == row_id), -1)
+                if action == "move_up" and idx > 0:
+                    rows[idx - 1], rows[idx] = rows[idx], rows[idx - 1]
+                elif action == "move_down" and 0 <= idx < len(rows) - 1:
+                    rows[idx], rows[idx + 1] = rows[idx + 1], rows[idx]
             elif row_id:
                 for r in rows:
                     if r.get("row_id") == row_id:
@@ -3444,23 +3719,31 @@ class PostgresCoreStore:
                         r["title"] = title.strip()
                         break
             else:
-                rows.append({
+                new_row = {
                     "row_id": f"r_{uuid4().hex[:6]}",
                     "kind": "common" if kind == "common" else "pair",
                     "label": label.strip(),
                     "time": time_str.strip(),
                     "title": title.strip(),
                     "cells": {},
-                })
+                }
+                if insert_at is not None and 0 <= int(insert_at) <= len(rows):
+                    rows.insert(int(insert_at), new_row)
+                else:
+                    rows.append(new_row)
             await self._save_event_cfg_pg(conn, event_id, cfg)
         return True
 
     async def get_camp_plusnik(self, event_id: UUID) -> dict[str, Any]:
-        """Return olympiad plusnik sheets and marks from Postgres config_json."""
+        """Return olympiad plusnik sheets, sheet_groups, and marks from Postgres config_json."""
         async with self._pool.acquire() as conn:
             cfg = await self._get_event_cfg_pg(conn, event_id)
         pl = cfg.get("plusnik") if isinstance(cfg.get("plusnik"), dict) else {}
-        return {"sheets": list(pl.get("sheets") or []), "marks": dict(pl.get("marks") or {})}
+        return {
+            "sheets": list(pl.get("sheets") or []),
+            "sheet_groups": _normalize_plusnik_sheet_groups(pl),
+            "marks": dict(pl.get("marks") or {}),
+        }
 
     async def create_camp_plusnik_sheet(
         self,
@@ -3471,6 +3754,7 @@ class PostgresCoreStore:
         problem_labels: list[str] | None = None,
         date_str: str = "",
         default_max: float = 1.0,
+        sheet_group_id: str = "",
     ) -> dict[str, Any]:
         """Create a new problem sheet inside the camp plusnik in Postgres config_json."""
         sid = f"sh_{uuid4().hex[:8]}"
@@ -3483,18 +3767,23 @@ class PostgresCoreStore:
             dmax = max(0.1, float(default_max))
         except (TypeError, ValueError):
             dmax = 1.0
-        sheet = {
-            "sheet_id": sid,
-            "title": title.strip() or "Листок",
-            "group_name": group_name.strip(),
-            "date": date_str.strip() or datetime.now(timezone.utc).strftime("%d.%m.%Y"),
-            "default_max": dmax,
-            "problem_max": {},
-            "problems": probs,
-        }
         async with self._pool.acquire() as conn:
             cfg = await self._get_event_cfg_pg(conn, event_id)
             pl = cfg.setdefault("plusnik", {"sheets": [], "marks": {}})
+            sg_list = _normalize_plusnik_sheet_groups(pl)
+            pl["sheet_groups"] = sg_list
+            valid_sg = {g["group_id"] for g in sg_list}
+            sgid = sheet_group_id.strip() if sheet_group_id.strip() in valid_sg else _default_plusnik_sheet_group_id(pl)
+            sheet = {
+                "sheet_id": sid,
+                "title": title.strip() or "Листок",
+                "group_name": group_name.strip(),
+                "sheet_group_id": sgid,
+                "date": date_str.strip() or datetime.now(timezone.utc).strftime("%d.%m.%Y"),
+                "default_max": dmax,
+                "problem_max": {},
+                "problems": probs,
+            }
             pl.setdefault("sheets", []).append(sheet)
             pl.setdefault("marks", {})[sid] = {}
             await self._save_event_cfg_pg(conn, event_id, cfg)
@@ -3578,6 +3867,8 @@ class PostgresCoreStore:
                 event_id,
                 local_id,
             )
+        det_totals = _compute_plusnik_totals_detailed(pl)
+        ev_hex = str(event_id).replace("-", "")[:12]
         if gid_val is not None:
             await self.write_fact(
                 gid=gid_val,
@@ -3587,6 +3878,24 @@ class PostgresCoreStore:
                 idempotency_key=f"plusnik-{event_id}-{sheet_id}-{local_id}-{total}-{now_iso}",
                 created_by=f"staff:{graded_by}",
             )
+            ov_tot = det_totals["totals"].get(local_id, 0.0)
+            await self.write_fact(
+                gid=gid_val,
+                event_id=event_id,
+                field_key=f"mod.camp_plusnik.{ev_hex}.all",
+                value=ov_tot,
+                idempotency_key=f"plusnik-all-{ev_hex}-{local_id}-{ov_tot}-{now_iso}",
+                created_by=f"staff:{graded_by}",
+            )
+            for sg_id, sg_val in (det_totals["by_group"].get(local_id) or {}).items():
+                await self.write_fact(
+                    gid=gid_val,
+                    event_id=event_id,
+                    field_key=f"mod.camp_plusnik.{ev_hex}.grp.{sg_id}",
+                    value=sg_val,
+                    idempotency_key=f"plusnik-grp-{ev_hex}-{sg_id}-{local_id}-{sg_val}-{now_iso}",
+                    created_by=f"staff:{graded_by}",
+                )
         pct = round((total / max_total) * 100) if max_total > 0 else 0
         return {"mark": clean_mark, "value": val, "total": total, "max_total": max_total, "pct": pct, "sheet_title": sheet_title}
 
@@ -3597,8 +3906,10 @@ class PostgresCoreStore:
         person_key: str,
         day_iso: str,
         present: bool | None = None,
+        event_type: str = "",
+        meal_pos: str = "",
     ) -> dict[str, Any]:
-        """Toggle or explicitly set a person's presence on a specific camp day in Postgres config_json."""
+        """Toggle or explicitly set a person's presence (with optional meal position) on a camp day in Postgres."""
         k_norm = "student" if kind == "student" else "staff"
         d_clean = day_iso.strip()[:10]
         async with self._pool.acquire() as conn:
@@ -3607,12 +3918,18 @@ class PostgresCoreStore:
             ov = dict(hc.get("daily_overrides") or {})
             bucket = dict(ov.get(k_norm) or {})
             person_days = dict(bucket.get(person_key) or {})
-            if present is None:
-                cur = bool(person_days.get(d_clean, True))
-                new_val = not cur
+            if event_type in {"depart", "arrive"}:
+                pos = meal_pos if meal_pos in MEAL_POS_LABELS else "before_breakfast"
+                person_days[d_clean] = {"present": event_type == "arrive", "event": event_type, "meal_pos": pos}
+                new_val = event_type == "arrive"
             else:
-                new_val = bool(present)
-            person_days[d_clean] = new_val
+                if present is None:
+                    cur_entry = person_days.get(d_clean, True)
+                    _, _, _, cur_p, _ = _meals_from_override(cur_entry)
+                    new_val = not cur_p
+                else:
+                    new_val = bool(present)
+                person_days[d_clean] = new_val
             bucket[person_key] = person_days
             ov[k_norm] = bucket
             hc["daily_overrides"] = ov
@@ -3620,15 +3937,429 @@ class PostgresCoreStore:
             await self._save_event_cfg_pg(conn, event_id, cfg)
         return {"day": d_clean, "present": new_val}
 
+    async def record_camp_presence_event(
+        self,
+        event_id: UUID,
+        kind: str,
+        person_key: str,
+        event_type: str,
+        day_iso: str,
+        meal_pos: str = "before_breakfast",
+        reason: str = "",
+        return_date: str = "",
+        return_meal_pos: str = "before_breakfast",
+        actor: str = "",
+    ) -> dict[str, Any]:
+        """Log a departure/arrival event and cascade daily overrides forward in Postgres."""
+        k_norm = "student" if kind == "student" else "staff"
+        ev_t = "depart" if event_type == "depart" else "arrive"
+        pos = meal_pos if meal_pos in MEAL_POS_LABELS else "before_breakfast"
+        ret_pos = return_meal_pos if return_meal_pos in MEAL_POS_LABELS else "before_breakfast"
+        d_start = _parse_iso_date(day_iso)
+        if d_start is None:
+            d_start = datetime.now(timezone.utc).date()
+        d_ret = _parse_iso_date(return_date) if return_date else None
+        now_iso = datetime.now(timezone.utc).isoformat()
+        log_entry = {
+            "id": f"pe_{uuid4().hex[:8]}",
+            "kind": k_norm,
+            "person_key": person_key,
+            "event_type": ev_t,
+            "date": d_start.isoformat(),
+            "meal_pos": pos,
+            "reason": reason.strip(),
+            "return_date": d_ret.isoformat() if d_ret else "",
+            "return_meal_pos": ret_pos if d_ret else "",
+            "actor": actor.strip(),
+            "created_at": now_iso,
+        }
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+            hc = dict(cfg.get("headcount") or {})
+            info_cfg = cfg.get("info") if isinstance(cfg.get("info"), dict) else {}
+            camp_end = _parse_iso_date(hc.get("end_date")) or _parse_iso_date(info_cfg.get("end_date")) or (d_start + timedelta(days=14))
+            if camp_end < d_start:
+                camp_end = d_start
+            ov = dict(hc.get("daily_overrides") or {})
+            bucket = dict(ov.get(k_norm) or {})
+            person_days = dict(bucket.get(person_key) or {})
+            person_days[d_start.isoformat()] = {"present": ev_t == "arrive", "event": ev_t, "meal_pos": pos}
+            cur = d_start + timedelta(days=1)
+            while cur <= camp_end:
+                if ev_t == "depart":
+                    if d_ret and cur == d_ret:
+                        person_days[cur.isoformat()] = {"present": True, "event": "arrive", "meal_pos": ret_pos}
+                    elif d_ret and cur > d_ret:
+                        person_days[cur.isoformat()] = True
+                    else:
+                        person_days[cur.isoformat()] = False
+                else:
+                    person_days[cur.isoformat()] = True
+                cur += timedelta(days=1)
+            bucket[person_key] = person_days
+            ov[k_norm] = bucket
+            hc["daily_overrides"] = ov
+            logs = list(hc.get("presence_log") or [])
+            logs.append(log_entry)
+            hc["presence_log"] = logs[-200:]
+            cfg["headcount"] = hc
+            await self._save_event_cfg_pg(conn, event_id, cfg)
+        return log_entry
+
+    async def save_camp_plusnik_sheet_group(
+        self,
+        event_id: UUID,
+        name: str = "",
+        group_id: str = "",
+        is_default: bool = False,
+        delete: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Create, rename, set default, or delete a configurable plusnik sheet group in Postgres."""
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+            pl = cfg.setdefault("plusnik", {"sheets": [], "marks": {}})
+            groups = _normalize_plusnik_sheet_groups(pl)
+            if delete and group_id and len(groups) > 1:
+                groups = [g for g in groups if g["group_id"] != group_id]
+                if not any(g["is_default"] for g in groups):
+                    groups[0]["is_default"] = True
+                fallback_id = groups[0]["group_id"]
+                for sh in pl.get("sheets") or []:
+                    if sh.get("sheet_group_id") == group_id:
+                        sh["sheet_group_id"] = fallback_id
+            elif group_id:
+                for g in groups:
+                    if g["group_id"] == group_id:
+                        if name.strip():
+                            g["name"] = name.strip()
+                        if is_default:
+                            for gg in groups:
+                                gg["is_default"] = gg["group_id"] == group_id
+                        break
+            elif name.strip():
+                new_id = f"sg_{uuid4().hex[:6]}"
+                if is_default:
+                    for gg in groups:
+                        gg["is_default"] = False
+                groups.append({"group_id": new_id, "name": name.strip(), "is_default": bool(is_default)})
+            pl["sheet_groups"] = groups
+            await self._save_event_cfg_pg(conn, event_id, cfg)
+        return groups
+
+    async def update_camp_plusnik_sheet(
+        self,
+        event_id: UUID,
+        sheet_id: str,
+        title: str | None = None,
+        sheet_group_id: str | None = None,
+        study_group: str | None = None,
+        date_str: str | None = None,
+        default_max: float | None = None,
+    ) -> dict[str, Any] | None:
+        """Edit an existing plusnik sheet's title, sheet group, study group, date, or default max in Postgres."""
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+            pl = cfg.setdefault("plusnik", {"sheets": [], "marks": {}})
+            target = None
+            for sh in pl.get("sheets") or []:
+                if sh.get("sheet_id") == sheet_id:
+                    target = sh
+                    break
+            if target is None:
+                return None
+            if title is not None and title.strip():
+                target["title"] = title.strip()
+            if sheet_group_id is not None and sheet_group_id.strip():
+                target["sheet_group_id"] = sheet_group_id.strip()
+            if study_group is not None:
+                target["group_name"] = study_group.strip()
+            if date_str is not None and date_str.strip():
+                target["date"] = date_str.strip()
+            if default_max is not None:
+                try:
+                    target["default_max"] = max(0.1, float(default_max))
+                except (TypeError, ValueError):
+                    pass
+            await self._save_event_cfg_pg(conn, event_id, cfg)
+            return dict(target)
+
+    async def update_camp_plusnik_problem(
+        self,
+        event_id: UUID,
+        sheet_id: str,
+        problem_id: str,
+        new_label: str = "",
+        max_score: float | None = None,
+    ) -> dict[str, Any] | None:
+        """Rename a problem column or update its max score inside a plusnik sheet in Postgres."""
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+            pl = cfg.setdefault("plusnik", {"sheets": [], "marks": {}})
+            target = None
+            for sh in pl.get("sheets") or []:
+                if sh.get("sheet_id") == sheet_id:
+                    target = sh
+                    break
+            if target is None:
+                return None
+            probs = list(target.get("problems") or [])
+            if problem_id not in probs:
+                return None
+            pmax = dict(target.get("problem_max") or {})
+            lbl_clean = new_label.strip() or problem_id
+            if lbl_clean != problem_id and lbl_clean not in probs:
+                idx = probs.index(problem_id)
+                probs[idx] = lbl_clean
+                target["problems"] = probs
+                if problem_id in pmax:
+                    pmax[lbl_clean] = pmax.pop(problem_id)
+                smarks = pl.setdefault("marks", {}).setdefault(sheet_id, {})
+                for lid, stu_m in smarks.items():
+                    if isinstance(stu_m, dict) and problem_id in stu_m:
+                        stu_m[lbl_clean] = stu_m.pop(problem_id)
+            else:
+                lbl_clean = problem_id
+            if max_score is not None:
+                try:
+                    pmax[lbl_clean] = max(0.1, float(max_score))
+                except (TypeError, ValueError):
+                    pass
+            target["problem_max"] = pmax
+            await self._save_event_cfg_pg(conn, event_id, cfg)
+            return dict(target)
+
+    async def bulk_assign_camp_group(
+        self,
+        event_id: UUID,
+        local_ids: list[str],
+        group_name: str,
+    ) -> int:
+        """Assign multiple camp participants to a study group and record group_history in Postgres."""
+        grp = group_name.strip()
+        cnt = 0
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+            vals = cfg.setdefault("sheet_values", {})
+            hist = cfg.setdefault("group_history", {})
+            for lid in local_ids:
+                lid_s = str(lid).strip()
+                if not lid_s:
+                    continue
+                row = vals.setdefault(lid_s, {})
+                prev = str(row.get("study_group") or "").strip()
+                hlist = list(hist.get(lid_s) or [])
+                if prev and prev not in hlist:
+                    hlist.append(prev)
+                if grp and grp not in hlist:
+                    hlist.append(grp)
+                hist[lid_s] = hlist
+                row["study_group"] = grp
+                cnt += 1
+            await self._save_event_cfg_pg(conn, event_id, cfg)
+        return cnt
+
+    async def get_camp_group_history(self, event_id: UUID) -> dict[str, list[str]]:
+        """Return mapping local_id -> list of study groups the participant ever belonged to in Postgres."""
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+        raw = cfg.get("group_history") if isinstance(cfg.get("group_history"), dict) else {}
+        return {str(k): list(v or []) for k, v in raw.items()}
+
+    async def get_metric_scores_by_gid(self, field_key: str) -> dict[UUID, float]:
+        """Return latest numeric score per subject gid for any metric/rating/plusnik field_key in Postgres."""
+        fk = field_key.strip()
+        if not fk:
+            return {}
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT DISTINCT ON (gid) gid, value_json FROM core.facts "
+                "WHERE field_key = $1 AND jsonb_typeof(value_json) = 'number' "
+                "ORDER BY gid, created_at DESC",
+                fk,
+            )
+        out: dict[UUID, float] = {}
+        for r in rows:
+            val = json.loads(r["value_json"]) if isinstance(r["value_json"], str) else r["value_json"]
+            if isinstance(val, (int, float)):
+                out[r["gid"]] = float(val)
+        return out
+
+    async def toggle_camp_doc_original(
+        self, event_id: UUID, local_id: str, doc_key: str, received: bool
+    ) -> dict[str, Any]:
+        """Mark or unmark physical original document receipt for a camp participant in Postgres."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+            orig = cfg.setdefault("doc_originals", {})
+            stu = orig.setdefault(local_id, {})
+            stu[doc_key] = {"received": bool(received), "at": now_iso}
+            await self._save_event_cfg_pg(conn, event_id, cfg)
+        return {"local_id": local_id, "doc_key": doc_key, "received": bool(received)}
+
+    async def get_camp_doc_originals(self, event_id: UUID) -> dict[str, dict[str, Any]]:
+        """Return mapping local_id -> {doc_key: {received, at}} in Postgres."""
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+        raw = cfg.get("doc_originals") if isinstance(cfg.get("doc_originals"), dict) else {}
+        return dict(raw)
+
+    async def list_camp_surveys(self, event_id: UUID) -> list[dict[str, Any]]:
+        """List additional camp surveys/forms from Postgres config_json."""
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+        return list(cfg.get("surveys") or [])
+
+    async def create_camp_survey(
+        self, event_id: UUID, title: str, audience: str = "all"
+    ) -> dict[str, Any]:
+        """Create an additional camp survey/questionnaire in Postgres config_json."""
+        s_obj = {
+            "survey_id": f"srv_{uuid4().hex[:8]}",
+            "title": title.strip() or "Дополнительный опрос",
+            "audience": audience.strip() or "all",
+            "questions": [],
+            "sent_at": "",
+            "responses": {},
+        }
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+            cfg.setdefault("surveys", []).append(s_obj)
+            await self._save_event_cfg_pg(conn, event_id, cfg)
+        return s_obj
+
+    async def update_camp_survey_questions(
+        self, event_id: UUID, survey_id: str, questions: list[dict[str, Any]]
+    ) -> dict[str, Any] | None:
+        """Replace questions list in an additional camp survey in Postgres config_json."""
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+            for s in cfg.get("surveys") or []:
+                if s.get("survey_id") == survey_id:
+                    s["questions"] = questions
+                    await self._save_event_cfg_pg(conn, event_id, cfg)
+                    return dict(s)
+        return None
+
+    async def send_camp_survey(self, event_id: UUID, survey_id: str) -> int:
+        """Publish an additional camp survey to target participants and mark sent_at in Postgres."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        apps = await self.list_camp_applications(event_id)
+        sheet = await self.get_camp_sheet(event_id)
+        grp_by_lid = {r["local_id"]: str((r.get("cells") or {}).get("study_group") or "") for r in sheet["rows"]}
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+            target = None
+            for s in cfg.get("surveys") or []:
+                if s.get("survey_id") == survey_id:
+                    target = s
+                    break
+            if target is None:
+                return 0
+            aud = str(target.get("audience") or "all")
+            cnt = 0
+            for a in apps:
+                lid = str(a["local_id"])
+                if aud == "confirmed" and a.get("status") not in {"CONFIRMED", "CHECKED_IN"}:
+                    continue
+                if aud.startswith("group:") and grp_by_lid.get(lid, "") != aud[6:]:
+                    continue
+                cnt += 1
+            target["sent_at"] = now_iso
+            target["sent_count"] = cnt
+            await self._save_event_cfg_pg(conn, event_id, cfg)
+        return cnt
+
+    async def submit_camp_survey_response(
+        self, event_id: UUID, survey_id: str, local_id: str, answers: dict[str, Any]
+    ) -> bool:
+        """Save a participant's response to an additional camp survey in Postgres."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+            for s in cfg.get("surveys") or []:
+                if s.get("survey_id") == survey_id:
+                    s.setdefault("responses", {})[local_id] = {"answers": answers, "at": now_iso}
+                    await self._save_event_cfg_pg(conn, event_id, cfg)
+                    return True
+        return False
+
+    async def get_camp_permissions(self, event_id: UUID) -> dict[str, dict[str, str]]:
+        """Return camp section-by-role permissions matrix from Postgres config_json."""
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+        return _normalize_camp_permissions(cfg.get("permissions"))
+
+    async def update_camp_permissions(
+        self, event_id: UUID, perms: dict[str, dict[str, str]]
+    ) -> dict[str, dict[str, str]]:
+        """Save updated camp section-by-role permissions matrix in Postgres config_json."""
+        norm = _normalize_camp_permissions(perms)
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+            cfg["permissions"] = norm
+            await self._save_event_cfg_pg(conn, event_id, cfg)
+        return norm
+
+    async def get_camp_base_token(self, event_id: UUID) -> str:
+        """Return active anonymous base-view share token for camp meals & housing in Postgres."""
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+        return str(cfg.get("base_share_token") or "")
+
+    async def rotate_camp_base_token(self, event_id: UUID, disable: bool = False) -> str:
+        """Generate a new (or disable) anonymous base-view share token in Postgres."""
+        tok = "" if disable else secrets.token_urlsafe(18)
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+            cfg["base_share_token"] = tok
+            await self._save_event_cfg_pg(conn, event_id, cfg)
+        return tok
+
+    async def resolve_camp_by_base_token(self, token: str) -> dict[str, Any] | None:
+        """Resolve camp event metadata by anonymous base_share_token in Postgres."""
+        t = token.strip()
+        if not t:
+            return None
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT event_id, title, season, config_json FROM core.events "
+                "WHERE config_json->>'base_share_token' = $1 LIMIT 1",
+                t,
+            )
+            if not row:
+                return None
+            return {"event_id": row["event_id"], "title": row["title"], "season": row["season"]}
+
+    async def search_staff_candidates(self, query: str = "") -> list[dict[str, Any]]:
+        """Search users eligible for camp staff roles, strictly excluding users whose sole role is STUDENT."""
+        all_u = await self.list_users_admin()
+        q = query.strip().lower()
+        out: list[dict[str, Any]] = []
+        for u in all_u:
+            roles = set(u.get("global_roles") or [])
+            if not roles:
+                roles = {str(u.get("role") or "STUDENT").upper()}
+            # Exclude users whose ONLY role is STUDENT
+            if roles == {"STUDENT"}:
+                continue
+            login = str(u.get("login") or "")
+            if q and q not in login.lower() and not any(q in r.lower() for r in roles):
+                continue
+            out.append(u)
+        return out[:30]
+
     async def get_camp_sheet(self, event_id: UUID, pii_cipher: Any = None) -> dict[str, Any]:
-        """Return camp spreadsheet columns and participant rows with cell values."""
+        """Return camp spreadsheet columns, plusnik sheet-group totals, and participant rows."""
         apps = await self.list_camp_applications(event_id, pii_cipher=pii_cipher)
         async with self._pool.acquire() as conn:
             raw = await conn.fetchval("SELECT config_json FROM core.events WHERE event_id = $1", event_id)
         cfg = json.loads(raw) if isinstance(raw, str) else (raw if isinstance(raw, dict) else {})
         cols = _normalize_sheet_columns(cfg.get("sheet_columns"))
         vals = cfg.get("sheet_values") if isinstance(cfg.get("sheet_values"), dict) else {}
-        pl_totals = _compute_plusnik_totals(cfg.get("plusnik"))
+        det_pl = _compute_plusnik_totals_detailed(cfg.get("plusnik"))
+        pl_totals = det_pl["totals"]
+        pl_by_grp = det_pl["by_group"]
         rows_out: list[dict[str, Any]] = []
         for a in apps:
             lid = str(a["local_id"])
@@ -3636,16 +4367,18 @@ class PostgresCoreStore:
             rows_out.append(
                 {
                     "local_id": lid,
+                    "gid": a.get("gid"),
                     "full_name": a.get("full_name") or a.get("display_label") or "",
                     "login": a.get("login") or "",
                     "grade": a.get("grade"),
                     "region": a.get("region") or "",
                     "status": a.get("status") or "",
                     "plusnik_total": pl_totals.get(lid, 0.0),
+                    "plusnik_by_group": pl_by_grp.get(lid, {}),
                     "cells": {c["key"]: row_cells.get(c["key"], "") for c in cols},
                 }
             )
-        return {"columns": cols, "rows": rows_out}
+        return {"columns": cols, "plusnik_groups": det_pl["sheet_groups"], "rows": rows_out}
 
     async def add_camp_sheet_column(
         self, event_id: UUID, col_key: str, label: str, col_type: str, visible_to_student: bool
@@ -3746,6 +4479,16 @@ class PostgresCoreStore:
                         grade,
                         idem,
                     )
+            if col_key == "study_group":
+                hist = dict(cfg.get("group_history") or {})
+                hlist = list(hist.get(local_id) or [])
+                prev_g = str(row_cells.get("study_group") or "").strip()
+                if prev_g and prev_g not in hlist:
+                    hlist.append(prev_g)
+                if str(stored).strip() and str(stored).strip() not in hlist:
+                    hlist.append(str(stored).strip())
+                hist[local_id] = hlist
+                cfg["group_history"] = hist
             row_cells[col_key] = stored
             vals[local_id] = row_cells
             cfg["sheet_values"] = vals
@@ -5540,6 +6283,30 @@ class InMemoryCoreStore:
             base_label = f"{ev_title} — {desc}" if (ev_title and ev_title.lower() not in desc.lower()) else desc
             cnt = len(info["gids"])
             out.append({"field_key": fk, "label": f"{base_label} ({cnt} чел.)", "count": cnt, "latest_at": ""})
+        seen_fk = {m["field_key"] for m in out}
+        for eid, ev in self.events.items():
+            if ev.get("module_id") != "camp" or ev.get("is_archived"):
+                continue
+            pl = (ev.get("config_json") or {}).get("plusnik") or {}
+            if not (pl.get("sheets") or []):
+                continue
+            ev_hex = str(eid).replace("-", "")[:12]
+            c_title = str(ev.get("title") or "Сборы")
+            all_fk = f"mod.camp_plusnik.{ev_hex}.all"
+            for m in out:
+                if m["field_key"] == all_fk:
+                    m["label"] = f"{c_title} — Плюсник (все листики) ({m['count']} чел.)"
+            if all_fk not in seen_fk:
+                out.append({"field_key": all_fk, "label": f"{c_title} — Плюсник (все листики)", "count": 0, "latest_at": ""})
+                seen_fk.add(all_fk)
+            for sg in _normalize_plusnik_sheet_groups(pl):
+                sg_fk = f"mod.camp_plusnik.{ev_hex}.grp.{sg['group_id']}"
+                for m in out:
+                    if m["field_key"] == sg_fk:
+                        m["label"] = f"{c_title} — Плюсник: {sg['name']} ({m['count']} чел.)"
+                if sg_fk not in seen_fk:
+                    out.append({"field_key": sg_fk, "label": f"{c_title} — Плюсник: {sg['name']}", "count": 0, "latest_at": ""})
+                    seen_fk.add(sg_fk)
         return out
 
     async def preview_camp_by_rating(
@@ -5999,17 +6766,19 @@ class InMemoryCoreStore:
         subject: str,
         teacher: str = "",
         room: str = "",
+        span: int = 1,
     ) -> dict[str, Any]:
-        """Update one (row, group) cell in the in-memory camp timetable matrix."""
-        ev = self.events[event_id]
-        cfg = ev.setdefault("config_json", {})
-        cell = {"subject": subject.strip(), "teacher": teacher.strip(), "room": room.strip()}
-        day_obj = cfg.setdefault("timetable", {"days": {}}).setdefault("days", {}).get(day_key)
-        if day_obj:
-            for r in day_obj.get("rows") or []:
-                if r.get("row_id") == row_id:
-                    r.setdefault("cells", {})[group_name.strip()] = cell
-                    break
+        """Update one (row, group) cell with optional colspan in the camp timetable matrix in memory."""
+        sp = max(1, min(20, int(span or 1)))
+        cell = {"subject": subject.strip(), "teacher": teacher.strip(), "room": room.strip(), "span": sp}
+        ev = self.events.get(event_id)
+        if ev:
+            day_obj = (ev.get("config_json") or {}).get("timetable", {}).get("days", {}).get(day_key)
+            if day_obj:
+                for r in day_obj.get("rows") or []:
+                    if r.get("row_id") == row_id:
+                        r.setdefault("cells", {})[group_name.strip()] = cell
+                        break
         return cell
 
     async def update_camp_timetable_row(
@@ -6022,16 +6791,25 @@ class InMemoryCoreStore:
         time_str: str = "",
         title: str = "",
         delete: bool = False,
+        action: str = "",
+        insert_at: int | None = None,
     ) -> bool:
-        """Add, update, or delete a row in an in-memory camp timetable day."""
-        ev = self.events[event_id]
-        cfg = ev.setdefault("config_json", {})
-        day_obj = cfg.setdefault("timetable", {"days": {}}).setdefault("days", {}).get(day_key)
+        """Add, reorder, update, or delete a row in a camp timetable day in memory."""
+        ev = self.events.get(event_id)
+        if not ev:
+            return False
+        day_obj = (ev.get("config_json") or {}).get("timetable", {}).get("days", {}).get(day_key)
         if not day_obj:
             return False
         rows = day_obj.setdefault("rows", [])
         if delete and row_id:
             day_obj["rows"] = [r for r in rows if r.get("row_id") != row_id]
+        elif action in {"move_up", "move_down"} and row_id:
+            idx = next((i for i, r in enumerate(rows) if r.get("row_id") == row_id), -1)
+            if action == "move_up" and idx > 0:
+                rows[idx - 1], rows[idx] = rows[idx], rows[idx - 1]
+            elif action == "move_down" and 0 <= idx < len(rows) - 1:
+                rows[idx], rows[idx + 1] = rows[idx + 1], rows[idx]
         elif row_id:
             for r in rows:
                 if r.get("row_id") == row_id:
@@ -6040,23 +6818,31 @@ class InMemoryCoreStore:
                     r["title"] = title.strip()
                     break
         else:
-            rows.append({
+            new_row = {
                 "row_id": f"r_{uuid4().hex[:6]}",
                 "kind": "common" if kind == "common" else "pair",
                 "label": label.strip(),
                 "time": time_str.strip(),
                 "title": title.strip(),
                 "cells": {},
-            })
+            }
+            if insert_at is not None and 0 <= int(insert_at) <= len(rows):
+                rows.insert(int(insert_at), new_row)
+            else:
+                rows.append(new_row)
         return True
 
     async def get_camp_plusnik(self, event_id: UUID) -> dict[str, Any]:
-        """Return in-memory olympiad plusnik sheets and marks for a camp event."""
-        ev = self.events.get(event_id) or {}
-        pl = (ev.get("config_json") or {}).get("plusnik")
-        if not isinstance(pl, dict):
-            return {"sheets": [], "marks": {}}
-        return {"sheets": list(pl.get("sheets") or []), "marks": dict(pl.get("marks") or {})}
+        """Return olympiad plusnik sheets, sheet_groups, and marks in memory."""
+        ev = self.events.get(event_id)
+        if not ev:
+            return {"sheets": [], "sheet_groups": _normalize_plusnik_sheet_groups({}), "marks": {}}
+        pl = (ev.get("config_json") or {}).get("plusnik") or {}
+        return {
+            "sheets": list(pl.get("sheets") or []),
+            "sheet_groups": _normalize_plusnik_sheet_groups(pl),
+            "marks": dict(pl.get("marks") or {}),
+        }
 
     async def create_camp_plusnik_sheet(
         self,
@@ -6067,11 +6853,9 @@ class InMemoryCoreStore:
         problem_labels: list[str] | None = None,
         date_str: str = "",
         default_max: float = 1.0,
+        sheet_group_id: str = "",
     ) -> dict[str, Any]:
-        """Create a new in-memory problem sheet inside the camp plusnik."""
-        ev = self.events[event_id]
-        cfg = ev.setdefault("config_json", {})
-        pl = cfg.setdefault("plusnik", {"sheets": [], "marks": {}})
+        """Create a new problem sheet inside the camp plusnik in memory."""
         sid = f"sh_{uuid4().hex[:8]}"
         probs = (
             [str(x).strip() for x in problem_labels if str(x).strip()]
@@ -6082,17 +6866,31 @@ class InMemoryCoreStore:
             dmax = max(0.1, float(default_max))
         except (TypeError, ValueError):
             dmax = 1.0
+        ev = self.events.get(event_id)
+        sgid = sheet_group_id.strip()
+        if ev is not None:
+            cfg = ev.setdefault("config_json", {})
+            pl = cfg.setdefault("plusnik", {"sheets": [], "marks": {}})
+            sg_list = _normalize_plusnik_sheet_groups(pl)
+            pl["sheet_groups"] = sg_list
+            valid_sg = {g["group_id"] for g in sg_list}
+            if sgid not in valid_sg:
+                sgid = _default_plusnik_sheet_group_id(pl)
+        else:
+            sgid = sgid or "sg_default"
         sheet = {
             "sheet_id": sid,
             "title": title.strip() or "Листок",
             "group_name": group_name.strip(),
+            "sheet_group_id": sgid,
             "date": date_str.strip() or datetime.now(timezone.utc).strftime("%d.%m.%Y"),
             "default_max": dmax,
             "problem_max": {},
             "problems": probs,
         }
-        pl.setdefault("sheets", []).append(sheet)
-        pl.setdefault("marks", {})[sid] = {}
+        if ev is not None:
+            pl.setdefault("sheets", []).append(sheet)
+            pl.setdefault("marks", {})[sid] = {}
         return sheet
 
     async def add_camp_plusnik_problem(
@@ -6161,6 +6959,8 @@ class InMemoryCoreStore:
             2,
         )
         max_total = round(sum(_sheet_problem_max(target_sh, str(p)) for p in (target_sh.get("problems") or [])), 2)
+        det_totals = _compute_plusnik_totals_detailed(pl)
+        ev_hex = str(event_id).replace("-", "")[:12]
         gid_val = self.id_map.get((event_id, local_id))
         if gid_val is not None:
             await self.write_fact(
@@ -6171,6 +6971,24 @@ class InMemoryCoreStore:
                 idempotency_key=f"plusnik-{event_id}-{sheet_id}-{local_id}-{total}-{now_iso}",
                 created_by=f"staff:{graded_by}",
             )
+            ov_tot = det_totals["totals"].get(local_id, 0.0)
+            await self.write_fact(
+                gid=gid_val,
+                event_id=event_id,
+                field_key=f"mod.camp_plusnik.{ev_hex}.all",
+                value=ov_tot,
+                idempotency_key=f"plusnik-all-{ev_hex}-{local_id}-{ov_tot}-{now_iso}",
+                created_by=f"staff:{graded_by}",
+            )
+            for sg_id, sg_val in (det_totals["by_group"].get(local_id) or {}).items():
+                await self.write_fact(
+                    gid=gid_val,
+                    event_id=event_id,
+                    field_key=f"mod.camp_plusnik.{ev_hex}.grp.{sg_id}",
+                    value=sg_val,
+                    idempotency_key=f"plusnik-grp-{ev_hex}-{sg_id}-{local_id}-{sg_val}-{now_iso}",
+                    created_by=f"staff:{graded_by}",
+                )
         pct = round((total / max_total) * 100) if max_total > 0 else 0
         return {"mark": clean_mark, "value": val, "total": total, "max_total": max_total, "pct": pct, "sheet_title": sheet_title}
 
@@ -6181,31 +6999,416 @@ class InMemoryCoreStore:
         person_key: str,
         day_iso: str,
         present: bool | None = None,
+        event_type: str = "",
+        meal_pos: str = "",
     ) -> dict[str, Any]:
-        """Toggle or explicitly set a person's presence on a specific camp day in memory."""
-        ev = self.events[event_id]
+        """Toggle or explicitly set a person's presence (with optional meal position) on a camp day in memory."""
+        ev = self.events.get(event_id)
+        k_norm = "student" if kind == "student" else "staff"
+        d_clean = day_iso.strip()[:10]
+        if not ev:
+            return {"day": d_clean, "present": False}
         cfg = ev.setdefault("config_json", {})
         hc = cfg.setdefault("headcount", {})
         ov = hc.setdefault("daily_overrides", {})
-        k_norm = "student" if kind == "student" else "staff"
         bucket = ov.setdefault(k_norm, {})
         person_days = bucket.setdefault(person_key, {})
-        d_clean = day_iso.strip()[:10]
-        if present is None:
-            new_val = not bool(person_days.get(d_clean, True))
+        if event_type in {"depart", "arrive"}:
+            pos = meal_pos if meal_pos in MEAL_POS_LABELS else "before_breakfast"
+            person_days[d_clean] = {"present": event_type == "arrive", "event": event_type, "meal_pos": pos}
+            new_val = event_type == "arrive"
         else:
-            new_val = bool(present)
-        person_days[d_clean] = new_val
+            if present is None:
+                _, _, _, cur_p, _ = _meals_from_override(person_days.get(d_clean, True))
+                new_val = not cur_p
+            else:
+                new_val = bool(present)
+            person_days[d_clean] = new_val
         return {"day": d_clean, "present": new_val}
 
+    async def record_camp_presence_event(
+        self,
+        event_id: UUID,
+        kind: str,
+        person_key: str,
+        event_type: str,
+        day_iso: str,
+        meal_pos: str = "before_breakfast",
+        reason: str = "",
+        return_date: str = "",
+        return_meal_pos: str = "before_breakfast",
+        actor: str = "",
+    ) -> dict[str, Any]:
+        """Log a departure/arrival event and cascade daily overrides forward in memory."""
+        ev = self.events.get(event_id)
+        k_norm = "student" if kind == "student" else "staff"
+        ev_t = "depart" if event_type == "depart" else "arrive"
+        pos = meal_pos if meal_pos in MEAL_POS_LABELS else "before_breakfast"
+        ret_pos = return_meal_pos if return_meal_pos in MEAL_POS_LABELS else "before_breakfast"
+        d_start = _parse_iso_date(day_iso) or datetime.now(timezone.utc).date()
+        d_ret = _parse_iso_date(return_date) if return_date else None
+        now_iso = datetime.now(timezone.utc).isoformat()
+        log_entry = {
+            "id": f"pe_{uuid4().hex[:8]}",
+            "kind": k_norm,
+            "person_key": person_key,
+            "event_type": ev_t,
+            "date": d_start.isoformat(),
+            "meal_pos": pos,
+            "reason": reason.strip(),
+            "return_date": d_ret.isoformat() if d_ret else "",
+            "return_meal_pos": ret_pos if d_ret else "",
+            "actor": actor.strip(),
+            "created_at": now_iso,
+        }
+        if not ev:
+            return log_entry
+        cfg = ev.setdefault("config_json", {})
+        hc = cfg.setdefault("headcount", {})
+        info_cfg = cfg.get("info") if isinstance(cfg.get("info"), dict) else {}
+        camp_end = _parse_iso_date(hc.get("end_date")) or _parse_iso_date(info_cfg.get("end_date")) or (d_start + timedelta(days=14))
+        if camp_end < d_start:
+            camp_end = d_start
+        ov = hc.setdefault("daily_overrides", {})
+        bucket = ov.setdefault(k_norm, {})
+        person_days = bucket.setdefault(person_key, {})
+        person_days[d_start.isoformat()] = {"present": ev_t == "arrive", "event": ev_t, "meal_pos": pos}
+        cur = d_start + timedelta(days=1)
+        while cur <= camp_end:
+            if ev_t == "depart":
+                if d_ret and cur == d_ret:
+                    person_days[cur.isoformat()] = {"present": True, "event": "arrive", "meal_pos": ret_pos}
+                elif d_ret and cur > d_ret:
+                    person_days[cur.isoformat()] = True
+                else:
+                    person_days[cur.isoformat()] = False
+            else:
+                person_days[cur.isoformat()] = True
+            cur += timedelta(days=1)
+        hc.setdefault("presence_log", []).append(log_entry)
+        return log_entry
+
+    async def save_camp_plusnik_sheet_group(
+        self,
+        event_id: UUID,
+        name: str = "",
+        group_id: str = "",
+        is_default: bool = False,
+        delete: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Create, rename, set default, or delete a configurable plusnik sheet group in memory."""
+        ev = self.events.get(event_id)
+        if not ev:
+            return _normalize_plusnik_sheet_groups({})
+        pl = ev.setdefault("config_json", {}).setdefault("plusnik", {"sheets": [], "marks": {}})
+        groups = _normalize_plusnik_sheet_groups(pl)
+        if delete and group_id and len(groups) > 1:
+            groups = [g for g in groups if g["group_id"] != group_id]
+            if not any(g["is_default"] for g in groups):
+                groups[0]["is_default"] = True
+            fallback_id = groups[0]["group_id"]
+            for sh in pl.get("sheets") or []:
+                if sh.get("sheet_group_id") == group_id:
+                    sh["sheet_group_id"] = fallback_id
+        elif group_id:
+            for g in groups:
+                if g["group_id"] == group_id:
+                    if name.strip():
+                        g["name"] = name.strip()
+                    if is_default:
+                        for gg in groups:
+                            gg["is_default"] = gg["group_id"] == group_id
+                    break
+        elif name.strip():
+            new_id = f"sg_{uuid4().hex[:6]}"
+            if is_default:
+                for gg in groups:
+                    gg["is_default"] = False
+            groups.append({"group_id": new_id, "name": name.strip(), "is_default": bool(is_default)})
+        pl["sheet_groups"] = groups
+        return groups
+
+    async def update_camp_plusnik_sheet(
+        self,
+        event_id: UUID,
+        sheet_id: str,
+        title: str | None = None,
+        sheet_group_id: str | None = None,
+        study_group: str | None = None,
+        date_str: str | None = None,
+        default_max: float | None = None,
+    ) -> dict[str, Any] | None:
+        """Edit an existing plusnik sheet's metadata in memory."""
+        ev = self.events.get(event_id)
+        if not ev:
+            return None
+        pl = ev.setdefault("config_json", {}).setdefault("plusnik", {"sheets": [], "marks": {}})
+        target = next((sh for sh in (pl.get("sheets") or []) if sh.get("sheet_id") == sheet_id), None)
+        if target is None:
+            return None
+        if title is not None and title.strip():
+            target["title"] = title.strip()
+        if sheet_group_id is not None and sheet_group_id.strip():
+            target["sheet_group_id"] = sheet_group_id.strip()
+        if study_group is not None:
+            target["group_name"] = study_group.strip()
+        if date_str is not None and date_str.strip():
+            target["date"] = date_str.strip()
+        if default_max is not None:
+            try:
+                target["default_max"] = max(0.1, float(default_max))
+            except (TypeError, ValueError):
+                pass
+        return dict(target)
+
+    async def update_camp_plusnik_problem(
+        self,
+        event_id: UUID,
+        sheet_id: str,
+        problem_id: str,
+        new_label: str = "",
+        max_score: float | None = None,
+    ) -> dict[str, Any] | None:
+        """Rename a problem column or update its max score inside a plusnik sheet in memory."""
+        ev = self.events.get(event_id)
+        if not ev:
+            return None
+        pl = ev.setdefault("config_json", {}).setdefault("plusnik", {"sheets": [], "marks": {}})
+        target = next((sh for sh in (pl.get("sheets") or []) if sh.get("sheet_id") == sheet_id), None)
+        if target is None:
+            return None
+        probs = list(target.get("problems") or [])
+        if problem_id not in probs:
+            return None
+        pmax = dict(target.get("problem_max") or {})
+        lbl_clean = new_label.strip() or problem_id
+        if lbl_clean != problem_id and lbl_clean not in probs:
+            idx = probs.index(problem_id)
+            probs[idx] = lbl_clean
+            target["problems"] = probs
+            if problem_id in pmax:
+                pmax[lbl_clean] = pmax.pop(problem_id)
+            smarks = pl.setdefault("marks", {}).setdefault(sheet_id, {})
+            for lid, stu_m in smarks.items():
+                if isinstance(stu_m, dict) and problem_id in stu_m:
+                    stu_m[lbl_clean] = stu_m.pop(problem_id)
+        else:
+            lbl_clean = problem_id
+        if max_score is not None:
+            try:
+                pmax[lbl_clean] = max(0.1, float(max_score))
+            except (TypeError, ValueError):
+                pass
+        target["problem_max"] = pmax
+        return dict(target)
+
+    async def bulk_assign_camp_group(
+        self,
+        event_id: UUID,
+        local_ids: list[str],
+        group_name: str,
+    ) -> int:
+        """Assign multiple camp participants to a study group and record group_history in memory."""
+        ev = self.events.get(event_id)
+        if not ev:
+            return 0
+        cfg = ev.setdefault("config_json", {})
+        vals = cfg.setdefault("sheet_values", {})
+        hist = cfg.setdefault("group_history", {})
+        grp = group_name.strip()
+        cnt = 0
+        for lid in local_ids:
+            lid_s = str(lid).strip()
+            if not lid_s:
+                continue
+            row = vals.setdefault(lid_s, {})
+            prev = str(row.get("study_group") or "").strip()
+            hlist = list(hist.get(lid_s) or [])
+            if prev and prev not in hlist:
+                hlist.append(prev)
+            if grp and grp not in hlist:
+                hlist.append(grp)
+            hist[lid_s] = hlist
+            row["study_group"] = grp
+            cnt += 1
+        return cnt
+
+    async def get_camp_group_history(self, event_id: UUID) -> dict[str, list[str]]:
+        """Return mapping local_id -> list of study groups the participant ever belonged to in memory."""
+        ev = self.events.get(event_id)
+        if not ev:
+            return {}
+        raw = (ev.get("config_json") or {}).get("group_history") or {}
+        return {str(k): list(v or []) for k, v in raw.items()}
+
+    async def get_metric_scores_by_gid(self, field_key: str) -> dict[UUID, float]:
+        """Return latest numeric score per subject gid for any metric/rating/plusnik field_key in memory."""
+        fk = field_key.strip()
+        if not fk:
+            return {}
+        out: dict[UUID, float] = {}
+        for f in self.facts:
+            if f.get("field_key") == fk and isinstance(f.get("value"), (int, float)):
+                out[f["gid"]] = float(f["value"])
+        return out
+
+    async def toggle_camp_doc_original(
+        self, event_id: UUID, local_id: str, doc_key: str, received: bool
+    ) -> dict[str, Any]:
+        """Mark or unmark physical original document receipt for a camp participant in memory."""
+        ev = self.events.get(event_id)
+        if ev:
+            orig = ev.setdefault("config_json", {}).setdefault("doc_originals", {})
+            orig.setdefault(local_id, {})[doc_key] = {"received": bool(received), "at": datetime.now(timezone.utc).isoformat()}
+        return {"local_id": local_id, "doc_key": doc_key, "received": bool(received)}
+
+    async def get_camp_doc_originals(self, event_id: UUID) -> dict[str, dict[str, Any]]:
+        """Return mapping local_id -> {doc_key: {received, at}} in memory."""
+        ev = self.events.get(event_id)
+        if not ev:
+            return {}
+        return dict((ev.get("config_json") or {}).get("doc_originals") or {})
+
+    async def list_camp_surveys(self, event_id: UUID) -> list[dict[str, Any]]:
+        """List additional camp surveys/forms in memory."""
+        ev = self.events.get(event_id)
+        if not ev:
+            return []
+        return list((ev.get("config_json") or {}).get("surveys") or [])
+
+    async def create_camp_survey(
+        self, event_id: UUID, title: str, audience: str = "all"
+    ) -> dict[str, Any]:
+        """Create an additional camp survey/questionnaire in memory."""
+        s_obj = {
+            "survey_id": f"srv_{uuid4().hex[:8]}",
+            "title": title.strip() or "Дополнительный опрос",
+            "audience": audience.strip() or "all",
+            "questions": [],
+            "sent_at": "",
+            "responses": {},
+        }
+        ev = self.events.get(event_id)
+        if ev:
+            ev.setdefault("config_json", {}).setdefault("surveys", []).append(s_obj)
+        return s_obj
+
+    async def update_camp_survey_questions(
+        self, event_id: UUID, survey_id: str, questions: list[dict[str, Any]]
+    ) -> dict[str, Any] | None:
+        """Replace questions list in an additional camp survey in memory."""
+        ev = self.events.get(event_id)
+        if not ev:
+            return None
+        for s in (ev.get("config_json") or {}).get("surveys") or []:
+            if s.get("survey_id") == survey_id:
+                s["questions"] = questions
+                return dict(s)
+        return None
+
+    async def send_camp_survey(self, event_id: UUID, survey_id: str) -> int:
+        """Publish an additional camp survey to target participants in memory."""
+        ev = self.events.get(event_id)
+        if not ev:
+            return 0
+        apps = await self.list_camp_applications(event_id)
+        sheet = await self.get_camp_sheet(event_id)
+        grp_by_lid = {r["local_id"]: str((r.get("cells") or {}).get("study_group") or "") for r in sheet["rows"]}
+        for s in (ev.get("config_json") or {}).get("surveys") or []:
+            if s.get("survey_id") == survey_id:
+                aud = str(s.get("audience") or "all")
+                cnt = 0
+                for a in apps:
+                    lid = str(a["local_id"])
+                    if aud == "confirmed" and a.get("status") not in {"CONFIRMED", "CHECKED_IN"}:
+                        continue
+                    if aud.startswith("group:") and grp_by_lid.get(lid, "") != aud[6:]:
+                        continue
+                    cnt += 1
+                s["sent_at"] = datetime.now(timezone.utc).isoformat()
+                s["sent_count"] = cnt
+                return cnt
+        return 0
+
+    async def submit_camp_survey_response(
+        self, event_id: UUID, survey_id: str, local_id: str, answers: dict[str, Any]
+    ) -> bool:
+        """Save a participant's response to an additional camp survey in memory."""
+        ev = self.events.get(event_id)
+        if not ev:
+            return False
+        for s in (ev.get("config_json") or {}).get("surveys") or []:
+            if s.get("survey_id") == survey_id:
+                s.setdefault("responses", {})[local_id] = {"answers": answers, "at": datetime.now(timezone.utc).isoformat()}
+                return True
+        return False
+
+    async def get_camp_permissions(self, event_id: UUID) -> dict[str, dict[str, str]]:
+        """Return camp section-by-role permissions matrix in memory."""
+        ev = self.events.get(event_id)
+        cfg = (ev.get("config_json") if ev else {}) or {}
+        return _normalize_camp_permissions(cfg.get("permissions"))
+
+    async def update_camp_permissions(
+        self, event_id: UUID, perms: dict[str, dict[str, str]]
+    ) -> dict[str, dict[str, str]]:
+        """Save updated camp section-by-role permissions matrix in memory."""
+        norm = _normalize_camp_permissions(perms)
+        ev = self.events.get(event_id)
+        if ev:
+            ev.setdefault("config_json", {})["permissions"] = norm
+        return norm
+
+    async def get_camp_base_token(self, event_id: UUID) -> str:
+        """Return active anonymous base-view share token for camp meals & housing in memory."""
+        ev = self.events.get(event_id)
+        return str(((ev.get("config_json") if ev else {}) or {}).get("base_share_token") or "")
+
+    async def rotate_camp_base_token(self, event_id: UUID, disable: bool = False) -> str:
+        """Generate a new (or disable) anonymous base-view share token in memory."""
+        tok = "" if disable else secrets.token_urlsafe(18)
+        ev = self.events.get(event_id)
+        if ev:
+            ev.setdefault("config_json", {})["base_share_token"] = tok
+        return tok
+
+    async def resolve_camp_by_base_token(self, token: str) -> dict[str, Any] | None:
+        """Resolve camp event metadata by anonymous base_share_token in memory."""
+        t = token.strip()
+        if not t:
+            return None
+        for eid, ev in self.events.items():
+            if str((ev.get("config_json") or {}).get("base_share_token") or "") == t:
+                return {"event_id": eid, "title": ev.get("title", ""), "season": ev.get("season", "")}
+        return None
+
+    async def search_staff_candidates(self, query: str = "") -> list[dict[str, Any]]:
+        """Search users eligible for camp staff roles in memory, excluding users whose sole role is STUDENT."""
+        all_u = await self.list_users_admin()
+        q = query.strip().lower()
+        out: list[dict[str, Any]] = []
+        for u in all_u:
+            roles = set(u.get("global_roles") or [])
+            if not roles:
+                roles = {str(u.get("role") or "STUDENT").upper()}
+            if roles == {"STUDENT"}:
+                continue
+            login = str(u.get("login") or "")
+            if q and q not in login.lower() and not any(q in r.lower() for r in roles):
+                continue
+            out.append(u)
+        return out[:30]
+
     async def get_camp_sheet(self, event_id: UUID, pii_cipher: Any = None) -> dict[str, Any]:
-        """Return camp spreadsheet columns and participant rows with cell values."""
+        """Return camp spreadsheet columns, plusnik sheet-group totals, and participant rows in memory."""
         apps = await self.list_camp_applications(event_id, pii_cipher=pii_cipher)
-        ev = self.events.get(event_id) or {}
-        cfg = ev.get("config_json") or {}
+        ev = self.events.get(event_id)
+        cfg = (ev.get("config_json") if ev else {}) or {}
         cols = _normalize_sheet_columns(cfg.get("sheet_columns"))
         vals = cfg.get("sheet_values") if isinstance(cfg.get("sheet_values"), dict) else {}
-        pl_totals = _compute_plusnik_totals(cfg.get("plusnik"))
+        det_pl = _compute_plusnik_totals_detailed(cfg.get("plusnik"))
+        pl_totals = det_pl["totals"]
+        pl_by_grp = det_pl["by_group"]
         rows_out: list[dict[str, Any]] = []
         for a in apps:
             lid = str(a["local_id"])
@@ -6213,16 +7416,18 @@ class InMemoryCoreStore:
             rows_out.append(
                 {
                     "local_id": lid,
+                    "gid": a.get("gid"),
                     "full_name": a.get("full_name") or a.get("display_label") or "",
                     "login": a.get("login") or "",
                     "grade": a.get("grade"),
                     "region": a.get("region") or "",
                     "status": a.get("status") or "",
                     "plusnik_total": pl_totals.get(lid, 0.0),
+                    "plusnik_by_group": pl_by_grp.get(lid, {}),
                     "cells": {c["key"]: row_cells.get(c["key"], "") for c in cols},
                 }
             )
-        return {"columns": cols, "rows": rows_out}
+        return {"columns": cols, "plusnik_groups": det_pl["sheet_groups"], "rows": rows_out}
 
     async def add_camp_sheet_column(
         self, event_id: UUID, col_key: str, label: str, col_type: str, visible_to_student: bool
@@ -6306,6 +7511,16 @@ class InMemoryCoreStore:
                         "created_by": "user:camp_sheet",
                     }
                 )
+        if col_key == "study_group":
+            hist = dict(cfg.get("group_history") or {})
+            hlist = list(hist.get(local_id) or [])
+            prev_g = str(row_cells.get("study_group") or "").strip()
+            if prev_g and prev_g not in hlist:
+                hlist.append(prev_g)
+            if str(stored).strip() and str(stored).strip() not in hlist:
+                hlist.append(str(stored).strip())
+            hist[local_id] = hlist
+            cfg["group_history"] = hist
         row_cells[col_key] = stored
         vals[local_id] = row_cells
         cfg["sheet_values"] = vals

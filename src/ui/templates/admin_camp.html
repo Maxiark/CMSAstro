@@ -1,135 +1,170 @@
 {% extends "base.html" %}
 {% block title %}{{ event.title }} — Сборы{% endblock %}
 {% block content %}
-<div class="ws-shell" id="camp-ws-shell">
+<style>
+  .camp-top-bar { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:14px; }
+  .camp-kpi-strip { display:flex; gap:10px; flex-wrap:wrap; font-size:12.5px; color:#475569; }
+  .camp-kpi-strip b { color:#0f172a; }
+  .camp-sub-list { margin:2px 0 4px 18px; padding-left:8px; border-left:2px solid #e2e8f0; display:flex; flex-direction:column; gap:2px; }
+  .camp-sub-link { font-size:12px; padding:4px 8px; border-radius:6px; color:#475569; text-decoration:none; display:block; }
+  .camp-sub-link:hover { background:#f1f5f9; color:#0f172a; }
+  .camp-sub-link.active { background:#e0e7ff; color:#1d4ed8; font-weight:700; }
+</style>
+
+<div class="ws-shell" id="campShell">
   <aside class="ws-sidebar" aria-label="Разделы сборов">
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-      <a href="/admin?mod=camp" class="ws-sidebar-body" style="font-size:12.5px;font-weight:600;color:var(--muted);text-decoration:none;">← Все сборы</a>
-      <button type="button" class="btn btn--sm" onclick="toggleWsSidebar('camp-ws-shell')" title="Свернуть/развернуть меню" style="padding:2px 7px;">☰</button>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 6px 10px;border-bottom:1px solid #e2e8f0;margin-bottom:8px;">
+      <a href="/admin?mod=camp" class="ws-label" style="font-size:12.5px;color:#475569;text-decoration:none;font-weight:600;">← Все сборы</a>
+      <button type="button" class="ws-collapse-btn" onclick="toggleCampSidebar()" title="Свернуть/развернуть меню">⇄</button>
     </div>
 
-    <div class="ws-sidebar-body" style="display:flex;flex-direction:column;gap:4px;">
-      <div style="padding:8px 10px;background:var(--soft);border:1px solid var(--border);border-radius:10px;margin:4px 0 6px;">
-        <div style="font-weight:700;font-size:13.5px;line-height:1.3;word-break:break-word;">{{ event.title }}</div>
-        {% if event_info.start_date or event_info.dates %}
-          <div style="font-size:11.5px;color:var(--muted);margin-top:3px;">
-            {% if event_info.start_date and event_info.end_date %}
-              {{ event_info.start_date }} — {{ event_info.end_date }}
-            {% else %}
-              {{ event_info.dates }}
-            {% endif %}
-          </div>
-        {% else %}
-          <a href="/admin/camps/{{ event.event_id }}?tab=settings" style="font-size:11.5px;color:var(--accent);display:inline-block;margin-top:3px;">+ Задать даты в календаре</a>
-        {% endif %}
-        {% if staff %}
-          <div style="font-size:11px;color:var(--muted);margin-top:4px;line-height:1.3;">
-            Штаб: {% for st in staff %}{{ st.login }}{% if not loop.last %}, {% endif %}{% endfor %}
-          </div>
+    <div class="ws-sec-title">Участники</div>
+    <a class="ws-item {% if active_tab == 'participants' %}active{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=participants">
+      <span class="ws-ico">👥</span><span class="ws-label">Участники <span class="ws-badge">{{ apps|length }}</span></span>
+    </a>
+    {% if camp_perms.get('docs_originals', 'edit') != 'none' or camp_perms.get('docs_scans', 'edit') != 'none' %}
+    <a class="ws-item {% if active_tab == 'docs' %}active{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=docs">
+      <span class="ws-ico">📄</span><span class="ws-label">Документы и анкеты</span>
+    </a>
+    {% endif %}
+    {% if camp_perms.get('groups', 'edit') != 'none' %}
+    <a class="ws-item {% if active_tab == 'groups' %}active{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=groups">
+      <span class="ws-ico">🎓</span><span class="ws-label">Учебные группы <span class="ws-badge">{{ group_names|length }}</span></span>
+    </a>
+    {% endif %}
+
+    <div class="ws-sec-title">Учебный процесс</div>
+    {% if camp_perms.get('schedule', 'edit') != 'none' %}
+    <a class="ws-item {% if active_tab == 'schedule' %}active{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=schedule">
+      <span class="ws-ico">📅</span><span class="ws-label">Расписание</span>
+    </a>
+    {% endif %}
+    {% if camp_perms.get('plusnik', 'edit') != 'none' %}
+    <details {% if active_tab == 'grades' %}open{% endif %}>
+      <summary class="ws-item {% if active_tab == 'grades' %}active{% endif %}" style="list-style:none;cursor:pointer;display:flex;align-items:center;">
+        <span class="ws-ico">📊</span>
+        <a href="/admin/camps/{{ event.event_id }}?tab=grades" class="ws-label" style="color:inherit;text-decoration:none;flex:1;" onclick="event.stopPropagation();">Плюсник / Оценки <span class="ws-badge">{{ plusnik_sheets|length }}</span></a>
+        <span class="ws-label" style="font-size:10px;opacity:.6;">▾</span>
+      </summary>
+      <div class="camp-sub-list ws-label">
+        {% for gn in group_names %}
+          <a class="camp-sub-link {% if active_tab == 'grades' and group_filter == gn %}active{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=grades&group_filter={{ gn|urlencode }}">{{ gn }}</a>
+        {% endfor %}
+        {% if is_admin %}
+          <a class="camp-sub-link {% if active_tab == 'grades' and (not group_filter or group_filter == '__all__') %}active{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=grades&group_filter=__all__">Все участники</a>
         {% endif %}
       </div>
+    </details>
+    {% endif %}
+    {% if camp_perms.get('summary', 'edit') != 'none' %}
+    <a class="ws-item {% if active_tab == 'summary' %}active{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=summary">
+      <span class="ws-ico">📋</span><span class="ws-label">Сводная ведомость</span>
+    </a>
+    {% endif %}
 
-      <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--muted);padding:4px 8px 2px;">Смена</div>
-      <a class="ws-sidebar-item {% if active_tab == 'participants' %}is-active{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=participants">
-        <span>Участники</span><span class="badge b-core">{{ apps|length }}</span>
-      </a>
-      <a class="ws-sidebar-item {% if active_tab == 'docs' %}is-active{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=docs">
-        <span>Документы</span>
-        {% if counts.DOCS_UPLOADED > 0 %}<span class="badge b-warn">{{ counts.DOCS_UPLOADED }}</span>{% endif %}
-      </a>
-      <a class="ws-sidebar-item {% if active_tab == 'groups' %}is-active{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=groups">
-        <span>Учебные группы</span><span class="badge b-core">{{ study_groups|length }}</span>
-      </a>
-      <a class="ws-sidebar-item {% if active_tab == 'schedule' %}is-active{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=schedule">
-        <span>Расписание</span>
-      </a>
-      <a class="ws-sidebar-item {% if active_tab == 'grades' %}is-active{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=grades">
-        <span>Плюсник / Оценки</span><span class="badge b-core">{{ plusnik_sheets|length }}</span>
-      </a>
-      <a class="ws-sidebar-item {% if active_tab == 'housing' %}is-active{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=housing">
-        <span>Расселение</span><span class="badge b-core">{{ sorted_rooms|length }}</span>
-      </a>
-      <a class="ws-sidebar-item {% if active_tab == 'headcount' %}is-active{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=headcount">
-        <span>Питание и явка</span><span class="badge b-ok">{{ headcount_now.total }}</span>
-      </a>
-      <a class="ws-sidebar-item {% if active_tab == 'summary' %}is-active{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=summary">
-        <span>Сводная ведомость</span>
-      </a>
+    <div class="ws-sec-title">База и логистика</div>
+    {% if camp_perms.get('housing', 'edit') != 'none' %}
+    <a class="ws-item {% if active_tab == 'housing' %}active{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=housing">
+      <span class="ws-ico">🛏</span><span class="ws-label">Расселение <span class="ws-badge">{{ sorted_rooms|length }}</span></span>
+    </a>
+    {% endif %}
+    {% if camp_perms.get('headcount', 'edit') != 'none' %}
+    <a class="ws-item {% if active_tab == 'headcount' %}active{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=headcount">
+      <span class="ws-ico">🍽</span><span class="ws-label">Явка и Питание</span>
+    </a>
+    {% endif %}
 
-      <div class="ws-sidebar-sep"></div>
-      <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--muted);padding:2px 8px;">Организация</div>
-      <a class="ws-sidebar-item {% if active_tab == 'selection' %}is-active{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=selection">
-        <span>Набор и приглашения</span>
-        {% if counts.SELECTED > 0 %}<span class="badge b-core">{{ counts.SELECTED }}</span>{% endif %}
-      </a>
-      <a class="ws-sidebar-item {% if active_tab == 'announcements' %}is-active{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=announcements">
-        <span>Объявления</span><span class="badge b-core">{{ announcements|length }}</span>
-      </a>
-      <a class="ws-sidebar-item {% if active_tab == 'form' %}is-active{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=form">
-        <span>Конструктор анкеты</span>
-      </a>
-      <a class="ws-sidebar-item {% if active_tab == 'settings' %}is-active{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=settings">
-        <span>Настройки и даты</span>
-      </a>
-
-      <div class="ws-sidebar-sep"></div>
-      <div style="display:flex;flex-direction:column;gap:6px;padding-top:4px;">
-        <a class="btn btn--sm" href="/admin/camps/{{ event.event_id }}/attendance.html" target="_blank">Ведомость явки (печать)</a>
-        <a class="btn btn--sm" href="/admin/camps/{{ event.event_id }}/export.csv">Экспорт участников CSV</a>
-      </div>
-    </div>
+    <div class="ws-sec-title">Управление</div>
+    <a class="ws-item {% if active_tab == 'selection' %}active{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=selection">
+      <span class="ws-ico">🎯</span><span class="ws-label">Отбор и рассылка</span>
+    </a>
+    {% if camp_perms.get('announcements', 'edit') != 'none' %}
+    <a class="ws-item {% if active_tab == 'announcements' %}active{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=announcements">
+      <span class="ws-ico">📢</span><span class="ws-label">Объявления <span class="ws-badge">{{ announcements|length }}</span></span>
+    </a>
+    {% endif %}
+    {% if camp_perms.get('forms', 'edit') != 'none' %}
+    <a class="ws-item {% if active_tab == 'form' %}active{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=form">
+      <span class="ws-ico">📝</span><span class="ws-label">Конструктор анкет</span>
+    </a>
+    {% endif %}
+    <a class="ws-item {% if active_tab == 'settings' %}active{% endif %}" href="/admin/camps/{{ event.event_id }}?tab=settings">
+      <span class="ws-ico">⚙</span><span class="ws-label">Настройки и доступы</span>
+    </a>
   </aside>
 
-  <main style="min-width:0;display:flex;flex-direction:column;gap:14px;">
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+  <div class="ws-main">
+    <div class="camp-top-bar">
       <div>
-        <h1 style="margin:0;font-size:20px;">{{ event.title }}</h1>
-        <div style="font-size:12.5px;color:var(--muted);margin-top:2px;">
-          Участников: <strong>{{ apps|length }}</strong> · Подтверждено: <strong>{{ counts.CONFIRMED + counts.CHECKED_IN }}</strong> · На базе: <strong>{{ headcount_now.total }}</strong>
+        <h1 style="margin:0;font-size:22px;">{{ event.title }}</h1>
+        <div class="camp-kpi-strip" style="margin-top:4px;">
+          <span>Сезон: <b>{{ event.season }}</b></span>
+          {% if event_info.start_date or event_info.end_date %}
+            <span>· Даты: <b>{{ event_info.start_date or '—' }} — {{ event_info.end_date or '—' }}</b></span>
+          {% endif %}
+          {% if event_info.location %}
+            <span>· База: <b>{{ event_info.location }}</b></span>
+          {% endif %}
+          <span>· Участников: <b>{{ apps|length }}</b></span>
+          <span>· Подтверждено: <b>{{ counts.CONFIRMED + counts.CHECKED_IN }}</b></span>
+          <span>· На базе: <b>{{ headcount_now.total }}</b></span>
+          {% if staff %}<span>· Штаб: {% for st in staff %}{{ st.login }}{% if not loop.last %}, {% endif %}{% endfor %}</span>{% endif %}
         </div>
       </div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;">
-        <a class="btn btn--sm" href="/admin/camps/{{ event.event_id }}?tab=grades">Плюсник</a>
-        <a class="btn btn--sm" href="/admin/camps/{{ event.event_id }}?tab=headcount">Питание и явка</a>
-        <a class="btn btn--sm" href="/admin/camps/{{ event.event_id }}?tab=summary">Сводная</a>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <a href="/admin/camps/{{ event.event_id }}/attendance.html" target="_blank" class="btn btn-outline btn-sm">🖨 Ведомость (печать)</a>
+        <a href="/admin/camps/{{ event.event_id }}/export.csv" class="btn btn-outline btn-sm">⬇ CSV</a>
       </div>
     </div>
 
     {% if msg %}
-      <div class="alert-ok">{{ msg }}</div>
+      <div class="flash-ok" style="margin-bottom:12px;">{{ msg }}</div>
     {% endif %}
 
-    {% if active_tab == "participants" %}
+    {% if active_tab == 'participants' %}
       {% include "partials/camp_tab_participants.html" %}
-    {% elif active_tab == "docs" %}
+    {% elif active_tab == 'docs' %}
       {% include "partials/camp_tab_docs.html" %}
-    {% elif active_tab == "schedule" %}
-      {% include "partials/camp_tab_schedule.html" %}
-    {% elif active_tab == "groups" %}
+    {% elif active_tab == 'groups' %}
       {% include "partials/camp_tab_groups.html" %}
-    {% elif active_tab == "grades" %}
+    {% elif active_tab == 'schedule' %}
+      {% include "partials/camp_tab_schedule.html" %}
+    {% elif active_tab == 'grades' %}
       {% include "partials/camp_tab_grades.html" %}
-    {% elif active_tab == "housing" %}
+    {% elif active_tab == 'housing' %}
       {% include "partials/camp_tab_housing.html" %}
-    {% elif active_tab == "headcount" %}
+    {% elif active_tab == 'headcount' %}
       {% include "partials/camp_tab_headcount.html" %}
-    {% elif active_tab == "summary" %}
+    {% elif active_tab == 'summary' %}
       {% include "partials/camp_tab_summary.html" %}
-    {% elif active_tab == "selection" %}
+    {% elif active_tab == 'selection' %}
       {% include "partials/camp_tab_selection.html" %}
-    {% elif active_tab == "announcements" %}
-      <div class="card">
-        <h2 style="margin-bottom:10px;">Объявления смены</h2>
-        {% include "partials/camp_announcements.html" %}
-      </div>
-    {% elif active_tab == "form" %}
-      <div class="card">
-        <h2 style="margin-bottom:10px;">Конструктор анкеты и документов</h2>
-        {% include "partials/camp_form_builder.html" %}
-      </div>
-    {% elif active_tab == "settings" %}
+    {% elif active_tab == 'announcements' %}
+      {% include "partials/camp_announcements.html" %}
+    {% elif active_tab == 'form' %}
+      {% include "partials/camp_form_builder.html" %}
+    {% elif active_tab == 'settings' %}
       {% include "partials/camp_tab_settings.html" %}
+    {% else %}
+      {% include "partials/camp_tab_docs.html" %}
     {% endif %}
-  </main>
+  </div>
 </div>
+
+<script>
+function toggleCampSidebar() {
+  var sh = document.getElementById('campShell');
+  if (!sh) return;
+  sh.classList.toggle('collapsed');
+  try { localStorage.setItem('camp_sb_collapsed', sh.classList.contains('collapsed') ? '1' : '0'); } catch(e) {}
+}
+(function() {
+  try {
+    if (localStorage.getItem('camp_sb_collapsed') === '1') {
+      var sh = document.getElementById('campShell');
+      if (sh) sh.classList.add('collapsed');
+    }
+  } catch(e) {}
+})();
+</script>
 {% endblock %}

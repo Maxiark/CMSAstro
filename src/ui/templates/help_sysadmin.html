@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Техническая инструкция сисадмина — CMSAstro{% endblock %}
+{% block content %}
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+    <div>
+      <h1 style="margin:0;font-size:22px;">Техническая документация сисадмина</h1>
+      <p class="muted" style="margin:4px 0 0;font-size:13px;">Скрытый раздел (только SYSTEM_ADMIN): безопасность, шифрование PII Vault, деплой и регламент сопровождения.</p>
+    </div>
+    <a href="/admin/settings" class="btn btn-outline btn-sm">← Расширенные настройки</a>
+  </div>
+
+  <div style="display:flex;flex-direction:column;gap:14px;font-size:13.5px;line-height:1.6;">
+    <div style="border:1px solid #e2e8f0;border-radius:10px;padding:14px;">
+      <h3 style="margin:0 0 6px;">1. Безопасность и шифрование ПДн (PII Vault)</h3>
+      <ul style="margin:0 0 0 18px;">
+        <li>Персональные данные (ФИО, контакты, паспортные данные) хранятся в отдельной схеме <code>pii_vault.subject_pii</code> и шифруются алгоритмом <b>AEAD AES-256-GCM</b> с привязкой AAD к <code>gid</code> участника.</li>
+        <li>Файлы, помеченные как <b>Сейф ПДн</b> (<code>storage_class="pii_vault"</code>), шифруются в File Vault с постоянным хранением (<code>ttl_days=0</code>) и выдаются только по одноразовым подписанным URL (60 сек) ролям с правом <code>docs_scans</code>.</li>
+        <li>Временные файлы (<code>storage_class="event_ttl"</code>) автоматически помечаются сроком жизни в днях и подлежат периодической очистке.</li>
+        <li>Внешние модули и аудит-логи никогда не получают сырой <code>gid</code> или ПДн — используется проекция <code>local_id</code> и санитизация логов в <code>LogPortEmitter</code>.</li>
+      </ul>
+    </div>
+
+    <div style="border:1px solid #e2e8f0;border-radius:10px;padding:14px;">
+      <h3 style="margin:0 0 6px;">2. Инфраструктура и деплой (Docker Compose + Caddy)</h3>
+      <ul style="margin:0 0 0 18px;">
+        <li>Контейнер приложения подключается к внешней сети <code>caddy_net</code> (общий обратный прокси Caddy в <code>/opt/docker/caddynet</code>).</li>
+        <li>Ключи шифрования (<code>PII_MASTER_KEY_B64</code>, <code>SESSION_SECRET</code>) и строка подключения <code>DATABASE_URL</code> задаются исключительно через переменные окружения (<code>.env</code>), не в репозитории.</li>
+        <li>Проверка перед деплоем: <code>python3 -m unittest discover -s tests -v</code>, <code>python3 scripts/build_kb.py --check</code>, <code>python3 scripts/check_manifests.py</code>.</li>
+      </ul>
+    </div>
+
+    <div style="border:1px solid #e2e8f0;border-radius:10px;padding:14px;">
+      <h3 style="margin:0 0 6px;">3. Анонимные ссылки и журнал аудита</h3>
+      <ul style="margin:0 0 0 18px;">
+        <li>Анонимная ссылка для базы (<code>/public/camp/{token}/base-view</code>) отдаёт исключительно агрегированные числа питания и количество человек по комнатам — без ФИО, сканов и контактов. Токен можно перевыпустить или отключить мгновенно в настройках сборов.</li>
+        <li>Все критичные операции (изменения баллов, выезды/заезды, доступ к досье, смена ролей) пишутся в журнал аудита с хеш-цепочкой.</li>
+      </ul>
+    </div>
+
+    <div style="border:1px solid #e2e8f0;border-radius:10px;padding:14px;">
+      <h3 style="margin:0 0 6px;">4. Поддержка актуальности справки</h3>
+      <p style="margin:0;">При любых изменениях интерфейса или прав доступа необходимо сверять и обновлять шаблоны <code>src/ui/templates/help_portal.html</code> и <code>src/ui/templates/help_sysadmin.html</code> (см. регламент в <code>docs/help_sync_guide.md</code>).</p>
+    </div>
+  </div>
+</div>
+{% endblock %}

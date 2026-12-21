@@ -1,81 +1,88 @@
 <div id="camp-housing-board">
-  <div class="card">
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
-      <div>
-        <h2 style="margin:0;">Расселение по комнатам</h2>
-        <p style="margin:3px 0 0;font-size:12.5px;color:var(--muted);">
-          Введите номер комнаты и нажмите Enter — переселение обновляется бесшовно без перезагрузки страницы.
-        </p>
-      </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-        <a class="btn btn--sm" href="/admin/camps/{{ event.event_id }}/housing/template.xlsx">Скачать шаблон (Excel .xlsx) ↓</a>
-        <details style="position:relative;">
-          <summary class="btn btn--sm btn--primary" style="list-style:none;cursor:pointer;">Загрузить расселение (Excel / CSV)</summary>
-          <div style="position:absolute;right:0;top:115%;z-index:35;background:#fff;border:1px solid var(--border);border-radius:10px;box-shadow:0 8px 24px rgba(15,23,42,.14);padding:12px;min-width:290px;">
-            <form method="post" action="/admin/camps/{{ event.event_id }}/housing/import" enctype="multipart/form-data" style="display:flex;flex-direction:column;gap:8px;margin:0;">
-              <div style="font-size:12px;color:var(--muted);">Заполните колонку <code>Комната</code> в скачанном Excel-шаблоне и загрузите обратно.</div>
-              <input type="file" name="file" accept=".xlsx,.csv" required style="font-size:12px;">
-              <button type="submit" class="btn btn--primary btn--sm">Импортировать</button>
-            </form>
-          </div>
-        </details>
-      </div>
+{% set can_edit_housing = ((camp_perms if camp_perms is defined else {}).get('housing', 'edit') == 'edit') %}
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+    <div>
+      <h2 style="margin:0;">Расселение по комнатам</h2>
+      <p class="muted" style="font-size:12.5px;margin:2px 0 0;">Введите номер комнаты и нажмите Enter (или кликните вне поля) — сохранение идёт мгновенно в фоне без перезагрузки.</p>
     </div>
-
-    {% if sorted_rooms %}
-      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(235px,1fr));gap:12px;margin-bottom:14px;">
-        {% for room_name, occupants in sorted_rooms %}
-          <div style="border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:#fff;">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-              <strong style="font-size:14.5px;">Комната {{ room_name }}</strong>
-              <span class="badge b-ok">{{ occupants|length }} чел.</span>
-            </div>
-            <ul style="margin:0;padding-left:16px;font-size:13px;display:flex;flex-direction:column;gap:6px;">
-              {% for o in occupants %}
-                <li>
-                  <strong>{{ o.display_label }}</strong>
-                  <span style="color:var(--muted);font-size:11.5px;">({{ o.grade or "—" }} кл.)</span>
-                  <form hx-post="/admin/camps/{{ event.event_id }}/housing/assign" hx-target="#camp-housing-board" hx-swap="outerHTML"
-                        method="post" action="/admin/camps/{{ event.event_id }}/housing/assign"
-                        style="display:inline-flex;gap:4px;margin-left:4px;vertical-align:middle;">
-                    <input type="hidden" name="local_id" value="{{ o.local_id }}">
-                    <input type="text" name="room" value="{{ room_name }}" placeholder="Комн." style="width:54px;padding:2px 5px;font-size:11.5px;">
-                    <button type="submit" class="btn btn--sm" style="padding:1px 6px;font-size:11px;" title="Переселить">OK</button>
-                  </form>
-                </li>
-              {% endfor %}
-            </ul>
-          </div>
-        {% endfor %}
-      </div>
-    {% else %}
-      <p style="color:var(--muted);font-size:13px;">Комнаты ещё не назначены. Введите номера комнат ниже или загрузите Excel-шаблон.</p>
-    {% endif %}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+      <a href="/admin/camps/{{ event.event_id }}/housing/template.xlsx" class="btn btn-outline btn-sm">⬇ Шаблон Excel (.xlsx)</a>
+      {% if can_edit_housing %}
+      <form method="post" action="/admin/camps/{{ event.event_id }}/housing/import" enctype="multipart/form-data" style="display:flex;gap:6px;align-items:center;margin:0;">
+        <input type="file" name="file" accept=".xlsx,.csv" required style="font-size:12px;width:190px;padding:3px;">
+        <button type="submit" class="btn btn-sm">⬆ Загрузить расселение</button>
+      </form>
+      {% endif %}
+    </div>
   </div>
 
-  <div class="card">
-    <h2 style="margin-bottom:8px;">Не расселены ({{ unassigned_rooms|length }})</h2>
+  {% if sorted_rooms %}
+  <div style="display:grid;grid-template-columns:repeat(auto-fill, minmax(230px, 1fr));gap:10px;margin-bottom:16px;">
+    {% for room_no, members in sorted_rooms %}
+    <div style="border:1px solid #e2e8f0;border-radius:10px;padding:10px;background:#fff;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+        <strong style="font-size:14px;">Комната {{ room_no }}</strong>
+        <span class="badge b-info">{{ members|length }} чел.</span>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:4px;">
+        {% for a in members %}
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 6px;background:#f8fafc;border-radius:6px;font-size:12.5px;">
+          <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+            <b>{{ a.full_name or a.display_label or a.login }}</b>
+            {% if a.grade %}<span class="muted">({{ a.grade }})</span>{% endif %}
+          </span>
+          {% if can_edit_housing %}
+          <input type="text" name="room" value="{{ room_no }}"
+                 hx-post="/admin/camps/{{ event.event_id }}/housing/assign"
+                 hx-vals='{"local_id": "{{ a.local_id }}"}'
+                 hx-target="#camp-housing-board"
+                 hx-swap="outerHTML"
+                 hx-trigger="change, keyup[key=='Enter']"
+                 style="width:62px;padding:2px 5px;font-size:11.5px;text-align:center;"
+                 title="Измените номер комнаты или очистите для выселения">
+          {% endif %}
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+    <p class="muted" style="font-size:13px;">Комнаты ещё не назначены. Введите номера комнат ниже или загрузите Excel-шаблон.</p>
+  {% endif %}
+</div>
+
+{% if unassigned_rooms %}
+<div class="card">
+  <h3 style="margin:0 0 8px;">Не расселены ({{ unassigned_rooms|length }})</h3>
+  <div class="table-wrap">
     <table>
-      <thead><tr><th>Участник</th><th>Класс / Группа</th><th>Назначить комнату</th></tr></thead>
+      <thead><tr><th>Участник</th><th>Класс</th><th>Учебная группа</th><th>Номер комнаты</th></tr></thead>
       <tbody>
-        {% for u in unassigned_rooms %}
-          <tr>
-            <td><strong>{{ u.display_label }}</strong></td>
-            <td>{{ u.grade or "—" }} кл.{% if u.study_group %} · {{ u.study_group }}{% endif %}</td>
-            <td>
-              <form hx-post="/admin/camps/{{ event.event_id }}/housing/assign" hx-target="#camp-housing-board" hx-swap="outerHTML"
-                    method="post" action="/admin/camps/{{ event.event_id }}/housing/assign"
-                    style="display:flex;gap:6px;margin:0;align-items:center;">
-                <input type="hidden" name="local_id" value="{{ u.local_id }}">
-                <input type="text" name="room" placeholder="Напр. 305" required style="width:120px;padding:4px 8px;">
-                <button type="submit" class="btn btn--primary btn--sm">Поселить</button>
-              </form>
-            </td>
-          </tr>
-        {% else %}
-          <tr><td colspan="3" style="color:var(--green);font-weight:600;">Все участники расселены по комнатам.</td></tr>
+        {% for a in unassigned_rooms %}
+        <tr>
+          <td><strong>{{ a.full_name or a.display_label or a.login }}</strong></td>
+          <td>{{ a.grade or '—' }}</td>
+          <td class="muted">{{ a.study_group or '—' }}</td>
+          <td>
+            {% if can_edit_housing %}
+            <input type="text" name="room" value="" placeholder="Напр. 305 + Enter"
+                   hx-post="/admin/camps/{{ event.event_id }}/housing/assign"
+                   hx-vals='{"local_id": "{{ a.local_id }}"}'
+                   hx-target="#camp-housing-board"
+                   hx-swap="outerHTML"
+                   hx-trigger="change, keyup[key=='Enter']"
+                   style="width:150px;padding:5px 8px;font-size:13px;">
+            {% else %}
+              <span class="muted">—</span>
+            {% endif %}
+          </td>
+        </tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
+</div>
+{% endif %}
 </div>
