@@ -286,6 +286,7 @@ class Wave16Tests(unittest.TestCase):
     def test_07_postgres_sql_schema_audit_and_full_page_smoke(self) -> None:
         """Audit every PostgresCoreStore SQL query against db/migrations/*.sql and smoke-test all main UI routes."""
         import ast
+        from pathlib import Path
         import glob
         import re
 
@@ -340,7 +341,7 @@ class Wave16Tests(unittest.TestCase):
         self.assertEqual(sql_errors, [], f"Postgres SQL schema mismatches: {sql_errors}")
 
         # Full page-open smoke test for camp tabs, rating, probnik, admin, settings, help
-        ev_id, _, _ = self._seed_camp_with_students()
+        ev_id, _, _, _ = self._seed_camp()
         r_rt = self.client.post("/admin/events/create", data={"module_ref": "rating|1.0.0", "title": "Рейтинг 2026"}, follow_redirects=False)
         self.assertEqual(r_rt.status_code, 303)
         rt_id = str(next(e["event_id"] for e in self.store.events.values() if e["title"] == "Рейтинг 2026"))
