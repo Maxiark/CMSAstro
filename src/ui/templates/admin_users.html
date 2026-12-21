@@ -1,134 +1,202 @@
 {% extends "base.html" %}
 {% block title %}Контингент — {{ site.site_title }}{% endblock %}
 {% block content %}
-{% if msg %}
-  <div class="alert-ok">{{ msg }}</div>
-{% endif %}
+{% set cur_tab = active_tab or 'search' %}
 
-{% if pending_users %}
-<div class="card" style="border-left:4px solid #f59e0b;">
-  <h2 style="margin-bottom:8px;">Ожидают одобрения ({{ pending_users|length }})</h2>
-  {% set users = pending_users %}
-  {% include "partials/user_search_results.html" %}
-</div>
-{% endif %}
+{% set sidebar_shell_id = 'users-ws' %}
+{% set sidebar_aria_label = 'Разделы контингента' %}
+{% set sidebar_back_url = '/admin' %}
+{% set sidebar_back_label = 'Управление' %}
+{% set sidebar_sections = [
+  {
+    'title': 'Контингент',
+    'items': [
+      {'label': 'Поиск и фильтры', 'href': '/admin/users?tab=search', 'active': cur_tab == 'search', 'badge': total_users_count, 'data_pane': 'pane-search', 'onclick': "return switchWsPane('users-ws','pane-search',this,'search')"},
+      {'label': 'Сотрудники и штаб', 'href': '/admin/users?tab=staff', 'active': cur_tab == 'staff', 'badge': staff_users|length, 'data_pane': 'pane-staff', 'onclick': "return switchWsPane('users-ws','pane-staff',this,'staff')"},
+      {'label': 'Импорт учеников', 'href': '/admin/users?tab=import', 'active': cur_tab == 'import', 'data_pane': 'pane-import', 'onclick': "return switchWsPane('users-ws','pane-import',this,'import')"},
+      {'label': 'Инвайт-ссылки', 'href': '/admin/users?tab=invites', 'active': cur_tab == 'invites', 'badge': invites|length, 'data_pane': 'pane-invites', 'onclick': "return switchWsPane('users-ws','pane-invites',this,'invites')"}
+    ]
+  }
+] %}
 
-<div class="card">
-  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
-    <h2 style="margin:0;">Контингент — поиск учеников и учётных записей (всего {{ total_users_count }})</h2>
-    <div style="display:flex;gap:6px;flex-wrap:wrap;">
-      <button type="button" class="btn btn--sm"
-        hx-get="/admin/users/search?status_filter=PENDING"
-        hx-target="#users-search-results">
-        На модерации ({{ pending_users|length }})
-      </button>
-      <button type="button" class="btn btn--sm"
-        hx-get="/admin/users/search?status_filter=BLOCKED"
-        hx-target="#users-search-results">
-        Заблокированные ({{ blocked_count }})
-      </button>
-      <button type="button" class="btn btn--sm"
-        hx-get="/admin/users/search?show_all=1"
-        hx-target="#users-search-results">
-        Показать список (до 60)
-      </button>
+<div class="ws-shell" id="{{ sidebar_shell_id }}">
+  {% include "partials/workspace_sidebar.html" %}
+
+  <div class="ws-main">
+    {% if msg %}
+      <div class="alert-ok" style="margin-bottom:0;">{{ msg }}</div>
+    {% endif %}
+
+    {% if pending_users %}
+    <div class="card" style="border-left:4px solid #f59e0b;">
+      <h2 style="margin-bottom:8px;">Ожидают одобрения ({{ pending_users|length }})</h2>
+      {% set users = pending_users %}
+      {% include "partials/user_search_results.html" %}
     </div>
-  </div>
-  <input type="text" name="q" placeholder="Начните вводить ФИО, логин или регион..."
-    style="width:100%;max-width:460px;"
-    hx-get="/admin/users/search"
-    hx-trigger="keyup changed delay:350ms"
-    hx-target="#users-search-results">
-  <div id="users-search-results" style="margin-top:10px;">
-    <p style="margin:4px 0 0;color:var(--muted);font-size:13px;">
-      Полный список скрыт, чтобы не перегружать страницу. Введите фамилию/логин или выберите фильтр выше.
-    </p>
-  </div>
-</div>
+    {% endif %}
 
-<div class="card">
-  <details>
-    <summary style="cursor:pointer;font-weight:700;font-size:15.5px;user-select:none;">
-      Массовый импорт новых учеников (Excel .xlsx / CSV)
-    </summary>
-    <div style="margin-top:12px;">
-      <p style="margin:0 0 10px;font-size:13px;color:var(--muted);">
-        Загрузите таблицу учеников — система автоматически создаст профили, выдаст логины и временные пароли, а существующих сопоставит без дублей.
-        <a href="/admin/import/sample-students.xlsx" style="font-weight:600;margin-left:6px;">Скачать шаблон Excel (.xlsx) ↓</a>
-      </p>
-      <form method="post" action="/admin/import/students" enctype="multipart/form-data" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
-        <input type="file" name="file" accept=".xlsx,.csv" required>
-        <input type="text" name="default_region" placeholder="Регион по умолчанию (напр. Москва)" style="min-width:220px;">
-        <button type="submit" class="btn btn--primary">Импортировать учеников</button>
-      </form>
-    </div>
-  </details>
-</div>
+    <!-- Pane: Search & Filters -->
+    <div id="pane-search" class="ws-pane {% if cur_tab == 'search' %}is-active{% endif %}">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <h2 style="margin:0;">Поиск учеников и учётных записей (всего {{ total_users_count }})</h2>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn btn--sm"
+              hx-get="/admin/users/search?role_filter=STAFF"
+              hx-target="#users-search-results">
+              Сотрудники ({{ staff_users|length }})
+            </button>
+            <button type="button" class="btn btn--sm"
+              hx-get="/admin/users/search?status_filter=PENDING"
+              hx-target="#users-search-results">
+              На модерации ({{ pending_users|length }})
+            </button>
+            <button type="button" class="btn btn--sm"
+              hx-get="/admin/users/search?status_filter=BLOCKED"
+              hx-target="#users-search-results">
+              Заблокированные ({{ blocked_count }})
+            </button>
+            <button type="button" class="btn btn--sm"
+              hx-get="/admin/users/search?show_all=1"
+              hx-target="#users-search-results">
+              Показать список (до 80)
+            </button>
+          </div>
+        </div>
 
-<div class="card">
-  <details {% if invites %}open{% endif %}>
-    <summary style="cursor:pointer;font-weight:700;font-size:15.5px;user-select:none;">
-      Инвайт-ссылки для регистрации ({{ invites|length }})
-    </summary>
-    <div style="margin-top:12px;">
-      <p style="margin:0 0 12px;font-size:13px;color:var(--muted);">
-        Можно создавать одноразовые ссылки (лимит = 1) или массовые ссылки для беседы команды (например, лимит = 40 и срок 72 часа).
-        Чтобы инвайты работали, в <a href="/admin/settings">Настройках</a> режим регистрации должен быть <code>invite_only</code> или <code>open</code>.
-      </p>
-      <form method="post" action="/admin/invites/create" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;align-items:center;">
-        <input type="text" name="label" placeholder="Подпись (напр. Жюри осенних сборов)" style="min-width:220px;">
-        <select name="preset_global_role">
-          {% for r in known_roles %}
-            <option value="{{ r }}">{{ r }}</option>
-          {% endfor %}
-        </select>
-        <select name="preset_event_id">
-          <option value="">Без привязки к мероприятию</option>
-          {% for ev in events %}
-            <option value="{{ ev.event_id }}">{{ ev.title }}</option>
-          {% endfor %}
-        </select>
-        <input type="number" name="max_uses" min="1" placeholder="Лимит (пусто = ∞)" style="width:140px;">
-        <input type="number" name="expires_hours" min="1" value="72" placeholder="Срок (часы)" style="width:115px;">
-        <label style="font-size:12.5px;display:flex;align-items:center;gap:4px;">
-          <input type="checkbox" name="requires_approval" value="1"> Требует одобрения
-        </label>
-        <button type="submit" class="btn btn--primary">Создать инвайт</button>
-      </form>
+        <form id="users-filter-form"
+              hx-get="/admin/users/search"
+              hx-target="#users-search-results"
+              hx-trigger="submit, change delay:150ms, keyup changed delay:350ms from:input"
+              style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
+          <input type="text" name="q" value="{{ q or '' }}" placeholder="ФИО, логин или регион..." style="flex:1;min-width:210px;">
+          <select name="role_filter" style="min-width:155px;">
+            <option value="">Все роли</option>
+            <option value="STAFF" {% if role_filter == 'STAFF' %}selected{% endif %}>Все сотрудники (не ученики)</option>
+            {% for r in known_roles %}
+              <option value="{{ r }}" {% if role_filter == r %}selected{% endif %}>{{ r }}</option>
+            {% endfor %}
+          </select>
+          <input type="text" name="school_filter" value="{{ school_filter or '' }}" placeholder="Школа..." style="width:155px;">
+          <input type="text" name="grade_filter" value="{{ grade_filter or '' }}" placeholder="Класс (напр. 10)" style="width:125px;">
+          <input type="text" name="region_filter" value="{{ region_filter or '' }}" placeholder="Регион..." style="width:140px;">
+          <select name="status_filter" style="width:130px;">
+            <option value="">Любой статус</option>
+            <option value="ACTIVE" {% if status_filter == 'ACTIVE' %}selected{% endif %}>ACTIVE</option>
+            <option value="PENDING" {% if status_filter == 'PENDING' %}selected{% endif %}>PENDING</option>
+            <option value="BLOCKED" {% if status_filter == 'BLOCKED' %}selected{% endif %}>BLOCKED</option>
+          </select>
+          <button type="submit" class="btn btn--sm btn--primary">Найти</button>
+        </form>
 
-      <table>
-        <thead><tr><th>Ссылка для регистрации</th><th>Подпись / Роль</th><th>Использовано</th><th>Модерация</th><th>Статус</th><th>Действия</th></tr></thead>
-        <tbody>
-          {% for inv in invites %}
-            <tr>
-              <td style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-                <code>/register?invite={{ inv.code }}</code>
-                <button type="button" class="btn btn--sm" onclick="copyInviteUrl(this, '/register?invite={{ inv.code }}')">Копировать</button>
-              </td>
-              <td>{{ inv.label or "—" }} <span class="badge b-core">{{ inv.preset_global_role }}</span></td>
-              <td>{{ inv.used_count }} / {{ inv.max_uses if inv.max_uses else "∞" }}</td>
-              <td>{% if inv.requires_approval %}<span class="badge b-warn">PENDING</span>{% else %}<span class="badge b-muted">Сразу ACTIVE</span>{% endif %}</td>
-              <td>
-                {% if inv.revoked_at %}
-                  <span class="badge b-red">Отозван</span>
-                {% else %}
-                  <span class="badge b-ok">Активен</span>
-                {% endif %}
-              </td>
-              <td>
-                {% if not inv.revoked_at %}
-                  <form method="post" action="/admin/invites/{{ inv.code }}/revoke" style="margin:0;">
-                    <button type="submit" class="btn btn--sm btn--danger">Отозвать</button>
-                  </form>
-                {% endif %}
-              </td>
-            </tr>
+        <div id="users-search-results" style="margin-top:8px;">
+          {% if initial_search_users is not none %}
+            {% set users = initial_search_users %}
+            {% include "partials/user_search_results.html" %}
           {% else %}
-            <tr><td colspan="6" style="color:var(--muted);">Инвайт-ссылок пока нет.</td></tr>
-          {% endfor %}
-        </tbody>
-      </table>
+            <p style="margin:4px 0 0;color:var(--muted);font-size:13px;">
+              Полный список скрыт, чтобы не перегружать страницу. Введите фамилию, логин, школу или выберите фильтр выше.
+            </p>
+          {% endif %}
+        </div>
+      </div>
     </div>
-  </details>
+
+    <!-- Pane: Staff -->
+    <div id="pane-staff" class="ws-pane {% if cur_tab == 'staff' %}is-active{% endif %}">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <div>
+            <h2 style="margin:0;">Сотрудники, преподаватели, кураторы и жюри ({{ staff_users|length }})</h2>
+            <p class="muted" style="margin:4px 0 0;font-size:12.5px;">
+              Все учётные записи с административными, организаторскими или преподавательскими ролями. Роль можно снять кликом по «×» на бейдже или через «Действия ▾».
+            </p>
+          </div>
+        </div>
+        {% set users = staff_users %}
+        {% include "partials/user_search_results.html" %}
+      </div>
+    </div>
+
+    <!-- Pane: Import -->
+    <div id="pane-import" class="ws-pane {% if cur_tab == 'import' %}is-active{% endif %}">
+      <div class="card">
+        <h2>Массовый импорт новых учеников (Excel .xlsx / CSV)</h2>
+        <p style="margin:0 0 12px;font-size:13px;color:var(--muted);">
+          Загрузите таблицу учеников — система автоматически создаст профили, выдаст логины и временные пароли, а существующих сопоставит без дублей.
+          <a href="/admin/import/sample-students.xlsx" style="font-weight:600;margin-left:6px;">Скачать шаблон Excel (.xlsx) ↓</a>
+        </p>
+        <form method="post" action="/admin/import/students" enctype="multipart/form-data" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+          <input type="file" name="file" accept=".xlsx,.csv" required>
+          <input type="text" name="default_region" placeholder="Регион по умолчанию (напр. Москва)" style="min-width:220px;">
+          <button type="submit" class="btn btn--primary">Импортировать учеников</button>
+        </form>
+      </div>
+    </div>
+
+    <!-- Pane: Invites -->
+    <div id="pane-invites" class="ws-pane {% if cur_tab == 'invites' %}is-active{% endif %}">
+      <div class="card">
+        <h2>Инвайт-ссылки для регистрации ({{ invites|length }})</h2>
+        <p style="margin:0 0 12px;font-size:13px;color:var(--muted);">
+          Можно создавать одноразовые ссылки (лимит = 1) или массовые ссылки для беседы команды (например, лимит = 40 и срок 72 часа).
+          Чтобы инвайты работали, в <a href="/admin/settings">Настройках</a> режим регистрации должен быть <code>invite_only</code> или <code>open</code>.
+        </p>
+        <form method="post" action="/admin/invites/create" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;align-items:center;">
+          <input type="text" name="label" placeholder="Подпись (напр. Жюри осенних сборов)" style="min-width:220px;">
+          <select name="preset_global_role">
+            {% for r in known_roles %}
+              <option value="{{ r }}">{{ r }}</option>
+            {% endfor %}
+          </select>
+          <select name="preset_event_id">
+            <option value="">Без привязки к мероприятию</option>
+            {% for ev in events %}
+              <option value="{{ ev.event_id }}">{{ ev.title }}</option>
+            {% endfor %}
+          </select>
+          <input type="number" name="max_uses" min="1" placeholder="Лимит (пусто = ∞)" style="width:140px;">
+          <input type="number" name="expires_hours" min="1" value="72" placeholder="Срок (часы)" style="width:115px;">
+          <label style="font-size:12.5px;display:flex;align-items:center;gap:4px;">
+            <input type="checkbox" name="requires_approval" value="1"> Требует одобрения
+          </label>
+          <button type="submit" class="btn btn--primary">Создать инвайт</button>
+        </form>
+
+        <table>
+          <thead><tr><th>Ссылка для регистрации</th><th>Подпись / Роль</th><th>Использовано</th><th>Модерация</th><th>Статус</th><th>Действия</th></tr></thead>
+          <tbody>
+            {% for inv in invites %}
+              <tr>
+                <td style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                  <code>/register?invite={{ inv.code }}</code>
+                  <button type="button" class="btn btn--sm" onclick="copyInviteUrl(this, '/register?invite={{ inv.code }}')">Копировать</button>
+                </td>
+                <td>{{ inv.label or "—" }} <span class="badge b-core">{{ inv.preset_global_role }}</span></td>
+                <td>{{ inv.used_count }} / {{ inv.max_uses if inv.max_uses else "∞" }}</td>
+                <td>{% if inv.requires_approval %}<span class="badge b-warn">PENDING</span>{% else %}<span class="badge b-muted">Сразу ACTIVE</span>{% endif %}</td>
+                <td>
+                  {% if inv.revoked_at %}
+                    <span class="badge b-red">Отозван</span>
+                  {% else %}
+                    <span class="badge b-ok">Активен</span>
+                  {% endif %}
+                </td>
+                <td>
+                  {% if not inv.revoked_at %}
+                    <form method="post" action="/admin/invites/{{ inv.code }}/revoke" style="margin:0;">
+                      <button type="submit" class="btn btn--sm btn--danger">Отозвать</button>
+                    </form>
+                  {% endif %}
+                </td>
+              </tr>
+            {% else %}
+              <tr><td colspan="6" style="color:var(--muted);">Инвайт-ссылок пока нет.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
 </div>
 {% endblock %}

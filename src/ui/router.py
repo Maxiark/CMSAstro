@@ -21,7 +21,7 @@ from fastapi import APIRouter, Cookie, Depends, File, Form, HTTPException, Reque
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
-from src.core.db import CoreStore, _parse_plusnik_mark_value, _sheet_problem_max, HumanPrincipal
+from src.core.db import CoreStore, PROFILE_LINKED_FIELDS, _parse_plusnik_mark_value, _sheet_problem_max, HumanPrincipal
 from src.core.log_port import LogPortEmitter
 import re
 import secrets
@@ -836,6 +836,7 @@ def build_ui_router(
     async def admin_settings_page(
         request: Request,
         saved: str = "",
+        tab: str = "",
         human: HumanPrincipal | None = Depends(current_human_optional),
     ) -> Any:
         """Render Site Settings & External Layer-3 Services console (ADMIN only)."""
@@ -845,12 +846,14 @@ def build_ui_router(
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
         modules = await store.list_modules()
         catalog = await store.list_field_catalog()
+        active_tab = tab.strip() or ("modules" if request.query_params.get("modules") else "portal")
         return _render(
             "admin_settings.html",
             await _ctx(
                 request,
                 human,
                 active_nav="admin_settings",
+                active_tab=active_tab,
                 saved=bool(saved),
                 msg=request.query_params.get("msg", ""),
                 error=request.query_params.get("error", ""),
@@ -1068,9 +1071,16 @@ def build_ui_router(
     async def admin_users_page(
         request: Request,
         msg: str = "",
+        tab: str = "",
+        q: str = "",
+        role_filter: str = "",
+        status_filter: str = "",
+        school_filter: str = "",
+        grade_filter: str = "",
+        region_filter: str = "",
         human: HumanPrincipal | None = Depends(current_human_optional),
     ) -> Any:
-        """Render Invites & User Lifecycle Management page with on-demand search (ADMIN only)."""
+        """Render Contingent, Staff & Invites Management page with left sidebar (ADMIN only)."""
         if human is None:
             return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
         if not _is_admin(human):
@@ -1078,20 +1088,46 @@ def build_ui_router(
         invites = await store.list_invites()
         all_users = await store.list_users_admin()
         pending_users = await store.search_users_admin(status_filter="PENDING", limit=50, pii_cipher=pii_cipher)
+        staff_users = await store.search_users_admin(role_filter="STAFF", limit=100, pii_cipher=pii_cipher)
         blocked_count = sum(1 for u in all_users if u.get("status") == "BLOCKED")
         events = [e for e in await store.list_events() if not e.get("archived")]
+        active_tab = tab.strip() or "search"
+        has_filters = any(x.strip() for x in (q, role_filter, status_filter, school_filter, grade_filter, region_filter))
+        initial_search_users = (
+            await store.search_users_admin(
+                query=q,
+                status_filter=status_filter,
+                role_filter=role_filter,
+                school_filter=school_filter,
+                grade_filter=grade_filter,
+                region_filter=region_filter,
+                limit=80,
+                pii_cipher=pii_cipher,
+            )
+            if has_filters
+            else None
+        )
         return _render(
             "admin_users.html",
             await _ctx(
                 request,
                 human,
                 active_nav="admin_users",
+                active_tab=active_tab,
                 invites=invites,
                 pending_users=pending_users,
+                staff_users=staff_users,
+                initial_search_users=initial_search_users,
                 blocked_count=blocked_count,
                 total_users_count=len(all_users),
                 events=events,
                 known_roles=KNOWN_GLOBAL_ROLES,
+                q=q.strip(),
+                role_filter=role_filter.strip().upper(),
+                status_filter=status_filter.strip().upper(),
+                school_filter=school_filter.strip(),
+                grade_filter=grade_filter.strip(),
+                region_filter=region_filter.strip(),
                 msg=msg,
             ),
         )
@@ -1101,20 +1137,32 @@ def build_ui_router(
         request: Request,
         q: str = "",
         status_filter: str = "",
+        role_filter: str = "",
+        school_filter: str = "",
+        grade_filter: str = "",
+        region_filter: str = "",
         show_all: str = "",
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> HTMLResponse:
-        """HTMX partial: search user accounts by FIO or login with optional status filter."""
+        """HTMX partial: search user accounts by FIO, login, role, school, grade, region, or status."""
         if not _is_admin(human):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
-        if not q.strip() and not status_filter.strip() and show_all != "1":
+        has_any = any(x.strip() for x in (q, status_filter, role_filter, school_filter, grade_filter, region_filter))
+        if not has_any and show_all != "1":
             return HTMLResponse(
                 '<p style="margin:8px 0 0;color:var(--muted);font-size:13px;">'
-                'Введите фамилию или логин в поле выше, либо нажмите фильтр статуса.'
+                'Введите фамилию, логин, школу или выберите фильтр роли/класса/статуса.'
                 '</p>'
             )
         users = await store.search_users_admin(
-            query=q, status_filter=status_filter, limit=60, pii_cipher=pii_cipher
+            query=q,
+            status_filter=status_filter,
+            role_filter=role_filter,
+            school_filter=school_filter,
+            grade_filter=grade_filter,
+            region_filter=region_filter,
+            limit=80,
+            pii_cipher=pii_cipher,
         )
         return _render(
             "partials/user_search_results.html",
@@ -1125,6 +1173,7 @@ def build_ui_router(
                 known_roles=KNOWN_GLOBAL_ROLES,
                 search_q=q.strip(),
                 status_filter=status_filter.strip().upper(),
+                role_filter=role_filter.strip().upper(),
             ),
         )
 
@@ -1199,7 +1248,10 @@ def build_ui_router(
         """Add or remove a global role for a user."""
         if not _is_admin(human):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
-        await store.set_user_global_role(user_id, role_code.strip(), action)
+        clean_role = role_code.strip().upper()
+        if action == "remove" and user_id == human.user_id and clean_role == "SYSTEM_ADMIN":
+            return _flash_redirect("/admin/users", "Нельзя снять с себя роль SYSTEM_ADMIN")
+        await store.set_user_global_role(user_id, clean_role, action)
         log_port.emit(
             f"user:{human.user_id}",
             "users.role",
@@ -2255,25 +2307,39 @@ def build_ui_router(
         )
 
         plusnik_sheets = plusnik.get("sheets") or []
-        group_history = await store.get_camp_group_history(event_id)
         eff_pgroup = group_filter.strip()
-        if not eff_pgroup and group_names and not _is_admin(human):
+        if eff_pgroup == "__all__":
+            eff_pgroup = ""
+        if not eff_pgroup and group_names:
             eff_pgroup = group_names[0]
-        # Include students currently in eff_pgroup OR previously in eff_pgroup (transfer history) OR with marks in its sheets
-        if eff_pgroup and eff_pgroup != "__all__":
+        plusnik_needs_groups = (len(study_groups) == 0 and len(plusnik_sheets) == 0)
+        # Include students currently in eff_pgroup OR transferred students who actually have >=1 non-empty mark in its sheets
+        if eff_pgroup:
+            group_history = await store.get_camp_group_history(event_id)
             grp_sheet_ids = {
                 sh["sheet_id"] for sh in plusnik_sheets
                 if str(sh.get("group_name") or "").strip() == eff_pgroup
             }
+            shared_sheet_ids = {
+                sh["sheet_id"] for sh in plusnik_sheets
+                if not str(sh.get("group_name") or "").strip()
+            }
             marks_all = plusnik.get("marks") or {}
-            lids_with_marks = set()
+            lids_with_grp_marks: set[str] = set()
             for gsid in grp_sheet_ids:
-                lids_with_marks.update((marks_all.get(gsid) or {}).keys())
+                for lid, pmap in (marks_all.get(gsid) or {}).items():
+                    if any(str(v or "").strip() != "" for v in (pmap or {}).values()):
+                        lids_with_grp_marks.add(lid)
+            lids_with_shared_marks: set[str] = set()
+            for ssid in shared_sheet_ids:
+                for lid, pmap in (marks_all.get(ssid) or {}).items():
+                    if any(str(v or "").strip() != "" for v in (pmap or {}).values()):
+                        lids_with_shared_marks.add(lid)
             plusnik_apps = [
                 a for a in apps
                 if (a["study_group"] == eff_pgroup)
-                or (eff_pgroup in (group_history.get(a["local_id"]) or []))
-                or (a["local_id"] in lids_with_marks)
+                or (a["local_id"] in lids_with_grp_marks)
+                or (eff_pgroup in (group_history.get(a["local_id"]) or []) and a["local_id"] in lids_with_shared_marks)
             ]
         else:
             plusnik_apps = list(apps)
@@ -2334,6 +2400,8 @@ def build_ui_router(
                 plusnik_apps=plusnik_apps,
                 plusnik_totals=plusnik_totals,
                 plusnik_matrix=plusnik_matrix,
+                plusnik_needs_groups=plusnik_needs_groups,
+                profile_linked_fields=PROFILE_LINKED_FIELDS,
                 hc=hc_report,
                 camp_sheet=camp_sheet,
                 available_grades=available_grades,
@@ -3119,6 +3187,7 @@ def build_ui_router(
                     "request": request,
                     "event": ev or {"event_id": event_id},
                     "form_config": form_config,
+                    "profile_linked_fields": PROFILE_LINKED_FIELDS,
                     "form_builder_open": True,
                     "form_msg": form_msg,
                 },
@@ -3129,21 +3198,24 @@ def build_ui_router(
     async def admin_camp_add_question(
         request: Request,
         event_id: UUID,
-        label: str = Form(...),
+        label: str = Form(default=""),
         field_type: str = Form(default="text"),
         options_csv: str = Form(default=""),
         required: str = Form(default=""),
+        profile_key: str = Form(default=""),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> Response:
-        """Add a custom question field to this camp's registration questionnaire (HTMX-capable)."""
+        """Add a custom or profile-linked question field to this camp's questionnaire (HTMX-capable)."""
         if not await _can_manage_event(human, event_id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
-        clean_label = label.strip()
+        pk = profile_key.strip()
+        pk_spec = next((f for f in PROFILE_LINKED_FIELDS if f["profile_key"] == pk), None) if pk else None
+        clean_label = label.strip() or (pk_spec["label"] if pk_spec else "")
         if not clean_label:
             return await _form_builder_response(request, event_id, "Укажите название поля анкеты")
         cfg = await store.get_camp_form_config(event_id)
         existing_keys = {q["key"] for q in cfg["questions"]}
-        base_key = _slugify_key(clean_label, "question")
+        base_key = pk_spec["profile_key"] if pk_spec else _slugify_key(clean_label, "question")
         key = base_key
         idx = 2
         while key in existing_keys:
@@ -3151,9 +3223,16 @@ def build_ui_router(
             idx += 1
         ftype = field_type if field_type in {"text", "textarea", "select"} else "text"
         opts = [o.strip() for o in options_csv.split(",") if o.strip()] if ftype == "select" else []
-        cfg["questions"].append(
-            {"key": key, "label": clean_label, "type": ftype, "options": opts, "required": bool(required)}
-        )
+        q_item: dict[str, Any] = {
+            "key": key,
+            "label": clean_label,
+            "type": ftype,
+            "options": opts,
+            "required": bool(required),
+        }
+        if pk_spec:
+            q_item["profile_key"] = pk_spec["profile_key"]
+        cfg["questions"].append(q_item)
         await store.update_camp_form_config(event_id, cfg)
         log_port.emit(f"user:{human.user_id}", "camp.form_add_question", str(event_id), "ALLOW", {"key": key})
         return await _form_builder_response(request, event_id, f"Добавлен вопрос: {clean_label}")
@@ -4034,6 +4113,7 @@ def build_ui_router(
                             "day": d_lbl, "time_range": f"{r.get('label', '')} ({r.get('time', '')})".strip(),
                             "subject": cell.get("subject", ""), "teacher": cell.get("teacher", ""), "room": cell.get("room", ""),
                         })
+        profile_fields = await store.get_subject_profile_fields(human.subject_gid, pii_cipher=pii_cipher)
         return _render(
             "me_camp.html",
             await _ctx(
@@ -4041,6 +4121,7 @@ def build_ui_router(
                 human,
                 active_nav="me",
                 app=app_data,
+                profile_fields=profile_fields,
                 announcements=announcements,
                 my_sheet_items=my_sheet_items,
                 my_schedule=my_schedule,
@@ -4100,13 +4181,20 @@ def build_ui_router(
         form_cfg = existing.get("form_config") or await store.get_camp_form_config(event_id)
 
         questionnaire: dict[str, Any] = dict(existing.get("questionnaire") or {})
+        pii_sync_updates: dict[str, str] = {}
         for q in form_cfg.get("questions", []):
             qkey = q["key"]
             raw_val = form.get(f"q_{qkey}")
             if raw_val is None:
                 raw_val = form.get(qkey)
             if raw_val is not None:
-                questionnaire[qkey] = str(raw_val).strip()
+                clean_val = str(raw_val).strip()
+                questionnaire[qkey] = clean_val
+                pk = str(q.get("profile_key") or "").strip()
+                if pk and clean_val and action != "decline":
+                    pii_sync_updates[pk] = clean_val
+        if pii_sync_updates:
+            await store.update_student_pii_card(human.subject_gid, pii_sync_updates, pii_cipher=pii_cipher)
 
         legacy_file_aliases = {
             "passport_scan": "file_passport",

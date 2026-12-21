@@ -10,20 +10,29 @@
   .help-path { display:inline-block; padding:1px 6px; border-radius:5px; background:#f1f5f9; font-family:monospace; font-size:12px; color:#1e40af; }
 </style>
 
-<div class="card">
-  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
-    <div>
-      <h1 style="margin:0;font-size:22px;">Справка по работе с платформой</h1>
-      <p class="muted" style="margin:4px 0 0;font-size:13px;">Выберите вашу роль — ниже собраны пошаговые инструкции, где найти нужный инструмент и как им пользоваться.</p>
-    </div>
-  </div>
+{% set sidebar_shell_id = 'help-ws' %}
+{% set sidebar_aria_label = 'Разделы справки' %}
+{% set sidebar_back_url = '/admin' if is_admin else '/me' %}
+{% set sidebar_back_label = 'Управление' if is_admin else 'Личный кабинет' %}
+{% set help_items = [
+  {'label': 'Администратор', 'href': '/help?role_tab=admin', 'active': role_tab == 'admin'},
+  {'label': 'Куратор сборов', 'href': '/help?role_tab=curator', 'active': role_tab == 'curator'},
+  {'label': 'Педагог / Жюри', 'href': '/help?role_tab=teacher', 'active': role_tab == 'teacher'},
+  {'label': 'Вожатый', 'href': '/help?role_tab=counselor', 'active': role_tab == 'counselor'}
+] %}
+{% set sidebar_sections = [{'title': 'Инструкции по ролям', 'items': help_items}] %}
+{% if is_admin %}
+  {% set _ = sidebar_sections.append({'title': 'Для сисадмина', 'items': [{'label': 'Техдокументация сисадмина', 'href': '/help/sysadmin', 'active': false}]}) %}
+{% endif %}
 
-  <div class="help-tabs">
-    <a href="/help?role_tab=admin" class="btn {% if role_tab == 'admin' %}btn-sm{% else %}btn-outline btn-sm{% endif %}">🛡 Администратор</a>
-    <a href="/help?role_tab=curator" class="btn {% if role_tab == 'curator' %}btn-sm{% else %}btn-outline btn-sm{% endif %}">📋 Куратор сборов</a>
-    <a href="/help?role_tab=teacher" class="btn {% if role_tab == 'teacher' %}btn-sm{% else %}btn-outline btn-sm{% endif %}">🎓 Педагог / Жюри</a>
-    <a href="/help?role_tab=counselor" class="btn {% if role_tab == 'counselor' %}btn-sm{% else %}btn-outline btn-sm{% endif %}">🏕 Вожатый</a>
-  </div>
+<div class="ws-shell" id="{{ sidebar_shell_id }}">
+  {% include "partials/workspace_sidebar.html" %}
+  <div class="ws-main">
+    <div class="card">
+      <div style="margin-bottom:14px;">
+        <h1 style="margin:0;font-size:21px;">Справка по работе с платформой</h1>
+        <p class="muted" style="margin:4px 0 0;font-size:13px;">Выберите вашу роль в меню слева — ниже собраны пошаговые инструкции по основным разделам.</p>
+      </div>
 
   {% if role_tab == 'admin' %}
   <div class="help-grid">
@@ -141,5 +150,7 @@
     </div>
   </div>
   {% endif %}
+    </div>
+  </div>
 </div>
 {% endblock %}

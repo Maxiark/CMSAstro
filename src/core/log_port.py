@@ -29,7 +29,7 @@ _SENSITIVE_KEYS = frozenset(
     }
 )
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-_PHONE_RE = re.compile(r"(?:\+?\d[\s\-()]*){10,15}")
+_PHONE_RE = re.compile(r"(?<![A-Za-z0-9_])(?:\+?\d[\s\-()]*){10,15}")
 _GENESIS_HASH = "0" * 64
 
 

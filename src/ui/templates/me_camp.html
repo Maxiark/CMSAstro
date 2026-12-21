@@ -108,10 +108,23 @@
     {% if fcfg.questions %}
       <div class="grid-2">
         {% for q in fcfg.questions %}
-          {% set cur_val = app.questionnaire.get(q.key, '') %}
-          <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;{% if q.type == 'textarea' %}grid-column:1 / -1;{% endif %}">
-            <span>{{ q.label }}{% if q.required %} <span style="color:var(--red);">*</span>{% endif %}</span>
-            {% if q.type == 'select' and q.options %}
+          {% set pkey = q.profile_key or '' %}
+          {% set card_val = (profile_fields.get(pkey, '') if (pkey and profile_fields) else '') %}
+          {% set cur_val = app.questionnaire.get(q.key, '') or card_val %}
+          <div style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;{% if q.type == 'textarea' %}grid-column:1 / -1;{% endif %}">
+            <span>
+              {{ q.label }}{% if q.required %} <span style="color:var(--red);">*</span>{% endif %}
+              {% if pkey %}<span class="badge b-core" style="font-size:10px;margin-left:4px;">Из карточки</span>{% endif %}
+            </span>
+            {% if pkey and card_val %}
+              <div id="pf-ro-{{ q.key }}" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;background:var(--soft);border:1px solid var(--border);border-radius:8px;font-weight:400;">
+                <span>{{ cur_val }}</span>
+                <button type="button" class="btn btn--sm" onclick="document.getElementById('pf-ro-{{ q.key }}').style.display='none';document.getElementById('pf-ed-{{ q.key }}').style.display='block';">Изменить</button>
+              </div>
+              <div id="pf-ed-{{ q.key }}" style="display:none;">
+                <input type="text" name="q_{{ q.key }}" value="{{ cur_val }}" placeholder="{{ q.placeholder or '' }}" style="width:100%;" {% if q.required %}required{% endif %}>
+              </div>
+            {% elif q.type == 'select' and q.options %}
               <select name="q_{{ q.key }}" {% if q.required %}required{% endif %}>
                 {% for opt in q.options %}
                   <option value="{{ opt }}" {% if cur_val == opt %}selected{% endif %}>{{ opt }}</option>
@@ -122,7 +135,7 @@
             {% else %}
               <input type="text" name="q_{{ q.key }}" value="{{ cur_val }}" placeholder="{{ q.placeholder or '' }}" {% if q.required %}required{% endif %}>
             {% endif %}
-          </label>
+          </div>
         {% endfor %}
       </div>
     {% else %}

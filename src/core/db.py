@@ -269,6 +269,17 @@ DEFAULT_CAMP_FORM_CONFIG: dict[str, Any] = {
 }
 
 
+PROFILE_LINKED_FIELDS: list[dict[str, str]] = [
+    {"profile_key": "phone", "label": "Телефон участника"},
+    {"profile_key": "parent_name", "label": "ФИО родителя / законного представителя"},
+    {"profile_key": "parent_phone", "label": "Телефон родителя"},
+    {"profile_key": "school", "label": "Школа"},
+    {"profile_key": "birth_date", "label": "Дата рождения"},
+    {"profile_key": "email", "label": "Email участника"},
+    {"profile_key": "telegram", "label": "Telegram участника"},
+]
+
+
 def _rating_output_key(event_id: UUID, existing_key: str = "") -> str:
     clean = str(existing_key or "").strip()
     if clean.startswith("mod.rating.") and len(clean) > len("mod.rating."):
@@ -724,8 +735,15 @@ class CoreStore(Protocol):
         status_filter: str = "",
         limit: int = 40,
         pii_cipher: Any | None = None,
+        role_filter: str = "",
+        school_filter: str = "",
+        grade_filter: str = "",
+        region_filter: str = "",
     ) -> list[dict[str, Any]]:
-        """Search user accounts by login or decrypted full name (FIO) with optional status filter."""
+        """Search user accounts by FIO, login, status, role, school, grade, or region."""
+
+    async def get_subject_profile_fields(self, gid: UUID, pii_cipher: Any = None) -> dict[str, str]:
+        """Return decrypted standard profile card fields for pre-filling camp questionnaire forms."""
 
     async def register_module(self, manifest: dict[str, Any], api_key_hash: str) -> None:
         """Register or update a module manifest and its declared writes in module_registry."""
@@ -2171,10 +2189,18 @@ class PostgresCoreStore:
         status_filter: str = "",
         limit: int = 40,
         pii_cipher: Any | None = None,
+        role_filter: str = "",
+        school_filter: str = "",
+        grade_filter: str = "",
+        region_filter: str = "",
     ) -> list[dict[str, Any]]:
-        """Search human accounts by login or decrypted full name (FIO) with optional status filter."""
+        """Search human accounts by login, FIO, status, role, school, grade, or region."""
         needle = (query or "").strip().lower()
         st_f = (status_filter or "").strip().upper()
+        role_f = (role_filter or "").strip().upper()
+        sch_f = (school_filter or "").strip().lower()
+        grd_f = (grade_filter or "").strip()
+        reg_f = (region_filter or "").strip().lower()
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
                 "SELECT u.user_id, u.login, u.role, u.status, u.is_active, u.invited_by_code, "
@@ -2186,42 +2212,86 @@ class PostgresCoreStore:
                 "LEFT JOIN core.subjects s ON s.gid = u.subject_gid "
                 "LEFT JOIN pii_vault.subject_pii p ON p.gid = u.subject_gid "
                 "GROUP BY u.user_id, s.grade, s.region, p.ciphertext, p.nonce "
-                "ORDER BY u.created_at DESC LIMIT 500"
+                "ORDER BY u.created_at DESC LIMIT 1000"
             )
         out: list[dict[str, Any]] = []
         for r in rows:
             if st_f and str(r["status"]).upper() != st_f:
                 continue
+            roles_list = sorted(r["global_roles"]) if r["global_roles"] else [r["role"]]
+            roles_upper = {str(x).upper() for x in roles_list}
+            if role_f == "STAFF":
+                if roles_upper == {"STUDENT"}:
+                    continue
+            elif role_f and role_f not in roles_upper:
+                continue
+            if grd_f and str(r["grade"] or "") != grd_f:
+                continue
+            if reg_f and reg_f not in str(r["region"] or "").lower():
+                continue
             display_name = ""
+            school = ""
             if pii_cipher is not None and r["subject_gid"] is not None and r["ciphertext"] is not None and r["nonce"] is not None:
                 try:
                     pii = pii_cipher.decrypt_pii(
                         bytes(r["ciphertext"]), bytes(r["nonce"]), str(r["subject_gid"])
                     )
                     display_name = str(pii.get("full_name") or "").strip()
+                    school = str(pii.get("school") or "").strip()
                 except Exception:
                     display_name = ""
+                    school = ""
+            if sch_f and sch_f not in school.lower():
+                continue
+            login = str(r["login"] or "")
             if needle:
-                hay = f"{r['login']} {display_name} {r['region'] or ''}".lower()
+                hay = f"{login} {display_name} {r['region'] or ''} {school}".lower()
                 if needle not in hay:
                     continue
             out.append(
                 {
                     "user_id": r["user_id"],
-                    "login": r["login"],
+                    "login": login,
                     "display_name": display_name,
                     "subject_gid": r["subject_gid"],
                     "grade": r["grade"],
                     "region": r["region"],
+                    "school": school,
                     "role": r["role"],
                     "status": r["status"],
-                    "global_roles": sorted(r["global_roles"]),
+                    "global_roles": roles_list,
                     "invited_by_code": r["invited_by_code"],
                     "created_at": r["created_at"],
                 }
             )
             if len(out) >= limit:
                 break
+        return out
+
+    async def get_subject_profile_fields(self, gid: UUID, pii_cipher: Any = None) -> dict[str, str]:
+        """Return decrypted standard profile card fields for a subject in Postgres."""
+        out: dict[str, str] = {}
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT s.grade, s.region, p.ciphertext, p.nonce "
+                "FROM core.subjects s LEFT JOIN pii_vault.subject_pii p ON p.gid = s.gid "
+                "WHERE s.gid = $1",
+                gid,
+            )
+        if not row:
+            return out
+        if row["grade"] is not None:
+            out["grade"] = str(row["grade"])
+        if row["region"]:
+            out["region"] = str(row["region"])
+        if pii_cipher is not None and row["ciphertext"] is not None and row["nonce"] is not None:
+            try:
+                pii = pii_cipher.decrypt_pii(bytes(row["ciphertext"]), bytes(row["nonce"]), str(gid))
+                for k, v in (pii or {}).items():
+                    if v is not None and str(v).strip():
+                        out[str(k)] = str(v).strip()
+            except Exception:
+                pass
         return out
 
     async def set_user_status(self, user_id: UUID, status_val: str) -> bool:
@@ -2261,6 +2331,12 @@ class PostgresCoreStore:
                 "SELECT role_code FROM core.user_global_roles WHERE user_id = $1 ORDER BY role_code",
                 user_id,
             )
+            if action == "remove" and not rows:
+                await conn.execute(
+                    "UPDATE core.users SET role = 'STUDENT' WHERE user_id = $1 AND role = $2",
+                    user_id,
+                    role_code,
+                )
             return [r["role_code"] for r in rows]
 
     async def delete_user_if_clean(self, user_id: UUID) -> tuple[bool, str]:
@@ -5610,21 +5686,45 @@ class InMemoryCoreStore:
         status_filter: str = "",
         limit: int = 40,
         pii_cipher: Any | None = None,
+        role_filter: str = "",
+        school_filter: str = "",
+        grade_filter: str = "",
+        region_filter: str = "",
     ) -> list[dict[str, Any]]:
-        """Search in-memory human accounts by login or decrypted full name (FIO) with optional status filter."""
+        """Search in-memory human accounts by login, FIO, status, role, school, grade, or region."""
         needle = (query or "").strip().lower()
         st_f = (status_filter or "").strip().upper()
+        role_f = (role_filter or "").strip().upper()
+        sch_f = (school_filter or "").strip().lower()
+        grd_f = (grade_filter or "").strip()
+        reg_f = (region_filter or "").strip().lower()
         out: list[dict[str, Any]] = []
         for login, u in self.users.items():
             st = str(u.get("status", "ACTIVE"))
             if st_f and st.upper() != st_f:
                 continue
+            roles_list = sorted(u.get("global_roles") or ({u["role"]}))
+            roles_upper = {str(x).upper() for x in roles_list}
+            if role_f == "STAFF":
+                if roles_upper == {"STUDENT"}:
+                    continue
+            elif role_f and role_f not in roles_upper:
+                continue
             gid = u.get("subject_gid")
             subj = self.subjects.get(gid) if gid else None
-            display_name = str((subj or {}).get("full_name") or "").strip()
+            pii_d = (subj or {}).get("pii") if isinstance((subj or {}).get("pii"), dict) else {}
+            display_name = str(pii_d.get("full_name") or (subj or {}).get("full_name") or "").strip()
+            school = str(pii_d.get("school") or (subj or {}).get("school") or "").strip()
+            grade = (subj or {}).get("grade")
             region = (subj or {}).get("region")
+            if grd_f and str(grade or "") != grd_f:
+                continue
+            if reg_f and reg_f not in str(region or "").lower():
+                continue
+            if sch_f and sch_f not in school.lower():
+                continue
             if needle:
-                hay = f"{login} {display_name} {region or ''}".lower()
+                hay = f"{login} {display_name} {region or ''} {school}".lower()
                 if needle not in hay:
                     continue
             out.append(
@@ -5633,17 +5733,39 @@ class InMemoryCoreStore:
                     "login": login,
                     "display_name": display_name,
                     "subject_gid": gid,
-                    "grade": (subj or {}).get("grade"),
+                    "grade": grade,
                     "region": region,
+                    "school": school,
                     "role": u["role"],
                     "status": st,
-                    "global_roles": sorted(u.get("global_roles") or ({u["role"]})),
+                    "global_roles": roles_list,
                     "invited_by_code": u.get("invited_by_code"),
                     "created_at": u.get("created_at", datetime.now(timezone.utc)),
                 }
             )
             if len(out) >= limit:
                 break
+        return out
+
+    async def get_subject_profile_fields(self, gid: UUID, pii_cipher: Any = None) -> dict[str, str]:
+        """Return standard profile card fields for an in-memory subject."""
+        subj = self.subjects.get(gid)
+        if not subj:
+            return {}
+        out: dict[str, str] = {}
+        if subj.get("grade") is not None:
+            out["grade"] = str(subj["grade"])
+        if subj.get("region"):
+            out["region"] = str(subj["region"])
+        if subj.get("full_name"):
+            out["full_name"] = str(subj["full_name"])
+        pii_d = subj.get("pii") if isinstance(subj.get("pii"), dict) else {}
+        for k, v in pii_d.items():
+            if v is not None and str(v).strip():
+                out[str(k)] = str(v).strip()
+        for k in ("phone", "email", "telegram", "parent_name", "parent_phone", "school", "birth_date"):
+            if subj.get(k) and k not in out:
+                out[k] = str(subj[k]).strip()
         return out
 
     async def set_user_status(self, user_id: UUID, status_val: str) -> bool:
@@ -5665,6 +5787,8 @@ class InMemoryCoreStore:
                 roles = set(u.get("global_roles") or set())
                 if action == "remove":
                     roles.discard(role_code)
+                    if u.get("role") == role_code:
+                        u["role"] = next(iter(sorted(roles)), "STUDENT")
                 else:
                     roles.add(role_code)
                 u["global_roles"] = roles
@@ -6635,9 +6759,13 @@ class InMemoryCoreStore:
             subj["grade"] = grade
         if region is not None:
             subj["region"] = region
+        pii_d = subj.get("pii") if isinstance(subj.get("pii"), dict) else None
         for k, v in updates.items():
             if v is not None:
-                subj[k] = str(v).strip()
+                clean_v = str(v).strip()
+                subj[k] = clean_v
+                if pii_d is not None:
+                    pii_d[k] = clean_v
         return True
 
     async def update_event_settings(

@@ -68,49 +68,145 @@
     .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
     @media (max-width: 760px) { .grid-2 { grid-template-columns: 1fr; } }
 
-    /* Workspace layout with collapsible left sidebar */
-    .ws-shell { display: grid; grid-template-columns: 235px minmax(0, 1fr); gap: 16px; align-items: start; }
-    .ws-shell--3col { display: grid; grid-template-columns: 235px minmax(0, 1fr) 285px; gap: 16px; align-items: start; }
+    /* Unified workspace layout with collapsible left sidebar (centralized across all pages) */
+    .ws-shell { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 16px; align-items: start; }
+    .ws-shell--3col { display: grid; grid-template-columns: 240px minmax(0, 1fr) 285px; gap: 16px; align-items: start; }
     .ws-shell.is-collapsed { grid-template-columns: 52px minmax(0, 1fr); }
     .ws-shell--3col.is-collapsed { grid-template-columns: 52px minmax(0, 1fr) 285px; }
+    .ws-main { min-width: 0; display: flex; flex-direction: column; gap: 14px; }
     .ws-sidebar {
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 14px;
-      padding: 12px;
+      padding: 10px;
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 4px;
       position: sticky;
       top: 14px;
     }
-    .ws-shell.is-collapsed .ws-sidebar-body,
-    .ws-shell--3col.is-collapsed .ws-sidebar-body { display: none; }
-    .ws-sidebar-item {
+    .ws-sidebar-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 7px 10px;
-      border-radius: 8px;
-      font-size: 13.5px;
+      gap: 6px;
+      padding: 2px 4px 8px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 4px;
+    }
+    .ws-sidebar-back {
+      font-size: 12.5px;
       font-weight: 600;
       color: var(--muted);
-      text-decoration: none;
-    }
-    .ws-sidebar-item:hover, .ws-sidebar-item.is-active { background: var(--accent-bg); color: var(--accent); }
-    .ws-sidebar-sub {
-      display: block;
-      padding: 5px 10px 5px 18px;
-      border-radius: 6px;
-      font-size: 12.5px;
-      color: var(--ink);
       text-decoration: none;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    .ws-sidebar-sub:hover { background: var(--soft); color: var(--accent); }
+    .ws-sidebar-back:hover { color: var(--accent); }
+    .ws-sidebar-title {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .ws-collapse-btn {
+      border: 1px solid #cbd5e1;
+      background: var(--soft);
+      color: var(--muted);
+      border-radius: 7px;
+      padding: 3px 7px;
+      font-size: 12px;
+      cursor: pointer;
+      line-height: 1.2;
+      flex-shrink: 0;
+    }
+    .ws-collapse-btn:hover { border-color: var(--accent); color: var(--accent); }
+    .ws-sidebar-body { display: flex; flex-direction: column; gap: 2px; }
+    .ws-shell.is-collapsed .ws-sidebar-body,
+    .ws-shell--3col.is-collapsed .ws-sidebar-body { display: none; }
+    .ws-sidebar-sec {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: #64748b;
+      padding: 10px 8px 3px;
+    }
+    .ws-sidebar-sec:first-child { padding-top: 4px; }
+    .ws-sidebar-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      color: #334155;
+      text-decoration: none;
+      cursor: pointer;
+      list-style: none;
+    }
+    .ws-sidebar-item::-webkit-details-marker { display: none; }
+    .ws-sidebar-item:hover { background: var(--soft); color: var(--accent); }
+    .ws-sidebar-item.is-active { background: var(--accent-bg); color: var(--accent); }
+    .ws-sidebar-item-link {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex: 1;
+      min-width: 0;
+      color: inherit;
+      text-decoration: none;
+    }
+    .ws-sidebar-badge {
+      display: inline-block;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background: #f1f5f9;
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+    .ws-sidebar-item.is-active .ws-sidebar-badge { background: #dbeafe; color: var(--accent); }
+    .ws-sidebar-caret { font-size: 10px; opacity: 0.65; flex-shrink: 0; }
+    .ws-sidebar-sub-list {
+      margin: 2px 0 4px 12px;
+      padding-left: 8px;
+      border-left: 2px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .ws-sidebar-sub {
+      display: block;
+      padding: 5px 8px;
+      border-radius: 6px;
+      font-size: 12.5px;
+      color: var(--muted);
+      text-decoration: none;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .ws-sidebar-sub:hover { background: var(--soft); color: var(--ink); }
+    .ws-sidebar-sub.is-active { background: #dbeafe; color: #1d4ed8; font-weight: 700; }
     .ws-sidebar-sep { border-top: 1px solid var(--border); margin: 6px 0; }
+    .ws-pane { display: none; }
+    .ws-pane.is-active { display: flex; flex-direction: column; gap: 14px; }
+    .btn-outline { background: var(--card); border: 1px solid #cbd5e1; color: var(--ink); }
+    .btn-sm { padding: 4px 9px; font-size: 12px; }
+    .flash-ok { background: var(--green-bg); color: var(--green); border: 1px solid #bbf7d0; padding: 10px 12px; border-radius: 8px; font-size: 13px; }
+    .muted { color: var(--muted); }
+    .b-info { background: var(--accent-bg); color: var(--accent); }
+    th.is-sortable { cursor: pointer; user-select: none; }
+    th.is-sortable:hover { color: var(--accent); }
+    th.is-sort-asc::after { content: " ▲"; font-size: 10px; color: var(--accent); }
+    th.is-sort-desc::after { content: " ▼"; font-size: 10px; color: var(--accent); }
     @media (max-width: 1080px) {
       .ws-shell--3col { grid-template-columns: 220px minmax(0, 1fr); }
       .ws-right-col { grid-column: 1 / -1; }
@@ -235,6 +331,7 @@
           <a class="nav-link {% if active_nav == 'admin_users' %}is-active{% endif %}" href="/admin/users">Контингент</a>
           <a class="nav-link {% if active_nav == 'admin_settings' %}is-active{% endif %}" href="/admin/settings">Настройки</a>
         {% endif %}
+        <a class="nav-link {% if active_nav == 'help' %}is-active{% endif %}" href="/help">Справка</a>
         {% for app in visible_nav_apps %}
           <a class="nav-link nav-link--ext" href="{{ app.url }}" {% if app.open_in_new_tab %}target="_blank" rel="noopener"{% endif %}>{{ app.title }} ↗</a>
         {% endfor %}
@@ -277,8 +374,174 @@
     }
     function toggleWsSidebar(shellId) {
       const el = document.getElementById(shellId);
-      if (el) el.classList.toggle("is-collapsed");
+      if (!el) return;
+      el.classList.toggle("is-collapsed");
+      try {
+        localStorage.setItem("ws_sb_" + shellId, el.classList.contains("is-collapsed") ? "1" : "0");
+      } catch (e) {}
     }
+
+    function switchWsPane(shellId, paneId, linkEl, tabKey) {
+      const shell = document.getElementById(shellId);
+      if (!shell) return true;
+      shell.querySelectorAll(".ws-pane").forEach(function (p) {
+        p.classList.toggle("is-active", p.id === paneId);
+      });
+      shell.querySelectorAll(".ws-sidebar-item[data-ws-pane]").forEach(function (a) {
+        a.classList.toggle("is-active", a.getAttribute("data-ws-pane") === paneId);
+      });
+      if (tabKey && window.history && window.history.replaceState) {
+        try {
+          const u = new URL(window.location.href);
+          u.searchParams.set("tab", tabKey);
+          window.history.replaceState({}, "", u.toString());
+        } catch (e) {}
+      }
+      return false;
+    }
+
+    /* Restore collapsed state for sidebars */
+    document.addEventListener("DOMContentLoaded", function () {
+      document.querySelectorAll(".ws-shell[id], .ws-shell--3col[id]").forEach(function (el) {
+        try {
+          if (localStorage.getItem("ws_sb_" + el.id) === "1") {
+            el.classList.add("is-collapsed");
+          }
+        } catch (e) {}
+      });
+    });
+
+    /* Global Popover Auto-Close & Mutual Exclusion for floating <details> */
+    (function () {
+      function isFloatingPopover(det) {
+        if (!det || det.tagName !== "DETAILS") return false;
+        if (det.getAttribute("data-keep-open") === "1") return false;
+        if (det.getAttribute("data-popover") === "1") return true;
+        for (let i = 0; i < det.children.length; i++) {
+          const ch = det.children[i];
+          if (ch.tagName === "SUMMARY") continue;
+          const pos = (ch.style && ch.style.position) || window.getComputedStyle(ch).position;
+          if (pos === "absolute" || pos === "fixed") return true;
+        }
+        return false;
+      }
+
+      document.addEventListener("toggle", function (ev) {
+        const target = ev.target;
+        if (!target || target.tagName !== "DETAILS" || !target.open) return;
+        if (!isFloatingPopover(target)) return;
+        document.querySelectorAll("details[open]").forEach(function (other) {
+          if (other !== target && isFloatingPopover(other)) {
+            other.open = false;
+          }
+        });
+      }, true);
+
+      document.addEventListener("click", function (ev) {
+        document.querySelectorAll("details[open]").forEach(function (det) {
+          if (isFloatingPopover(det) && !det.contains(ev.target)) {
+            det.open = false;
+          }
+        });
+      });
+
+      document.addEventListener("keydown", function (ev) {
+        if (ev.key !== "Escape") return;
+        document.querySelectorAll("details[open]").forEach(function (det) {
+          if (isFloatingPopover(det)) det.open = false;
+        });
+      });
+    })();
+
+    /* Universal Client-Side Table Sorting */
+    (function () {
+      function parseSortValue(raw) {
+        const s = (raw || "").replace(/\s+/g, " ").trim();
+        if (!s || s === "—" || s === "-") return { kind: "empty", val: "" };
+        const dmy = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})/);
+        if (dmy) {
+          return { kind: "num", val: Date.UTC(+dmy[3], +dmy[2] - 1, +dmy[1]) };
+        }
+        const ymd = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (ymd) {
+          return { kind: "num", val: Date.UTC(+ymd[1], +ymd[2] - 1, +ymd[3]) };
+        }
+        const cleaned = s.replace(/\s*(%|кл\.|б\.|балл\w*)\s*$/i, "").replace(",", ".");
+        if (/^[+-]?\d+(\.\d+)?$/.test(cleaned)) {
+          return { kind: "num", val: parseFloat(cleaned) };
+        }
+        return { kind: "str", val: s.toLowerCase() };
+      }
+
+      function compareSortValues(a, b, dir) {
+        if (a.kind === "empty" && b.kind === "empty") return 0;
+        if (a.kind === "empty") return 1;
+        if (b.kind === "empty") return -1;
+        let cmp = 0;
+        if (a.kind === "num" && b.kind === "num") {
+          cmp = a.val - b.val;
+        } else {
+          cmp = String(a.val).localeCompare(String(b.val), "ru", { numeric: true, sensitivity: "base" });
+        }
+        return dir === "asc" ? cmp : -cmp;
+      }
+
+      function initSortableTables(root) {
+        const scope = root || document;
+        scope.querySelectorAll("table").forEach(function (tbl) {
+          if (tbl.dataset.sortInit === "1") return;
+          if (
+            tbl.getAttribute("data-no-sort") === "1" ||
+            tbl.classList.contains("cal-grid") ||
+            tbl.classList.contains("tt-table") ||
+            tbl.classList.contains("pl-tbl")
+          ) {
+            return;
+          }
+          const thead = tbl.tHead;
+          const tbody = tbl.tBodies && tbl.tBodies[0];
+          if (!thead || !tbody || thead.rows.length !== 1) return;
+          const headerCells = Array.from(thead.rows[0].cells);
+          if (headerCells.length < 2) return;
+          tbl.dataset.sortInit = "1";
+
+          headerCells.forEach(function (th, colIdx) {
+            const txt = (th.textContent || "").trim();
+            if (
+              !txt ||
+              th.getAttribute("data-no-sort") === "1" ||
+              th.querySelector("a, input, select, button") ||
+              /^(действи|управлени)/i.test(txt)
+            ) {
+              return;
+            }
+            th.classList.add("is-sortable");
+            th.title = "Нажмите для сортировки";
+            th.addEventListener("click", function () {
+              const curDir = th.classList.contains("is-sort-asc") ? "asc" : (th.classList.contains("is-sort-desc") ? "desc" : "");
+              const nextDir = curDir === "asc" ? "desc" : "asc";
+              headerCells.forEach(function (h) { h.classList.remove("is-sort-asc", "is-sort-desc"); });
+              th.classList.add(nextDir === "asc" ? "is-sort-asc" : "is-sort-desc");
+
+              const rows = Array.from(tbody.rows).filter(function (r) {
+                return !(r.cells.length === 1 && r.cells[0].colSpan > 1);
+              });
+              rows.sort(function (r1, r2) {
+                const c1 = r1.cells[colIdx];
+                const c2 = r2.cells[colIdx];
+                const v1 = parseSortValue((c1 && (c1.getAttribute("data-sort-val") || c1.textContent)) || "");
+                const v2 = parseSortValue((c2 && (c2.getAttribute("data-sort-val") || c2.textContent)) || "");
+                return compareSortValues(v1, v2, nextDir);
+              });
+              rows.forEach(function (r) { tbody.appendChild(r); });
+            });
+          });
+        });
+      }
+
+      document.addEventListener("DOMContentLoaded", function () { initSortableTables(document); });
+      document.addEventListener("htmx:afterSwap", function (ev) { initSortableTables(ev.target); });
+    })();
   </script>
 </body>
 </html>

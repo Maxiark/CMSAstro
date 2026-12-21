@@ -25,31 +25,28 @@
   </div>
 </div>
 
-<div id="work-ws" class="ws-shell">
-  <aside class="ws-sidebar">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-      <span class="ws-sidebar-body" style="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;">Работа</span>
-      <button type="button" class="btn btn--sm" onclick="toggleWsSidebar('work-ws')" title="Свернуть/развернуть меню">☰</button>
-    </div>
-    <div class="ws-sidebar-body" style="display:flex;flex-direction:column;gap:4px;">
-      <a class="ws-sidebar-item {% if active_tab == 'scores' %}is-active{% endif %}" href="/admin/events/{{ ev.event_id }}?tab=scores">
-        <span>Ведомость и баллы</span>
-        <span class="badge b-muted">{{ tasks|length if tasks else participants|length }}</span>
-      </a>
-      <a class="ws-sidebar-item {% if active_tab == 'participants' %}is-active{% endif %}" href="/admin/events/{{ ev.event_id }}?tab=participants">
-        <span>Участники</span>
-        <span class="badge b-muted">{{ participants|length }}</span>
-      </a>
-      <a class="ws-sidebar-item {% if active_tab == 'staff' %}is-active{% endif %}" href="/admin/events/{{ ev.event_id }}?tab=staff">
-        <span>Жюри</span>
-        <span class="badge b-muted">{{ staff|length }}</span>
-      </a>
-      <div class="ws-sidebar-sep"></div>
-      <a class="ws-sidebar-item {% if active_tab == 'settings' %}is-active{% endif %}" href="/admin/events/{{ ev.event_id }}?tab=settings" style="font-size:12.5px;">
-        <span>⚙ Настройки</span>
-      </a>
-    </div>
-  </aside>
+{% set sidebar_shell_id = 'work-ws' %}
+{% set sidebar_aria_label = 'Разделы работы' %}
+{% set sidebar_back_url = ('/admin?module=' ~ ev.module_id) if is_admin else '/staff/events' %}
+{% set sidebar_back_label = 'Все работы' if is_admin else 'Мои мероприятия' %}
+{% set sidebar_sections = [
+  {
+    'title': 'Работа',
+    'items': [
+      {'label': 'Ведомость и баллы', 'href': '/admin/events/' ~ ev.event_id ~ '?tab=scores', 'active': active_tab == 'scores', 'badge': tasks|length if tasks else participants|length},
+      {'label': 'Участники', 'href': '/admin/events/' ~ ev.event_id ~ '?tab=participants', 'active': active_tab == 'participants', 'badge': participants|length},
+      {'label': 'Жюри', 'href': '/admin/events/' ~ ev.event_id ~ '?tab=staff', 'active': active_tab == 'staff', 'badge': staff|length}
+    ]
+  },
+  {
+    'title': 'Управление',
+    'items': [
+      {'label': 'Настройки', 'href': '/admin/events/' ~ ev.event_id ~ '?tab=settings', 'active': active_tab == 'settings'}
+    ]
+  }
+] %}
+<div id="{{ sidebar_shell_id }}" class="ws-shell">
+  {% include "partials/workspace_sidebar.html" %}
 
   <section style="display:flex;flex-direction:column;gap:16px;min-width:0;">
     {% if active_tab == 'scores' %}

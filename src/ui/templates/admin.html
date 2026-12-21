@@ -1,40 +1,23 @@
 {% extends "base.html" %}
 {% block title %}Управление — {{ site.site_title }}{% endblock %}
 {% block content %}
-<div id="admin-ws" class="ws-shell--3col">
-  <aside class="ws-sidebar">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-      <span class="ws-sidebar-body" style="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;">Разделы</span>
-      <button type="button" class="btn btn--sm" onclick="toggleWsSidebar('admin-ws')" title="Свернуть/развернуть меню">☰</button>
-    </div>
-    <div class="ws-sidebar-body">
-      <a class="ws-sidebar-item {% if not selected_module %}is-active{% endif %}" href="/admin?show={{ show_tab }}">
-        <span>Обзор мероприятий</span>
-        <span class="badge b-muted">{{ active_count }}</span>
-      </a>
-      <div class="ws-sidebar-sep"></div>
-      {% for sm in sidebar_modules %}
-        <div style="margin-bottom:4px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
-            <a class="ws-sidebar-item {% if selected_module == sm.module_id %}is-active{% endif %}" href="/admin?module={{ sm.module_id }}&show={{ show_tab }}" style="flex:1;">
-              <span>{{ sm.label }}</span>
-              <span class="badge b-muted">{{ sm.active_events|length }}</span>
-            </a>
-          </div>
-          {% if sm.active_events %}
-            <details {% if selected_module == sm.module_id %}open{% endif %} style="margin-top:2px;">
-              <summary style="cursor:pointer;font-size:11.5px;color:var(--muted);padding:2px 10px;user-select:none;">Актуальные ({{ sm.active_events|length }})</summary>
-              <div style="display:flex;flex-direction:column;gap:2px;margin-top:2px;">
-                {% for aev in sm.active_events[:10] %}
-                  <a class="ws-sidebar-sub" href="{{ aev.manage_url }}" title="{{ aev.title }}">• {{ aev.title }}</a>
-                {% endfor %}
-              </div>
-            </details>
-          {% endif %}
-        </div>
-      {% endfor %}
-    </div>
-  </aside>
+{% set sidebar_shell_id = 'admin-ws' %}
+{% set sidebar_aria_label = 'Модули и мероприятия' %}
+{% set sidebar_title = 'Разделы' %}
+{% set mod_items = [] %}
+{% for sm in sidebar_modules %}
+  {% set ch_list = [] %}
+  {% for aev in sm.active_events[:10] %}
+    {% set _ = ch_list.append({'label': aev.title, 'href': aev.manage_url, 'active': false}) %}
+  {% endfor %}
+  {% set _ = mod_items.append({'label': sm.label, 'href': '/admin?module=' ~ sm.module_id ~ '&show=' ~ show_tab, 'active': selected_module == sm.module_id, 'badge': sm.active_events|length, 'children': ch_list, 'open': selected_module == sm.module_id}) %}
+{% endfor %}
+{% set sidebar_sections = [
+  {'title': '', 'items': [{'label': 'Обзор мероприятий', 'href': '/admin?show=' ~ show_tab, 'active': not selected_module, 'badge': active_count}]},
+  {'title': 'Модули', 'items': mod_items}
+] %}
+<div id="{{ sidebar_shell_id }}" class="ws-shell--3col">
+  {% include "partials/workspace_sidebar.html" %}
 
   <section style="display:flex;flex-direction:column;gap:16px;min-width:0;">
     <div class="card">

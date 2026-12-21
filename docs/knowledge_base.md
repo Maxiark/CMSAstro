@@ -103,7 +103,8 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `list_events(self) -> list[dict[str, Any]]` — List all events ordered by creation time descending.
   - `create_event(self, module_id: str, module_version: str, title: str, config_json: dict[str, Any]) -> dict[str, Any]` — Create a new event instance under a registered module.
   - `toggle_event_archived(self, event_id: UUID, archived: bool) -> dict[str, Any] | None` — Set or clear the archived flag on an event in config_json.
-  - `search_users_admin(self, query: str, status_filter: str, limit: int, pii_cipher: Any | None) -> list[dict[str, Any]]` — Search user accounts by login or decrypted full name (FIO) with optional status filter.
+  - `search_users_admin(self, query: str, status_filter: str, limit: int, pii_cipher: Any | None, role_filter: str, school_filter: str, grade_filter: str, region_filter: str) -> list[dict[str, Any]]` — Search user accounts by FIO, login, status, role, school, grade, or region.
+  - `get_subject_profile_fields(self, gid: UUID, pii_cipher: Any) -> dict[str, str]` — Return decrypted standard profile card fields for pre-filling camp questionnaire forms.
   - `register_module(self, manifest: dict[str, Any], api_key_hash: str) -> None` — Register or update a module manifest and its declared writes in module_registry.
   - `list_modules(self) -> list[dict[str, Any]]` — List active registered modules with their display_name and manifest.
   - `list_my_events(self, gid: UUID) -> list[dict[str, Any]]` — List events where gid is registered in core.id_map.
@@ -256,7 +257,8 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `revoke_invite(self, code: str) -> bool` — Mark invite as revoked.
   - `register_user(self, login: str, password: str, grade: int | None, region: str | None, invite_code: str | None) -> dict[str, Any]` — Register a new user obeying site registration_mode and invite rules.
   - `list_users_admin(self) -> list[dict[str, Any]]` — List human accounts with roles and status (no gid, no PII).
-  - `search_users_admin(self, query: str, status_filter: str, limit: int, pii_cipher: Any | None) -> list[dict[str, Any]]` — Search human accounts by login or decrypted full name (FIO) with optional status filter.
+  - `search_users_admin(self, query: str, status_filter: str, limit: int, pii_cipher: Any | None, role_filter: str, school_filter: str, grade_filter: str, region_filter: str) -> list[dict[str, Any]]` — Search human accounts by login, FIO, status, role, school, grade, or region.
+  - `get_subject_profile_fields(self, gid: UUID, pii_cipher: Any) -> dict[str, str]` — Return decrypted standard profile card fields for a subject in Postgres.
   - `set_user_status(self, user_id: UUID, status_val: str) -> bool` — Update user status and revoke active sessions if BLOCKED or PENDING.
   - `set_user_global_role(self, user_id: UUID, role_code: str, action: str) -> list[str]` — Add or remove a global role for user_id.
   - `delete_user_if_clean(self, user_id: UUID) -> tuple[bool, str]` — Delete user only if they have zero facts and zero files.
@@ -391,7 +393,8 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `revoke_invite(self, code: str) -> bool` — Revoke an in-memory invite.
   - `register_user(self, login: str, password: str, grade: int | None, region: str | None, invite_code: str | None) -> dict[str, Any]` — Register an in-memory user respecting registration_mode and invite constraints.
   - `list_users_admin(self) -> list[dict[str, Any]]` — List in-memory users without exposing gid or PII.
-  - `search_users_admin(self, query: str, status_filter: str, limit: int, pii_cipher: Any | None) -> list[dict[str, Any]]` — Search in-memory human accounts by login or decrypted full name (FIO) with optional status filter.
+  - `search_users_admin(self, query: str, status_filter: str, limit: int, pii_cipher: Any | None, role_filter: str, school_filter: str, grade_filter: str, region_filter: str) -> list[dict[str, Any]]` — Search in-memory human accounts by login, FIO, status, role, school, grade, or region.
+  - `get_subject_profile_fields(self, gid: UUID, pii_cipher: Any) -> dict[str, str]` — Return standard profile card fields for an in-memory subject.
   - `set_user_status(self, user_id: UUID, status_val: str) -> bool` — Update in-memory user status and drop active sessions if blocked/pending.
   - `set_user_global_role(self, user_id: UUID, role_code: str, action: str) -> list[str]` — Add or remove a global role in memory.
   - `delete_user_if_clean(self, user_id: UUID) -> tuple[bool, str]` — Delete in-memory user only if zero facts/files exist.

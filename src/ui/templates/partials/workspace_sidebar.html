@@ -1,0 +1,53 @@
+<aside class="ws-sidebar" aria-label="{{ sidebar_aria_label or 'Навигация раздела' }}">
+  <div class="ws-sidebar-head">
+    {% if sidebar_back_url %}
+      <a href="{{ sidebar_back_url }}" class="ws-sidebar-back ws-sidebar-body">← {{ sidebar_back_label or 'Назад' }}</a>
+    {% elif sidebar_title %}
+      <span class="ws-sidebar-title ws-sidebar-body">{{ sidebar_title }}</span>
+    {% endif %}
+    <button type="button" class="ws-collapse-btn" onclick="toggleWsSidebar('{{ sidebar_shell_id }}')" title="Свернуть / развернуть меню">⇄</button>
+  </div>
+
+  <div class="ws-sidebar-body">
+    {% for sec in sidebar_sections %}
+      {% if sec.title %}
+        <div class="ws-sidebar-sec">{{ sec.title }}</div>
+      {% elif not loop.first %}
+        <div class="ws-sidebar-sep"></div>
+      {% endif %}
+
+      {% for item in sec['items'] %}
+        {% if item.children is defined and item.children %}
+          <details data-keep-open="1" {% if item.open or item.active %}open{% endif %}>
+            <summary class="ws-sidebar-item {% if item.active %}is-active{% endif %}">
+              <a href="{{ item.href }}" class="ws-sidebar-item-link" onclick="event.stopPropagation();{% if item.onclick %}{{ item.onclick }}{% endif %}">
+                <span>{{ item.label }}</span>
+                {% if item.badge is defined and item.badge is not none and item.badge != '' %}
+                  <span class="ws-sidebar-badge">{{ item.badge }}</span>
+                {% endif %}
+              </a>
+              <span class="ws-sidebar-caret">▾</span>
+            </summary>
+            <div class="ws-sidebar-sub-list">
+              {% for ch in item.children %}
+                <a class="ws-sidebar-sub {% if ch.active %}is-active{% endif %}"
+                   href="{{ ch.href }}"
+                   {% if ch.onclick %}onclick="{{ ch.onclick }}"{% endif %}>{{ ch.label }}</a>
+              {% endfor %}
+            </div>
+          </details>
+        {% else %}
+          <a class="ws-sidebar-item {% if item.active %}is-active{% endif %}"
+             href="{{ item.href }}"
+             {% if item.data_pane %}data-ws-pane="{{ item.data_pane }}"{% endif %}
+             {% if item.onclick %}onclick="{{ item.onclick }}"{% endif %}>
+            <span>{{ item.label }}</span>
+            {% if item.badge is defined and item.badge is not none and item.badge != '' %}
+              <span class="ws-sidebar-badge">{{ item.badge }}</span>
+            {% endif %}
+          </a>
+        {% endif %}
+      {% endfor %}
+    {% endfor %}
+  </div>
+</aside>

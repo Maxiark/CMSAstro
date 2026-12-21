@@ -3,9 +3,10 @@
   <thead>
     <tr>
       <th>ФИО / Логин</th>
+      <th>Класс / Школа</th>
       <th>Статус</th>
       <th>Роли</th>
-      <th>Управление</th>
+      <th data-no-sort="1">Управление</th>
     </tr>
   </thead>
   <tbody>
@@ -19,16 +20,35 @@
               <strong>{{ u.display_name }}</strong>
             {% endif %}
             <br><code style="font-size:11.5px;">{{ u.login }}</code>
-            {% if u.grade or u.region %}<span style="font-size:11.5px;color:var(--muted);"> · {{ u.grade or "—" }} кл. · {{ u.region or "—" }}</span>{% endif %}
           {% else %}
             <strong>{{ u.login }}</strong>
           {% endif %}
+        </td>
+        <td style="font-size:12.5px;color:var(--muted);">
+          {% if u.grade %}<strong style="color:var(--ink);">{{ u.grade }} кл.</strong>{% else %}—{% endif %}
+          {% if u.region %} · {{ u.region }}{% endif %}
+          {% if u.school %}<br><span>{{ u.school }}</span>{% endif %}
         </td>
         <td>
           <span class="badge {% if u.status == 'ACTIVE' %}b-ok{% elif u.status == 'PENDING' %}b-warn{% else %}b-red{% endif %}">{{ u.status }}</span>
         </td>
         <td>
-          {% for r in u.global_roles %}<span class="badge b-core">{{ r }}</span> {% endfor %}
+          <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
+            {% for r in u.global_roles %}
+              <span class="badge b-core" style="display:inline-flex;align-items:center;gap:4px;">
+                {{ r }}
+                {% if not (u.user_id == human.user_id and r == 'SYSTEM_ADMIN') %}
+                  <form method="post" action="/admin/users/{{ u.user_id }}/role" style="display:inline;margin:0;">
+                    <input type="hidden" name="role_code" value="{{ r }}">
+                    <input type="hidden" name="action" value="remove">
+                    <button type="submit" title="Снять роль {{ r }}" style="background:none;border:none;color:inherit;cursor:pointer;padding:0;font-weight:700;font-size:12px;line-height:1;">×</button>
+                  </form>
+                {% endif %}
+              </span>
+            {% else %}
+              <span class="muted" style="font-size:12px;">—</span>
+            {% endfor %}
+          </div>
         </td>
         <td>
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
@@ -38,9 +58,12 @@
                 <button type="submit" class="btn btn--sm btn--primary">Одобрить</button>
               </form>
             {% endif %}
-            <details style="position:relative;display:inline-block;">
+            <details data-popover="1" style="position:relative;display:inline-block;">
               <summary class="btn btn--sm" style="list-style:none;cursor:pointer;">Действия ▾</summary>
-              <div style="position:absolute;right:0;top:110%;z-index:30;background:#fff;border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(15,23,42,.12);padding:10px;min-width:250px;display:flex;flex-direction:column;gap:8px;">
+              <div style="position:absolute;right:0;top:110%;z-index:30;background:#fff;border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(15,23,42,.12);padding:10px;min-width:260px;display:flex;flex-direction:column;gap:8px;">
+                {% if u.subject_gid %}
+                  <a href="/admin/students/gid/{{ u.subject_gid }}" class="btn btn--sm" style="text-align:center;">Открыть карточку</a>
+                {% endif %}
                 <form method="post" action="/admin/users/{{ u.user_id }}/role" style="display:flex;gap:4px;margin:0;">
                   <select name="role_code" style="padding:3px 6px;font-size:12px;flex:1;">
                     {% for r in known_roles %}<option value="{{ r }}">{{ r }}</option>{% endfor %}
@@ -48,6 +71,19 @@
                   <input type="hidden" name="action" value="add">
                   <button type="submit" class="btn btn--sm">+ роль</button>
                 </form>
+                {% if u.global_roles %}
+                  <form method="post" action="/admin/users/{{ u.user_id }}/role" style="display:flex;gap:4px;margin:0;">
+                    <select name="role_code" style="padding:3px 6px;font-size:12px;flex:1;">
+                      {% for r in u.global_roles %}
+                        {% if not (u.user_id == human.user_id and r == 'SYSTEM_ADMIN') %}
+                          <option value="{{ r }}">{{ r }}</option>
+                        {% endif %}
+                      {% endfor %}
+                    </select>
+                    <input type="hidden" name="action" value="remove">
+                    <button type="submit" class="btn btn--sm btn--danger">− снять</button>
+                  </form>
+                {% endif %}
                 {% if u.status != 'BLOCKED' and u.user_id != human.user_id %}
                   <form method="post" action="/admin/users/{{ u.user_id }}/status" style="margin:0;">
                     <input type="hidden" name="status_val" value="BLOCKED">

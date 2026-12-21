@@ -18,7 +18,12 @@
         {% for q in form_config.questions %}
         <div style="border:1px solid #e2e8f0;border-radius:10px;padding:10px;margin-bottom:8px;background:#fff;">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-            <span class="muted" style="font-size:11.5px;font-weight:700;">Вопрос #{{ loop.index }}</span>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span class="muted" style="font-size:11.5px;font-weight:700;">Вопрос #{{ loop.index }}</span>
+              {% if q.profile_key %}
+                <span class="badge b-core" style="font-size:10px;" title="Связано с личной карточкой ученика ({{ q.profile_key }})">Из карточки</span>
+              {% endif %}
+            </div>
             <div style="display:flex;gap:4px;">
               {% if not loop.first %}
               <button type="button" class="btn btn-outline btn-sm" style="padding:1px 6px;font-size:11px;"
@@ -58,6 +63,24 @@
           </form>
         </div>
         {% endfor %}
+
+        {% if profile_linked_fields %}
+        <div style="border:1px solid #bfdbfe;border-radius:10px;padding:10px;background:#eff6ff;margin-bottom:8px;">
+          <strong style="font-size:12.5px;color:#1e40af;display:block;margin-bottom:6px;">+ Добавить поле из личной карточки ученика</strong>
+          <p class="muted" style="font-size:11.5px;margin:0 0 8px;">Если данные уже есть в карточке — ученику покажется текущее значение с кнопкой «Изменить». Заполненные ответы автоматически сохранятся в карточку.</p>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;">
+            {% set used_pkeys = form_config.questions | map(attribute='profile_key') | list %}
+            {% for pf in profile_linked_fields %}
+              {% if pf.profile_key not in used_pkeys %}
+                <button type="button" class="btn btn--sm"
+                        hx-post="/admin/camps/{{ event.event_id }}/form-config/add-question"
+                        hx-vals='{"profile_key":"{{ pf.profile_key }}","label":"{{ pf.label }}","field_type":"text","required":"1"}'
+                        hx-target="#camp-form-builder" hx-swap="outerHTML">+ {{ pf.label }}</button>
+              {% endif %}
+            {% endfor %}
+          </div>
+        </div>
+        {% endif %}
 
         <form hx-post="/admin/camps/{{ event.event_id }}/form-config/add-question"
               hx-target="#camp-form-builder" hx-swap="outerHTML"
