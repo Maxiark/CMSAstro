@@ -2127,7 +2127,7 @@ class PostgresCoreStore:
                         )
                         if inv["preset_event_role"]:
                             await conn.execute(
-                                "INSERT INTO core.event_roles (event_id, user_id, role_code, scope) "
+                                "INSERT INTO core.event_roles (event_id, user_id, role_code, scope_json) "
                                 "VALUES ($1, $2, $3, '{}'::jsonb) ON CONFLICT DO NOTHING",
                                 inv["preset_event_id"],
                                 uid,
@@ -2135,9 +2135,9 @@ class PostgresCoreStore:
                             )
                     if inv["link_to_subject_gid"] and inv["link_relation_type"]:
                         await conn.execute(
-                            "INSERT INTO core.subject_relations (from_gid, to_gid, relation_type) "
+                            "INSERT INTO core.subject_relations (user_id, child_gid, relation_type) "
                             "VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
-                            gid,
+                            uid,
                             inv["link_to_subject_gid"],
                             inv["link_relation_type"],
                         )
@@ -3061,11 +3061,13 @@ class PostgresCoreStore:
                 )
             # Enrich labels for plusnik aggregate keys
             camp_rows = await conn.fetch(
-                "SELECT event_id, title, config_json FROM core.events WHERE module_id = 'camp' AND COALESCE(is_archived, FALSE) = FALSE"
+                "SELECT event_id, title, config_json FROM core.events WHERE module_id = 'camp'"
             )
             seen_fk = {m["field_key"] for m in out}
             for cr in camp_rows:
                 c_cfg = json.loads(cr["config_json"]) if isinstance(cr["config_json"], str) else dict(cr["config_json"] or {})
+                if c_cfg.get("archived"):
+                    continue
                 pl = c_cfg.get("plusnik") if isinstance(c_cfg.get("plusnik"), dict) else {}
                 if not (pl.get("sheets") or []):
                     continue
@@ -4323,13 +4325,14 @@ class PostgresCoreStore:
             return None
         async with self._pool.acquire() as conn:
             row = await conn.fetchrow(
-                "SELECT event_id, title, season, config_json FROM core.events "
+                "SELECT event_id, title, config_json FROM core.events "
                 "WHERE config_json->>'base_share_token' = $1 LIMIT 1",
                 t,
             )
             if not row:
                 return None
-            return {"event_id": row["event_id"], "title": row["title"], "season": row["season"]}
+            cfg = json.loads(row["config_json"]) if isinstance(row["config_json"], str) else dict(row["config_json"] or {})
+            return {"event_id": row["event_id"], "title": row["title"], "season": str(cfg.get("season") or "")}
 
     async def search_staff_candidates(self, query: str = "") -> list[dict[str, Any]]:
         """Search users eligible for camp staff roles, strictly excluding users whose sole role is STUDENT."""

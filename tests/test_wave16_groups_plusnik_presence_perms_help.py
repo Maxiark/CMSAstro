@@ -283,5 +283,73 @@ class Wave16Tests(unittest.TestCase):
         self.assertIn("AES-256-GCM", r_sys.text)
 
 
+    def test_07_postgres_sql_schema_audit_and_full_page_smoke(self) -> None:
+        """Audit every PostgresCoreStore SQL query against db/migrations/*.sql and smoke-test all main UI routes."""
+        import ast
+        import glob
+        import re
+
+        schema: dict[str, set[str]] = {}
+        for mp in sorted(glob.glob("db/migrations/*.sql")):
+            mtxt = Path(mp).read_text(encoding="utf-8")
+            for m in re.finditer(r"CREATE TABLE(?:\s+IF NOT EXISTS)?\s+([a-z0-9_.]+)\s*\((.*?)\);", mtxt, re.S | re.I):
+                tbl = m.group(1).lower()
+                cols = schema.setdefault(tbl, set())
+                for line in m.group(2).splitlines():
+                    line = line.strip()
+                    if not line or line.startswith("--") or re.match(r"^(PRIMARY|FOREIGN|UNIQUE|CHECK|CONSTRAINT|\)|\()", line, re.I):
+                        continue
+                    col = line.split()[0].strip('",')
+                    if re.match(r"^[a-z_][a-z0-9_]*$", col, re.I):
+                        cols.add(col.lower())
+            for m in re.finditer(r"ALTER TABLE\s+([a-z0-9_.]+)\s+ADD COLUMN(?:\s+IF NOT EXISTS)?\s+([a-z0-9_]+)", mtxt, re.I):
+                schema.setdefault(m.group(1).lower(), set()).add(m.group(2).lower())
+
+        db_src = Path("src/core/db.py").read_text(encoding="utf-8")
+        tree = ast.parse(db_src)
+        pg_cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "PostgresCoreStore")
+        sql_errors: list[str] = []
+        for node in ast.walk(pg_cls):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ("fetch", "fetchrow", "fetchval", "execute"):
+                if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                    sql = node.args[0].value
+                    tables = re.findall(r"\b(?:FROM|JOIN|INTO|UPDATE)\s+([a-z_]+\.[a-z_]+)", sql, re.I)
+                    for t in tables:
+                        if t.lower() not in schema:
+                            sql_errors.append(f"L{node.lineno}: unknown table {t}")
+                    for m in re.finditer(r"INSERT INTO\s+([a-z_]+\.[a-z_]+)\s*\(([^)]+)\)", sql, re.I):
+                        tbl = m.group(1).lower()
+                        for c in m.group(2).split(","):
+                            c = c.strip().lower()
+                            if tbl in schema and c not in schema[tbl]:
+                                sql_errors.append(f"L{node.lineno}: unknown INSERT col {c} on {tbl}")
+                    if len(tables) == 1 and tables[0].lower() in schema:
+                        tbl = tables[0].lower()
+                        m = re.match(r"^\s*SELECT\s+(?:DISTINCT(?:\s+ON\s*\([^)]+\))?\s+)?(.*?)\s+FROM\s+", sql, re.I | re.S)
+                        if m:
+                            for expr in m.group(1).split(","):
+                                expr = re.sub(r"\s+AS\s+\w+$", "", expr.strip(), flags=re.I)
+                                if re.match(r"^[a-z_][a-z0-9_]*$", expr, re.I) and expr.lower() not in schema[tbl]:
+                                    sql_errors.append(f"L{node.lineno}: unknown SELECT col {expr} on {tbl}")
+                        wm = re.search(r"\bWHERE\b(.*?)(?:\bORDER BY\b|\bGROUP BY\b|\bLIMIT\b|$)", sql, re.I | re.S)
+                        if wm:
+                            w = wm.group(1)
+                            for cm in re.finditer(r"COALESCE\(\s*([a-z_][a-z0-9_]*)\s*,", w, re.I):
+                                if cm.group(1).lower() not in schema[tbl]:
+                                    sql_errors.append(f"L{node.lineno}: unknown COALESCE col {cm.group(1)} on {tbl}")
+        self.assertEqual(sql_errors, [], f"Postgres SQL schema mismatches: {sql_errors}")
+
+        # Full page-open smoke test for camp tabs, rating, probnik, admin, settings, help
+        ev_id, _, _ = self._seed_camp_with_students()
+        r_rt = self.client.post("/admin/events/create", data={"module_ref": "rating|1.0.0", "title": "Рейтинг 2026"}, follow_redirects=False)
+        self.assertEqual(r_rt.status_code, 303)
+        rt_id = str(next(e["event_id"] for e in self.store.events.values() if e["title"] == "Рейтинг 2026"))
+        for tab in ("participants", "docs", "groups", "schedule", "grades", "summary", "housing", "headcount", "selection", "announcements", "form", "settings"):
+            resp = self.client.get(f"/admin/camps/{ev_id}?tab={tab}")
+            self.assertEqual(resp.status_code, 200, f"Camp tab {tab} failed with {resp.status_code}")
+        for url in (f"/admin/ratings/{rt_id}", "/admin", "/admin/users", "/admin/settings", "/help", "/help/sysadmin"):
+            resp = self.client.get(url)
+            self.assertEqual(resp.status_code, 200, f"Route {url} failed with {resp.status_code}")
+
 if __name__ == "__main__":
     unittest.main()
