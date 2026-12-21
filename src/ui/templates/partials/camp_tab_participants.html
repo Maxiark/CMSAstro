@@ -1,0 +1,67 @@
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+    <h2 style="margin:0;">Участники сборов ({{ apps|length }})</h2>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+      <input type="text" id="camp-part-search" placeholder="Фильтр по ФИО, группе, комнате..." oninput="filterCampParticipants(this.value)" style="width:230px;padding:5px 9px;font-size:13px;">
+      <a class="btn btn--sm btn--primary" href="/admin/camps/{{ event.event_id }}?tab=selection">+ Добавить / Набор</a>
+    </div>
+  </div>
+
+  <div style="overflow-x:auto;">
+    <table id="camp-part-table">
+      <thead>
+        <tr>
+          <th>ФИО</th>
+          <th>Класс</th>
+          <th>Регион</th>
+          <th>Группа</th>
+          <th>Комната</th>
+          <th>Статус</th>
+          <th style="width:1%;white-space:nowrap;">Действия</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for a in apps %}
+          <tr data-search="{{ (a.display_label ~ ' ' ~ (a.grade or '') ~ ' ' ~ (a.study_group or '') ~ ' ' ~ (a.room or '') ~ ' ' ~ (a.region or ''))|lower }}">
+            <td>
+              <a href="/admin/camps/{{ event.event_id }}/student/{{ a.local_id }}" style="font-weight:600;text-decoration:none;color:var(--text);">
+                {{ a.display_label }}
+              </a>
+              <div style="font-size:11px;color:var(--muted);"><code>{{ a.login or a.local_id }}</code></div>
+            </td>
+            <td>{{ a.grade or "—" }}</td>
+            <td>{{ a.region or "—" }}</td>
+            <td>{% if a.study_group %}<span class="badge b-core">{{ a.study_group }}</span>{% else %}—{% endif %}</td>
+            <td>{% if a.room %}<span class="badge b-ok">{{ a.room }}</span>{% else %}—{% endif %}</td>
+            <td>
+              {% if a.status == 'CHECKED_IN' %}<span class="badge b-ok">На базе</span>
+              {% elif a.status == 'CONFIRMED' %}<span class="badge b-ok">Подтверждён</span>
+              {% elif a.status == 'DOCS_UPLOADED' %}<span class="badge b-warn">Документы на проверке</span>
+              {% elif a.status == 'DOCS_REJECTED' %}<span class="badge b-err">Замечания по док.</span>
+              {% elif a.status == 'DEPARTED' %}<span class="badge">Уехал</span>
+              {% elif a.status == 'DECLINED' %}<span class="badge b-err">Отказ</span>
+              {% else %}<span class="badge b-core">{{ a.status }}</span>{% endif %}
+            </td>
+            <td style="white-space:nowrap;">
+              <a class="btn btn--sm" href="/admin/camps/{{ event.event_id }}/student/{{ a.local_id }}">Досье</a>
+            </td>
+          </tr>
+        {% else %}
+          <tr>
+            <td colspan="7" style="color:var(--muted);">
+              Участников пока нет. Перейдите в раздел <a href="/admin/camps/{{ event.event_id }}?tab=selection">Набор и приглашения</a>.
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+<script>
+function filterCampParticipants(q) {
+  var needle = (q || '').trim().toLowerCase();
+  document.querySelectorAll('#camp-part-table tbody tr[data-search]').forEach(function(tr) {
+    tr.style.display = (!needle || tr.getAttribute('data-search').indexOf(needle) !== -1) ? '' : 'none';
+  });
+}
+</script>

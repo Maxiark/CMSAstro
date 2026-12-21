@@ -1,0 +1,54 @@
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+    <div>
+      <h2 style="margin:0;">Сводная ведомость смены</h2>
+      <p style="margin:3px 0 0;font-size:12.5px;color:var(--muted);">
+        Объединяет авто-сумму баллов по Плюснику, учебную группу, комнату и произвольные столбцы. Изменения ячеек сохраняются автоматически.
+      </p>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <a class="btn btn--sm" href="/admin/camps/{{ event.event_id }}/sheet/export.csv">Экспорт CSV</a>
+      <a class="btn btn--sm btn--primary" href="/admin/camps/{{ event.event_id }}/sheet">Полный редактор и столбцы ↗</a>
+    </div>
+  </div>
+
+  <div style="overflow-x:auto;">
+    <table>
+      <thead>
+        <tr>
+          <th>Участник</th>
+          <th>Класс</th>
+          <th style="text-align:center;background:#ecfdf5;">Листики (сумма)</th>
+          {% for col in camp_sheet.columns %}
+            <th>{{ col.label }}</th>
+          {% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in camp_sheet.rows %}
+          <tr>
+            <td><strong>{{ row.full_name }}</strong></td>
+            <td>{{ row.grade or "—" }}</td>
+            <td style="text-align:center;font-weight:700;background:#f0fdf4;">
+              {{ row.plusnik_total|int if row.plusnik_total == row.plusnik_total|int else row.plusnik_total }}
+            </td>
+            {% for col in camp_sheet.columns %}
+              <td>
+                <input type="{{ 'number' if col.type == 'number' else 'text' }}"
+                  name="value"
+                  value="{{ row.cells.get(col.key, '') }}"
+                  hx-post="/admin/camps/{{ event.event_id }}/sheet/cell"
+                  hx-trigger="change"
+                  hx-vals='{"local_id":"{{ row.local_id }}","col_key":"{{ col.key }}"}'
+                  hx-swap="none"
+                  style="width:110px;padding:3px 6px;font-size:12.5px;">
+              </td>
+            {% endfor %}
+          </tr>
+        {% else %}
+          <tr><td colspan="{{ camp_sheet.columns|length + 3 }}" style="color:var(--muted);">Участников пока нет.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>

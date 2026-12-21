@@ -113,6 +113,11 @@
         {% endif %}
 
         {% if tasks %}
+          {% if not ev.frozen %}<div style="display:flex;justify-content:flex-end;margin-bottom:8px;"><form method="post" action="/admin/events/{{ ev.event_id }}/tasks/add" style="display:inline-flex;gap:4px;align-items:center;margin:0;">
+            <input type="text" name="label" placeholder="Новая задача" style="width:110px;padding:3px 6px;font-size:12px;">
+            <input type="number" step="0.5" name="max_score" value="8" style="width:52px;padding:3px 5px;font-size:12px;" title="Макс. балл">
+            <button type="submit" class="btn btn--sm">+ Задача</button>
+          </form></div>{% endif %}
           <div style="overflow-x:auto;">
             <table>
               <thead>

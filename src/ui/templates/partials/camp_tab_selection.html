@@ -1,0 +1,51 @@
+<div class="card">
+  <h2 style="margin-bottom:12px;">Набор участников, авто-отбор и приглашения</h2>
+  <div class="grid-2">
+    <div style="border:1px solid var(--border);border-radius:10px;padding:12px;">
+      <h3 style="margin:0 0 8px;font-size:14px;">Авто-отбор по рейтингу / работе</h3>
+      <form hx-post="/admin/camps/{{ event.event_id }}/select-rating/preview" hx-target="#selection-preview-box" style="display:flex;flex-direction:column;gap:8px;">
+        {% if rating_metrics %}
+          <select name="metric_key" required>
+            {% for rm in rating_metrics %}
+              <option value="{{ rm.field_key }}">{{ rm.label }}</option>
+            {% endfor %}
+          </select>
+        {% else %}
+          <input type="text" name="metric_key" value="mod.probnik_autumn_2026.score" required>
+        {% endif %}
+        <div class="grid-2">
+          <input type="number" step="0.1" name="min_score" value="40" placeholder="Мин. балл" required>
+          <input type="number" name="grade_filter" min="1" max="11" placeholder="Класс (все)">
+        </div>
+        <button type="submit" class="btn btn--primary btn--sm">Показать прошедших по порогу</button>
+      </form>
+    </div>
+
+    <div style="border:1px solid var(--border);border-radius:10px;padding:12px;">
+      <h3 style="margin:0 0 8px;font-size:14px;">Приглашения и напоминания</h3>
+      <form method="post" action="/admin/camps/{{ event.event_id }}/invite" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+        <input type="text" name="deadline_text" value="в течение 72 часов" style="flex:1;min-width:140px;">
+        <button type="submit" class="btn btn--primary btn--sm">Разослать приглашения ({{ counts.SELECTED }})</button>
+      </form>
+      <form method="post" action="/admin/camps/{{ event.event_id }}/remind" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+        <span style="font-size:12.5px;">Молчат &gt;</span>
+        <input type="number" name="stale_hours" value="48" min="0" style="width:65px;">
+        <span style="font-size:12.5px;">ч.</span>
+        <button type="submit" class="btn btn--sm">Напомнить</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="selection-preview-box" style="margin-top:10px;"></div>
+
+  <div style="border-top:1px solid var(--border);margin-top:14px;padding-top:12px;">
+    <h3 style="margin:0 0 6px;font-size:14px;">Ручной поиск и добавление ученика на эти сборы</h3>
+    <input type="text" name="q" placeholder="Введите фамилию, логин или регион..."
+      style="width:100%;max-width:440px;"
+      hx-get="/admin/search?fixed_event_id={{ event.event_id }}"
+      hx-trigger="keyup changed delay:350ms"
+      hx-target="#camp-search-results">
+    <div id="manual-add-status" style="margin-top:6px;font-size:13px;color:var(--green);font-weight:600;"></div>
+    <div id="camp-search-results" style="margin-top:8px;"></div>
+  </div>
+</div>

@@ -1,0 +1,133 @@
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
+    <div>
+      <h2 style="margin:0;">Питание и посуточная явка</h2>
+      <p style="margin:3px 0 0;font-size:12.5px;color:var(--muted);">
+        Нажмите на любой день (зелёный «✓» — на базе, красный «×» — отсутствует), чтобы отметить отъезд и повторный заезд. Изменения сохраняются мгновенно и сразу пересчитывают питание.
+      </p>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+      <a class="btn btn--sm" href="/admin/camps/{{ event.event_id }}/headcount/export.csv">Экспорт прогноза CSV</a>
+      <a class="btn btn--sm" href="/admin/camps/{{ event.event_id }}/headcount">Открыть отдельно ↗</a>
+    </div>
+  </div>
+
+  <form method="post" action="/admin/camps/{{ event.event_id }}/headcount/dates" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px;padding:10px;background:var(--soft);border:1px solid var(--border);border-radius:10px;">
+    <span style="font-size:12.5px;font-weight:600;">Период смены:</span>
+    <input type="date" name="start_date" value="{{ hc.dates.start_date }}" required>
+    <span>—</span>
+    <input type="date" name="end_date" value="{{ hc.dates.end_date }}" required>
+    <button type="submit" class="btn btn--sm btn--primary">Обновить даты</button>
+    <span style="margin-left:auto;font-size:12.5px;">Сейчас на базе: <strong>{{ hc.now.total }}</strong> (участников: {{ hc.now.students }}, штаб: {{ hc.now.staff }})</span>
+  </form>
+
+  <h3 style="margin:0 0 8px;font-size:14.5px;">Прогноз питания по дням</h3>
+  <div style="overflow-x:auto;margin-bottom:16px;">
+    <table>
+      <thead>
+        <tr>
+          <th>Приём пищи</th>
+          {% for f in hc.forecast %}
+            <th style="text-align:center;font-size:11.5px;">{{ f.date[8:10] }}.{{ f.date[5:7] }}</th>
+          {% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Завтрак</strong></td>
+          {% for f in hc.forecast %}
+            <td style="text-align:center;font-weight:700;"><span id="hc-meal-b-{{ f.date }}">{{ f.total_breakfast }}</span></td>
+          {% endfor %}
+        </tr>
+        <tr>
+          <td><strong>Обед</strong></td>
+          {% for f in hc.forecast %}
+            <td style="text-align:center;font-weight:700;"><span id="hc-meal-l-{{ f.date }}">{{ f.total_lunch }}</span></td>
+          {% endfor %}
+        </tr>
+        <tr>
+          <td><strong>Ужин</strong></td>
+          {% for f in hc.forecast %}
+            <td style="text-align:center;font-weight:700;"><span id="hc-meal-d-{{ f.date }}">{{ f.total_dinner }}</span></td>
+          {% endfor %}
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3 style="margin:0 0 8px;font-size:14.5px;">График присутствия участников ({{ hc.students|length }})</h3>
+  <div style="overflow-x:auto;margin-bottom:16px;">
+    <table>
+      <thead>
+        <tr>
+          <th style="position:sticky;left:0;background:var(--soft);z-index:2;min-width:190px;">Участник</th>
+          <th>Питание / аллергии</th>
+          {% for d in hc.days %}
+            <th style="text-align:center;font-size:11px;min-width:38px;">{{ d[8:10] }}.{{ d[5:7] }}</th>
+          {% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for st in hc.students %}
+          <tr>
+            <td style="position:sticky;left:0;background:#fff;z-index:1;">
+              <strong>{{ st.full_name }}</strong>
+              <span style="color:var(--muted);font-size:11px;">({{ st.grade or "—" }} кл.)</span>
+            </td>
+            <td style="font-size:12px;">
+              {% if st.dietary %}<span class="badge b-warn">{{ st.dietary }}</span>{% else %}<span style="color:var(--muted);">—</span>{% endif %}
+            </td>
+            {% for d in hc.days %}
+              {% set pres = st.day_presence.get(d, False) %}
+              <td style="text-align:center;padding:3px;">
+                <button type="button"
+                  hx-post="/admin/camps/{{ event.event_id }}/headcount/toggle-day"
+                  hx-vals='{"kind":"student","person_key":"{{ st.local_id }}","day_iso":"{{ d }}","next_present":"{{ "0" if pres else "1" }}"}'
+                  hx-swap="outerHTML"
+                  title="{{ d }}: {{ 'на базе' if pres else 'отсутствует' }} (нажмите для переключения)"
+                  style="width:30px;height:28px;border:none;border-radius:6px;background:{{ '#22c55e' if pres else '#fca5a5' }};color:{{ '#fff' if pres else '#7f1d1d' }};font-weight:800;cursor:pointer;">{{ "✓" if pres else "×" }}</button>
+              </td>
+            {% endfor %}
+          </tr>
+        {% else %}
+          <tr><td colspan="{{ hc.days|length + 2 }}" style="color:var(--muted);">Участников пока нет.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  {% if hc.staff %}
+  <h3 style="margin:0 0 8px;font-size:14.5px;">Штаб и преподаватели ({{ hc.staff|length }})</h3>
+  <div style="overflow-x:auto;">
+    <table>
+      <thead>
+        <tr>
+          <th style="position:sticky;left:0;background:var(--soft);z-index:2;min-width:190px;">Сотрудник</th>
+          <th>Роль</th>
+          {% for d in hc.days %}
+            <th style="text-align:center;font-size:11px;min-width:38px;">{{ d[8:10] }}.{{ d[5:7] }}</th>
+          {% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for sf in hc.staff %}
+          <tr>
+            <td style="position:sticky;left:0;background:#fff;z-index:1;"><strong>{{ sf.login }}</strong></td>
+            <td><span class="badge b-core">{{ sf.role_code }}</span></td>
+            {% for d in hc.days %}
+              {% set pres = sf.day_presence.get(d, False) %}
+              <td style="text-align:center;padding:3px;">
+                <button type="button"
+                  hx-post="/admin/camps/{{ event.event_id }}/headcount/toggle-day"
+                  hx-vals='{"kind":"staff","person_key":"{{ sf.user_id }}","day_iso":"{{ d }}","next_present":"{{ "0" if pres else "1" }}"}'
+                  hx-swap="outerHTML"
+                  style="width:30px;height:28px;border:none;border-radius:6px;background:{{ '#22c55e' if pres else '#fca5a5' }};color:{{ '#fff' if pres else '#7f1d1d' }};font-weight:800;cursor:pointer;">{{ "✓" if pres else "×" }}</button>
+              </td>
+            {% endfor %}
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</div>

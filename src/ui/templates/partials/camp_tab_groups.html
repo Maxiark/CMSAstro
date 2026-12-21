@@ -1,96 +1,121 @@
-<div class="card">
-  <h2 style="margin-bottom:8px;">Учебные группы</h2>
-  <p style="margin:0 0 12px;font-size:13px;color:var(--muted);">
-    Группы отображаются колонками. Нажмите «⇄» рядом с учеником, чтобы быстро перевести его в другую группу (удобно и на телефоне). Состав синхронизируется с расписанием и личным кабинетом.
-  </p>
-  <form method="post" action="/admin/camps/{{ event.event_id }}/groups/save" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;padding:10px;background:var(--soft);border:1px solid var(--border);border-radius:10px;align-items:center;">
-    <input type="text" name="name" placeholder="Название группы (напр. Группа 1)" required style="min-width:200px;flex:1;">
-    <input type="text" name="curator" placeholder="Куратор / преподаватель" style="width:180px;">
-    <input type="text" name="room" placeholder="Базовая аудитория" style="width:140px;">
-    <button type="submit" class="btn btn--primary btn--sm">+ Создать группу</button>
-  </form>
-
-  <div class="group-columns">
-    {% for g in study_groups %}
-      {% set members = groups_roster.get(g.name, []) %}
-      <div class="group-col">
-        <div class="group-col-head">
-          <div>
-            <strong>{{ g.name }}</strong> <span class="badge b-core">{{ members|length }}</span>
-            {% if g.curator or g.room %}
-              <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">
-                {% if g.curator %}{{ g.curator }}{% endif %}{% if g.curator and g.room %} · {% endif %}{% if g.room %}ауд. {{ g.room }}{% endif %}
-              </div>
-            {% endif %}
-          </div>
-          <form method="post" action="/admin/camps/{{ event.event_id }}/groups/delete" style="margin:0;">
-            <input type="hidden" name="group_id" value="{{ g.group_id }}">
-            <button type="submit" class="btn btn--sm" title="Удалить группу" style="padding:2px 6px;">×</button>
-          </form>
-        </div>
-        <div class="group-col-body">
-          {% for m in members %}
-            <div class="group-student-row">
-              <div style="min-width:0;">
-                <div style="font-weight:600;word-break:break-word;">{{ m.display_label }}</div>
-                <div style="font-size:11px;color:var(--muted);">{{ m.grade or "—" }} кл.</div>
-              </div>
-              <details style="position:relative;flex-shrink:0;">
-                <summary class="btn btn--sm" style="list-style:none;cursor:pointer;padding:3px 7px;" title="Перевести в другую группу">⇄</summary>
-                <div style="position:absolute;right:0;top:115%;z-index:35;background:#fff;border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 20px rgba(15,23,42,.14);padding:6px;min-width:165px;display:flex;flex-direction:column;gap:4px;">
-                  <div style="font-size:11px;color:var(--muted);padding:2px 4px;font-weight:600;">Перевести в:</div>
-                  {% for gn in group_names %}
-                    {% if gn != g.name %}
-                      <form method="post" action="/admin/camps/{{ event.event_id }}/groups/assign" style="margin:0;">
-                        <input type="hidden" name="local_id" value="{{ m.local_id }}">
-                        <input type="hidden" name="group_name" value="{{ gn }}">
-                        <button type="submit" class="btn btn--sm" style="width:100%;text-align:left;">{{ gn }}</button>
-                      </form>
-                    {% endif %}
-                  {% endfor %}
-                  <form method="post" action="/admin/camps/{{ event.event_id }}/groups/assign" style="margin:0;">
-                    <input type="hidden" name="local_id" value="{{ m.local_id }}">
-                    <input type="hidden" name="group_name" value="">
-                    <button type="submit" class="btn btn--sm btn--danger" style="width:100%;text-align:left;">Убрать из группы</button>
-                  </form>
-                </div>
-              </details>
-            </div>
-          {% else %}
-            <p style="margin:4px 0;font-size:12px;color:var(--muted);">Пока пусто.</p>
-          {% endfor %}
-        </div>
+<div id="camp-groups-board">
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
+      <div>
+        <h2 style="margin:0;">Учебные группы</h2>
+        <p style="margin:3px 0 0;font-size:12.5px;color:var(--muted);">
+          Переводы по кнопке «⇄» выполняются мгновенно в фоне без перезагрузки и прыжка страницы.
+        </p>
       </div>
-    {% endfor %}
-  </div>
-</div>
+      <form method="get" action="/admin/camps/{{ event.event_id }}" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:0;">
+        <input type="hidden" name="tab" value="groups">
+        <select name="grade_filter" onchange="this.form.submit()" style="padding:5px 8px;font-size:12.5px;">
+          <option value="">Все классы</option>
+          {% for gr in available_grades %}
+            <option value="{{ gr }}" {% if grade_filter|string == gr|string %}selected{% endif %}>{{ gr }} класс</option>
+          {% endfor %}
+        </select>
+        <select name="sort_by" onchange="this.form.submit()" style="padding:5px 8px;font-size:12.5px;">
+          <option value="name" {% if sort_by == 'name' %}selected{% endif %}>Сортировка: ФИО</option>
+          <option value="grade" {% if sort_by == 'grade' %}selected{% endif %}>Сортировка: Класс ↑</option>
+          <option value="grade_desc" {% if sort_by == 'grade_desc' %}selected{% endif %}>Сортировка: Класс ↓</option>
+        </select>
+      </form>
+    </div>
 
-{% if unassigned_group %}
-<div class="card">
-  <h2 style="margin-bottom:8px;">Без учебной группы ({{ unassigned_group|length }})</h2>
-  <table>
-    <thead><tr><th>Участник</th><th>Класс / Регион</th><th>Назначить в группу</th></tr></thead>
-    <tbody>
-      {% for u in unassigned_group %}
-        <tr>
-          <td><strong>{{ u.display_label }}</strong></td>
-          <td>{{ u.grade or "—" }} кл. · {{ u.region or "—" }}</td>
-          <td>
-            <form method="post" action="/admin/camps/{{ event.event_id }}/groups/assign" style="display:flex;gap:6px;margin:0;align-items:center;flex-wrap:wrap;">
-              <input type="hidden" name="local_id" value="{{ u.local_id }}">
-              {% if group_names %}
-                <select name="group_name" style="padding:4px 8px;font-size:12.5px;">
-                  {% for gn in group_names %}<option value="{{ gn }}">{{ gn }}</option>{% endfor %}
-                </select>
-              {% else %}
-                <input type="text" name="group_name" placeholder="Название группы" required style="width:160px;">
+    <form method="post" action="/admin/camps/{{ event.event_id }}/groups/save" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;padding:10px;background:var(--soft);border:1px solid var(--border);border-radius:10px;align-items:center;">
+      <input type="text" name="name" placeholder="Название группы (напр. Группа 1)" required style="min-width:200px;flex:1;">
+      <input type="text" name="curator" placeholder="Куратор / преподаватель" style="width:180px;">
+      <input type="text" name="room" placeholder="Базовая аудитория" style="width:140px;">
+      <button type="submit" class="btn btn--primary btn--sm">+ Создать группу</button>
+    </form>
+
+    <div class="group-columns">
+      {% for g in study_groups %}
+        {% set members = groups_roster.get(g.name, []) %}
+        <div class="group-col">
+          <div class="group-col-head">
+            <div>
+              <strong>{{ g.name }}</strong> <span class="badge b-core">{{ members|length }}</span>
+              {% if g.curator or g.room %}
+                <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">
+                  {% if g.curator %}{{ g.curator }}{% endif %}{% if g.curator and g.room %} · {% endif %}{% if g.room %}ауд. {{ g.room }}{% endif %}
+                </div>
               {% endif %}
-              <button type="submit" class="btn btn--primary btn--sm">Назначить</button>
+            </div>
+            <form method="post" action="/admin/camps/{{ event.event_id }}/groups/delete" style="margin:0;">
+              <input type="hidden" name="group_id" value="{{ g.group_id }}">
+              <button type="submit" class="btn btn--sm" title="Удалить группу" style="padding:2px 6px;">×</button>
             </form>
-          </td>
-        </tr>
+          </div>
+          <div class="group-col-body">
+            {% for m in members %}
+              <div class="group-student-row">
+                <div style="min-width:0;">
+                  <div style="font-weight:600;word-break:break-word;">{{ m.display_label }}</div>
+                  <div style="font-size:11px;color:var(--muted);">{{ m.grade or "—" }} кл.</div>
+                </div>
+                <details style="position:relative;flex-shrink:0;">
+                  <summary class="btn btn--sm" style="list-style:none;cursor:pointer;padding:3px 7px;" title="Перевести в другую группу">⇄</summary>
+                  <div style="position:absolute;right:0;top:115%;z-index:35;background:#fff;border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 20px rgba(15,23,42,.14);padding:6px;min-width:165px;display:flex;flex-direction:column;gap:4px;">
+                    <div style="font-size:11px;color:var(--muted);padding:2px 4px;font-weight:600;">Перевести в:</div>
+                    {% for gn in group_names %}
+                      {% if gn != g.name %}
+                        <button type="button" class="btn btn--sm" style="width:100%;text-align:left;"
+                          hx-post="/admin/camps/{{ event.event_id }}/groups/assign"
+                          hx-vals='{"local_id":"{{ m.local_id }}","group_name":"{{ gn }}","grade_filter":"{{ grade_filter }}","sort_by":"{{ sort_by }}"}'
+                          hx-target="#camp-groups-board"
+                          hx-swap="outerHTML">{{ gn }}</button>
+                      {% endif %}
+                    {% endfor %}
+                    <button type="button" class="btn btn--sm btn--danger" style="width:100%;text-align:left;"
+                      hx-post="/admin/camps/{{ event.event_id }}/groups/assign"
+                      hx-vals='{"local_id":"{{ m.local_id }}","group_name":"","grade_filter":"{{ grade_filter }}","sort_by":"{{ sort_by }}"}'
+                      hx-target="#camp-groups-board"
+                      hx-swap="outerHTML">Убрать из группы</button>
+                  </div>
+                </details>
+              </div>
+            {% else %}
+              <p style="margin:4px 0;font-size:12px;color:var(--muted);">Пока пусто.</p>
+            {% endfor %}
+          </div>
+        </div>
       {% endfor %}
-    </tbody>
-  </table>
+    </div>
+  </div>
+
+  {% if unassigned_group %}
+  <div class="card">
+    <h2 style="margin-bottom:8px;">Без учебной группы ({{ unassigned_group|length }})</h2>
+    <table>
+      <thead><tr><th>Участник</th><th>Класс / Регион</th><th>Назначить в группу</th></tr></thead>
+      <tbody>
+        {% for u in unassigned_group %}
+          <tr>
+            <td><strong>{{ u.display_label }}</strong></td>
+            <td>{{ u.grade or "—" }} кл. · {{ u.region or "—" }}</td>
+            <td>
+              <form hx-post="/admin/camps/{{ event.event_id }}/groups/assign" hx-target="#camp-groups-board" hx-swap="outerHTML"
+                    method="post" action="/admin/camps/{{ event.event_id }}/groups/assign"
+                    style="display:flex;gap:6px;margin:0;align-items:center;flex-wrap:wrap;">
+                <input type="hidden" name="local_id" value="{{ u.local_id }}">
+                <input type="hidden" name="grade_filter" value="{{ grade_filter }}">
+                <input type="hidden" name="sort_by" value="{{ sort_by }}">
+                {% if group_names %}
+                  <select name="group_name" style="padding:4px 8px;font-size:12.5px;">
+                    {% for gn in group_names %}<option value="{{ gn }}">{{ gn }}</option>{% endfor %}
+                  </select>
+                {% else %}
+                  <input type="text" name="group_name" placeholder="Название группы" required style="width:160px;">
+                {% endif %}
+                <button type="submit" class="btn btn--primary btn--sm">Назначить</button>
+              </form>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
 </div>
-{% endif %}

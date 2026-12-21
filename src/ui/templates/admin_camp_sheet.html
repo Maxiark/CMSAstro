@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Ведомость смены: {{ event.title }} — {{ site.site_title }}{% endblock %}
+{% block title %}Сводная ведомость: {{ event.title }} — {{ site.site_title }}{% endblock %}
 {% block content %}
 {% if msg %}
   <div class="alert-ok">{{ msg }}</div>
@@ -8,7 +8,7 @@
 <div class="card">
   <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
     <div>
-      <h2 style="margin:0;">Ведомость смены: {{ event.title }}</h2>
+      <h2 style="margin:0;">Сводная ведомость: {{ event.title }}</h2>
       <p style="margin:4px 0 0;font-size:13px;color:var(--muted);">
         Учебные группы, комнаты, туры, соцрейтинг и замечания. Ячейки сохраняются автоматически при изменении; числовые столбцы попадают в систему рейтингов.
       </p>

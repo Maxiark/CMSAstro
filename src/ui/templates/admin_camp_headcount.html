@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}На базе и питание: {{ event.title }} — {{ site.site_title }}{% endblock %}
 {% block content %}
+{% include "partials/camp_tab_headcount.html" %}
 {% if msg %}
   <div class="alert-ok">{{ msg }}</div>
 {% endif %}

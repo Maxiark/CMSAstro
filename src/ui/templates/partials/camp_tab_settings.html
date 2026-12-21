@@ -1,0 +1,65 @@
+<div class="card">
+  <h2 style="margin-bottom:8px;">Даты сборов и памятка участника</h2>
+  <p style="margin:0 0 12px;font-size:12.5px;color:var(--muted);">
+    Указанные даты начала и окончания автоматически синхронизируются с календарём мероприятий на главной странице и графиком «Питание и явка».
+  </p>
+  <form method="post" action="/admin/camps/{{ event.event_id }}/info" style="display:flex;flex-direction:column;gap:10px;margin-bottom:20px;">
+    <div class="grid-2">
+      <label style="font-size:12.5px;display:flex;flex-direction:column;gap:4px;">
+        <strong>Дата начала (для календаря и явки)</strong>
+        <input type="date" name="start_date" value="{{ event_info.start_date or event.start_date or '' }}">
+      </label>
+      <label style="font-size:12.5px;display:flex;flex-direction:column;gap:4px;">
+        <strong>Дата окончания</strong>
+        <input type="date" name="end_date" value="{{ event_info.end_date or event.end_date or '' }}">
+      </label>
+    </div>
+    <div class="grid-2">
+      <input type="text" name="dates" value="{{ event_info.dates }}" placeholder="Текстовое описание дат (необязательно)">
+      <input type="text" name="location" value="{{ event_info.location }}" placeholder="Место проведения / адрес базы">
+    </div>
+    <textarea name="packing_list" rows="3" placeholder="Что взять с собой...">{{ event_info.packing_list }}</textarea>
+    <div class="grid-2">
+      <input type="text" name="contacts" value="{{ event_info.contacts }}" placeholder="Контакты кураторов">
+      <input type="text" name="notes" value="{{ event_info.notes }}" placeholder="Дополнительные заметки">
+    </div>
+    <div><button type="submit" class="btn btn--primary btn--sm">Сохранить настройки и памятку</button></div>
+  </form>
+
+  <h3 style="margin:0 0 8px;font-size:15px;">Преподаватели, кураторы и жюри ({{ staff|length }})</h3>
+  {% if is_admin %}
+    <form method="post" action="/admin/camps/{{ event.event_id }}/staff/add" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+      <select name="user_id" required style="min-width:190px;">
+        {% for u in all_users %}
+          <option value="{{ u.user_id }}">{{ u.login }} ({{ u.global_roles|join(', ') }})</option>
+        {% endfor %}
+      </select>
+      <select name="role_code" required>
+        {% for sr in staff_roles %}<option value="{{ sr }}">{{ sr }}</option>{% endfor %}
+      </select>
+      <button type="submit" class="btn btn--primary btn--sm">Назначить</button>
+    </form>
+  {% endif %}
+  <table>
+    <thead><tr><th>Логин</th><th>Роль</th><th>Действие</th></tr></thead>
+    <tbody>
+      {% for st in staff %}
+        <tr>
+          <td><strong>{{ st.login }}</strong></td>
+          <td><span class="badge b-core">{{ st.role_code }}</span></td>
+          <td>
+            {% if is_admin %}
+              <form method="post" action="/admin/camps/{{ event.event_id }}/staff/remove" style="margin:0;">
+                <input type="hidden" name="user_id" value="{{ st.user_id }}">
+                <input type="hidden" name="role_code" value="{{ st.role_code }}">
+                <button type="submit" class="btn btn--sm btn--danger">Снять</button>
+              </form>
+            {% else %}—{% endif %}
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="3" style="color:var(--muted);">Сотрудники пока не назначены.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
