@@ -25,7 +25,7 @@
       </h2>
       <p class="muted" style="font-size:12px;margin:2px 0 0;">
         Ввод: <code>1</code>, <code>0.8</code>, <code>5</code> или <code>+</code>, <code>+.</code>, <code>±</code>, <code>-.</code>, <code>-</code>, <code>н</code>.
-        Навигация: стрелки ← ↑ → ↓ и Enter. Суммы и % пересчитываются мгновенно при сохранении на сервер.
+        Навигация: стрелки ← ↑ → ↓ и Enter. Суммы и % пересчитываются мгновенно при вводе и сохраняются на сервер.
       </p>
     </div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
@@ -111,7 +111,7 @@
     </div>
   {% elif plusnik_matrix.sheets %}
   <div class="pl-wrap">
-    <table class="pl-tbl" id="plusnikTable" data-no-sort="1">
+    <table class="pl-tbl" id="plusnikTable" data-no-sort="1" data-grand-max="{{ plusnik_matrix.grand_max }}">
       <thead>
         <tr>
           <th rowspan="3" class="pl-sticky-1" style="text-align:left;vertical-align:bottom;cursor:pointer;" onclick="sortPlusnikRows('name', this)" title="Сортировать по ФИО">Фамилия Имя ⇅</th>
@@ -169,7 +169,7 @@
           <th class="pl-sticky-2">%</th>
           <th class="pl-sticky-3">Σ ({{ plusnik_matrix.grand_max|round(1) }})</th>
           {% for sh in plusnik_matrix.sheets %}
-            <th class="pl-sheet-sep" style="background:#f8fafc;">Ср.: <span id="pl-shavg-{{ sh.sheet_id }}">{{ sh.avg_pct }}%</span></th>
+            <th class="pl-sheet-sep" style="background:#f8fafc;">Ср.: <span id="pl-shavg-{{ sh.sheet_id }}" data-sheet-max="{{ sh.max_total }}">{{ sh.avg_pct }}%</span></th>
             <th style="background:#f8fafc;">Макс: {{ sh.max_total|round(1) }}</th>
             {% for pr in sh.problems %}
               <th title="Решаемость задачи {{ pr }}">{{ sh.problem_rates[pr] }}</th>
@@ -241,8 +241,11 @@
                        value="{{ st.cells.get(pr, '') }}"
                        data-row="{{ row_idx }}"
                        data-col="{{ col_counter.idx }}"
+                       data-sheet="{{ sh.sheet_id }}"
+                       data-lid="{{ row.local_id }}"
+                       data-max="{{ sh.problem_max[pr] }}"
                        hx-post="/admin/camps/{{ event.event_id }}/plusnik/mark"
-                       hx-vals='{"sheet_id": "{{ sh.sheet_id }}", "local_id": "{{ row.local_id }}", "problem": "{{ pr }}"}'
+                       hx-vals='{"sheet_id": "{{ sh.sheet_id }}", "local_id": "{{ row.local_id }}", "problem": "{{ pr }}", "group_filter": "{{ group_filter }}"}'
                        hx-trigger="change"
                        hx-swap="none"
                        hx-on::after-request="if(event.detail.successful){this.classList.add('pl-saved');setTimeout(()=>this.classList.remove('pl-saved'),650);}">
@@ -269,6 +272,96 @@
 (function() {
   var tbl = document.getElementById('plusnikTable');
   if (!tbl) return;
+
+  var WEIGHTS = {'+': 1.0, '+.': 0.8, '±': 0.5, '-.': 0.2, '-': 0.0, '': 0.0};
+  function parseMark(rawVal, maxPts) {
+    var raw = String(rawVal || '').trim();
+    if (!raw) return 0;
+    var low = raw.toLowerCase();
+    if (low === 'н' || low === 'n' || low === 'н/б' || low === 'abs') return 0;
+    if (raw === '+-' || raw === '-+') raw = '±';
+    if (Object.prototype.hasOwnProperty.call(WEIGHTS, raw)) {
+      return Math.round(WEIGHTS[raw] * Math.max(0, maxPts) * 100) / 100;
+    }
+    var num = parseFloat(raw.replace(',', '.'));
+    if (isNaN(num)) return 0;
+    if (num < 0) num = 0;
+    if (num > 1000) num = 1000;
+    return Math.round(num * 100) / 100;
+  }
+  function pctBg(pct) {
+    if (pct >= 85) return '#4ade80';
+    if (pct >= 65) return '#5eead4';
+    if (pct >= 45) return '#60a5fa';
+    if (pct >= 25) return '#818cf8';
+    if (pct > 0) return '#f87171';
+    return '#fca5a5';
+  }
+  function fmtNum(v) {
+    var r = Math.round(v * 100) / 100;
+    return String(r);
+  }
+  function recalcPlusnik(sheetId, lid) {
+    if (!sheetId || !lid) return;
+    // 1. Recalc sheet sum & % for this student
+    var shAvgEl = document.getElementById('pl-shavg-' + sheetId);
+    var shMax = shAvgEl ? (parseFloat(shAvgEl.dataset.sheetMax || '0') || 0) : 0;
+    var shInputs = tbl.querySelectorAll('input.pl-cell-inp[data-sheet="' + sheetId + '"][data-lid="' + lid + '"]');
+    var shSum = 0;
+    shInputs.forEach(function(inp) {
+      shSum += parseMark(inp.value, parseFloat(inp.dataset.max || '1') || 0);
+    });
+    shSum = Math.round(shSum * 100) / 100;
+    var shPct = shMax > 0 ? Math.min(100, Math.round((shSum / shMax) * 100)) : 0;
+    var sumEl = document.getElementById('pl-sum-' + sheetId + '-' + lid);
+    var pctEl = document.getElementById('pl-pct-' + sheetId + '-' + lid);
+    if (sumEl) sumEl.textContent = fmtNum(shSum);
+    if (pctEl) {
+      pctEl.textContent = shPct + '%';
+      pctEl.style.background = pctBg(shPct);
+    }
+
+    // 2. Recalc overall sum & % for this student across all visible sheets
+    var allRowInputs = tbl.querySelectorAll('input.pl-cell-inp[data-lid="' + lid + '"]');
+    var ovSum = 0;
+    allRowInputs.forEach(function(inp) {
+      ovSum += parseMark(inp.value, parseFloat(inp.dataset.max || '1') || 0);
+    });
+    ovSum = Math.round(ovSum * 100) / 100;
+    var grandMax = parseFloat(tbl.dataset.grandMax || '0') || 0;
+    var ovPct = grandMax > 0 ? Math.min(100, Math.round((ovSum / grandMax) * 100)) : 0;
+    var ovSumEl = document.getElementById('pl-ov-sum-' + lid);
+    var ovPctEl = document.getElementById('pl-ov-pct-' + lid);
+    if (ovSumEl) ovSumEl.textContent = fmtNum(ovSum);
+    if (ovPctEl) {
+      ovPctEl.textContent = ovPct + '%';
+      ovPctEl.style.background = pctBg(ovPct);
+    }
+
+    // 3. Recalc sheet average % across all rows
+    if (shAvgEl) {
+      var pctSpans = tbl.querySelectorAll('[id^="pl-pct-' + sheetId + '-"]');
+      if (pctSpans.length > 0) {
+        var totalP = 0;
+        pctSpans.forEach(function(sp) {
+          totalP += parseFloat((sp.textContent || '0').replace('%', '')) || 0;
+        });
+        var avgP = Math.round((totalP / pctSpans.length) * 10) / 10;
+        shAvgEl.textContent = avgP + '%';
+      }
+    }
+  }
+
+  tbl.addEventListener('input', function(e) {
+    var el = e.target;
+    if (!el || !el.classList.contains('pl-cell-inp')) return;
+    recalcPlusnik(el.dataset.sheet, el.dataset.lid);
+  });
+  tbl.addEventListener('change', function(e) {
+    var el = e.target;
+    if (!el || !el.classList.contains('pl-cell-inp')) return;
+    recalcPlusnik(el.dataset.sheet, el.dataset.lid);
+  });
   tbl.addEventListener('keydown', function(e) {
     var el = e.target;
     if (!el || !el.classList.contains('pl-cell-inp')) return;
@@ -280,10 +373,14 @@
     else if (e.key === 'ArrowRight' && el.selectionEnd === el.value.length) { nc = c + 1; }
     else if (e.key === 'ArrowLeft' && el.selectionStart === 0) { nc = c - 1; }
     else { return; }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      recalcPlusnik(el.dataset.sheet, el.dataset.lid);
+      el.dispatchEvent(new Event('change', {bubbles: true}));
+    }
     var nxt = tbl.querySelector('input.pl-cell-inp[data-row="' + nr + '"][data-col="' + nc + '"]');
     if (nxt) {
       e.preventDefault();
-      if (e.key === 'Enter') { el.dispatchEvent(new Event('change', {bubbles: true})); }
       nxt.focus();
       nxt.select();
     }

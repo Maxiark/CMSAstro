@@ -268,5 +268,82 @@ class Wave17Tests(unittest.TestCase):
         self.assertIn("SYSTEM_ADMIN", admin_roles)
 
 
+
+    def test_06_wave17_fix1_groups_popover_plusnik_recalc_and_quick_checkin(self) -> None:
+        """Verify Wave 17 Fix 1: compact group ⇄ popover, instant Plusnik client+server recalc, and quick Day-1 check-in."""
+        ev_id = self._create_camp("Сборы Fix1")
+        _, gid1 = self._seed_student("fix1_st1", "Тихонова Ксения Андреевна", grade=9)
+        self.client.post(f"/admin/camps/{ev_id}/groups/save", data={"name": "Группа 1"}, follow_redirects=False)
+        self.client.post(f"/admin/camps/{ev_id}/groups/save", data={"name": "Группа 2"}, follow_redirects=False)
+        asyncio.run(self.store.add_camp_application(ev_id, gid1))
+        apps = asyncio.run(self.store.list_camp_applications(ev_id, pii_cipher=self.cipher))
+        s1_lid = apps[0]["local_id"]
+        asyncio.run(self.store.set_camp_sheet_cell(ev_id, s1_lid, "study_group", "Группа 1"))
+        self.client.post(
+            f"/admin/camps/{ev_id}/plusnik/create-sheet",
+            data={"title": "Небмех", "group_name": "Группа 1", "problems_count": "4", "default_max": "1"},
+            follow_redirects=False,
+        )
+
+        # 1. Study groups card uses compact ⇄ popover instead of wide <select> next to student name
+        r_grp = self.client.get(f"/admin/camps/{ev_id}?tab=groups")
+        self.assertEqual(r_grp.status_code, 200)
+        self.assertIn("Тихонова Ксения Андреевна", r_grp.text)
+        self.assertIn('title="Перевести в другую группу">⇄</summary>', r_grp.text)
+        self.assertNotIn('title="Мгновенный перевод в другую группу"', r_grp.text)
+
+        # 2. Plusnik inputs carry data-sheet, data-lid, data-max, group_filter and instant recalcPlusnik JS
+        r_gr = self.client.get(f"/admin/camps/{ev_id}?tab=grades&group_filter=Группа+1")
+        self.assertEqual(r_gr.status_code, 200)
+        self.assertIn("function recalcPlusnik(", r_gr.text)
+        self.assertIn("data-grand-max=", r_gr.text)
+        self.assertIn("data-sheet-max=", r_gr.text)
+        self.assertIn('"group_filter": "Группа 1"', r_gr.text)
+
+        # /plusnik/mark accepts group_filter and returns OOB totals
+        plusnik = asyncio.run(self.store.get_camp_plusnik(ev_id))
+        sh_id = plusnik["sheets"][0]["sheet_id"]
+        r_mk = self.client.post(
+            f"/admin/camps/{ev_id}/plusnik/mark",
+            data={
+                "sheet_id": sh_id,
+                "local_id": s1_lid,
+                "problem": "1",
+                "mark": "+",
+                "group_filter": "Группа 1",
+            },
+        )
+        self.assertEqual(r_mk.status_code, 200)
+        self.assertIn(f'id="pl-sum-{sh_id}-{s1_lid}"', r_mk.text)
+        self.assertIn(f'id="pl-ov-sum-{s1_lid}"', r_mk.text)
+
+        # 3. Headcount has quick Day-1 checkbox and /headcount/quick-checkin toggles presence + meal forecast
+        r_hc = self.client.get(f"/admin/camps/{ev_id}?tab=headcount")
+        self.assertEqual(r_hc.status_code, 200)
+        self.assertIn("hc-quick-cb", r_hc.text)
+        self.assertIn("toggleQuickCheckin(", r_hc.text)
+
+        r_q1 = self.client.post(
+            f"/admin/camps/{ev_id}/headcount/quick-checkin",
+            data={"local_id": s1_lid, "present": "1"},
+        )
+        self.assertEqual(r_q1.status_code, 200)
+        j1 = r_q1.json()
+        self.assertTrue(j1["ok"])
+        self.assertTrue(j1["present"])
+        self.assertTrue(all(j1["day_presence"].values()))
+        self.assertGreaterEqual(j1["forecast"][0]["total_breakfast"], 1)
+
+        r_q0 = self.client.post(
+            f"/admin/camps/{ev_id}/headcount/quick-checkin",
+            data={"local_id": s1_lid, "present": "0"},
+        )
+        self.assertEqual(r_q0.status_code, 200)
+        j0 = r_q0.json()
+        self.assertTrue(j0["ok"])
+        self.assertFalse(j0["present"])
+        self.assertFalse(any(j0["day_presence"].values()))
+
+
 if __name__ == "__main__":
     unittest.main()

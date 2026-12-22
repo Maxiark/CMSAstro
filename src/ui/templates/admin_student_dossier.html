@@ -12,7 +12,7 @@
       <div style="font-size:13px;color:var(--muted);margin-top:4px;">
         {{ dossier.grade or "—" }} класс · {{ dossier.region or "Регион не указан" }}
         {% if dossier.login %} · Логин: <code>{{ dossier.login }}</code>{% endif %}
-        · <span class="badge {% if dossier.status == 'ACTIVE' %}b-ok{% else %}b-muted{% endif %}">{{ dossier.status }}</span>
+        · <span class="badge {% if dossier.status == 'ACTIVE' %}b-ok{% else %}b-muted{% endif %}">{{ dossier.status }}</span>{% if dossier.pii.get('_updated_at') %} · <span class="muted">Данные обновлены: <strong>{{ dossier.pii.get('_updated_at') }}</strong></span>{% endif %}
       </div>
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;">

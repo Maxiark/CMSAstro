@@ -60,13 +60,22 @@
       </thead>
       <tbody>
         {% for s in hc.students %}
+        {% set arrived_day1 = (hc.days and s.day_presence.get(hc.days[0], False)) %}
         <tr>
           <td>
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
-              <div>
-                <strong>{{ s.full_name }}</strong>
-                {% if s.grade %}<span class="muted" style="font-size:11px;">({{ s.grade }})</span>{% endif %}
-                {% if s.dietary %}<div style="font-size:11px;color:#b45309;">🍽 {{ s.dietary }}</div>{% endif %}
+              <div style="display:flex;align-items:flex-start;gap:7px;">
+                <input type="checkbox"
+                       class="hc-quick-cb"
+                       {% if arrived_day1 %}checked{% endif %}
+                       onchange="toggleQuickCheckin(this, '{{ event.event_id }}', '{{ s.local_id }}')"
+                       title="Быстрая отметка: заехал в 1-й день (с автобусом)"
+                       style="width:16px;height:16px;margin-top:2px;accent-color:#16a34a;cursor:pointer;flex-shrink:0;">
+                <div>
+                  <strong>{{ s.full_name }}</strong>
+                  {% if s.grade %}<span class="muted" style="font-size:11px;">({{ s.grade }})</span>{% endif %}
+                  {% if s.dietary %}<div style="font-size:11px;color:#b45309;">Питание: {{ s.dietary }}</div>{% endif %}
+                </div>
               </div>
               <div style="display:flex;gap:4px;">
                 <button type="button" class="btn btn-outline btn-sm" style="padding:2px 6px;font-size:11px;color:#b91c1c;"
@@ -80,7 +89,7 @@
             {% set is_p = s.day_presence.get(d, False) %}
             {% set meta = s.day_meta.get(d, '') %}
             <td style="text-align:center;padding:3px;" title="{{ d }}{% if meta %}: {{ meta }}{% else %}: {% if is_p %}на базе{% else %}отсутствует{% endif %}{% endif %}">
-              <span style="display:inline-flex;align-items:center;justify-content:center;width:28px;height:26px;border-radius:6px;font-weight:800;font-size:12px;background:{% if is_p %}#22c55e{% else %}#fca5a5{% endif %};color:{% if is_p %}#fff{% else %}#7f1d1d{% endif %};">
+              <span id="hc-st-{{ s.local_id }}-{{ d }}" style="display:inline-flex;align-items:center;justify-content:center;width:28px;height:26px;border-radius:6px;font-weight:800;font-size:12px;background:{% if is_p %}#22c55e{% else %}#fca5a5{% endif %};color:{% if is_p %}#fff{% else %}#7f1d1d{% endif %};">
                 {% if is_p %}✓{% else %}×{% endif %}{% if meta %}<sup style="font-size:8px;">•</sup>{% endif %}
               </span>
             </td>
@@ -301,5 +310,35 @@ function postStaffToggle(btn, eventId, person, day, nextPresent, eventType, meal
       btn.style.color = isNow ? '#fff' : '#7f1d1d';
       btn.innerHTML = (isNow ? '✓' : '×') + (eventType ? '<sup style="font-size:8px;">•</sup>' : '');
     });
+}
+
+function toggleQuickCheckin(cb, eventId, localId) {
+  var fd = new FormData();
+  fd.append('local_id', localId);
+  fd.append('present', cb.checked ? '1' : '0');
+  cb.disabled = true;
+  fetch('/admin/camps/' + eventId + '/headcount/quick-checkin', { method: 'POST', body: fd })
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+      if (!data || !data.ok) return;
+      var dp = data.day_presence || {};
+      Object.keys(dp).forEach(function(d) {
+        var sp = document.getElementById('hc-st-' + localId + '-' + d);
+        if (!sp) return;
+        var isP = !!dp[d];
+        sp.style.background = isP ? '#22c55e' : '#fca5a5';
+        sp.style.color = isP ? '#fff' : '#7f1d1d';
+        sp.textContent = isP ? '✓' : '×';
+      });
+      (data.forecast || []).forEach(function(fc) {
+        var b = document.getElementById('hc-meal-b-' + fc.date);
+        var l = document.getElementById('hc-meal-l-' + fc.date);
+        var d = document.getElementById('hc-meal-d-' + fc.date);
+        if (b) b.textContent = fc.total_breakfast;
+        if (l) l.textContent = fc.total_lunch;
+        if (d) d.textContent = fc.total_dinner;
+      });
+    })
+    .finally(function() { cb.disabled = false; });
 }
 </script>

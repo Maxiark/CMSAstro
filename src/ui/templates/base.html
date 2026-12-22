@@ -71,8 +71,8 @@
     /* Unified workspace layout with collapsible left sidebar (centralized across all pages) */
     .ws-shell { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 16px; align-items: start; }
     .ws-shell--3col { display: grid; grid-template-columns: 240px minmax(0, 1fr) 285px; gap: 16px; align-items: start; }
-    .ws-shell.is-collapsed { grid-template-columns: 52px minmax(0, 1fr); }
-    .ws-shell--3col.is-collapsed { grid-template-columns: 52px minmax(0, 1fr) 285px; }
+    .ws-shell.is-collapsed { grid-template-columns: 98px minmax(0, 1fr); }
+    .ws-shell--3col.is-collapsed { grid-template-columns: 98px minmax(0, 1fr) 285px; }
     .ws-main { min-width: 0; display: flex; flex-direction: column; gap: 14px; }
     .ws-sidebar {
       background: var(--card);
@@ -320,25 +320,34 @@
     <a class="nav-brand" href="/">{{ site.site_title }}</a>
     <div class="nav-links">
       {% if human %}
-        <a class="nav-link {% if active_nav == 'me' %}is-active{% endif %}" href="/me">Личный кабинет</a>
         {% if has_staff_events %}
           <a class="nav-link {% if active_nav == 'staff_events' %}is-active{% endif %}" href="/staff/events">Мои мероприятия (штаб)</a>
         {% endif %}
         {% if is_admin or is_support %}
-          <a class="nav-link {% if active_nav == 'admin' %}is-active{% endif %}" href="/admin">Управление</a>
+          <a class="nav-link {% if active_nav == 'admin' %}is-active{% endif %}" href="/admin">Мероприятия</a>
         {% endif %}
         {% if is_admin %}
           <a class="nav-link {% if active_nav == 'admin_users' %}is-active{% endif %}" href="/admin/users">Контингент</a>
           <a class="nav-link {% if active_nav == 'admin_settings' %}is-active{% endif %}" href="/admin/settings">Настройки</a>
         {% endif %}
-        <a class="nav-link {% if active_nav == 'help' %}is-active{% endif %}" href="/help">Справка</a>
         {% for app in visible_nav_apps %}
           <a class="nav-link nav-link--ext" href="{{ app.url }}" {% if app.open_in_new_tab %}target="_blank" rel="noopener"{% endif %}>{{ app.title }} ↗</a>
         {% endfor %}
-        <span class="badge b-muted">{{ human_role_label }}</span>
-        <form method="post" action="/logout" style="margin:0">
-          <button type="submit" class="btn btn--sm">Выйти</button>
-        </form>
+        <details data-popover="1" style="position:relative;">
+          <summary class="btn btn--sm btn-outline" style="list-style:none;cursor:pointer;display:flex;align-items:center;gap:6px;">
+            <strong>{{ human_display_name or human.login }}</strong>
+            <span class="badge b-muted" style="font-size:10.5px;">{{ human_role_label }}</span>
+            <span style="font-size:10px;opacity:0.7;">▾</span>
+          </summary>
+          <div style="position:absolute;right:0;top:115%;z-index:60;min-width:200px;background:#fff;border:1px solid #cbd5e1;border-radius:10px;padding:6px;box-shadow:0 12px 28px rgba(15,23,42,.15);display:flex;flex-direction:column;gap:3px;">
+            <a class="ws-sidebar-item {% if active_nav == 'me' %}is-active{% endif %}" href="/me">Личный кабинет</a>
+            <a class="ws-sidebar-item {% if active_nav == 'help' %}is-active{% endif %}" href="/help">Справка</a>
+            <div class="ws-sidebar-sep" style="margin:4px 0;"></div>
+            <form method="post" action="/logout" style="margin:0;">
+              <button type="submit" class="ws-sidebar-item" style="width:100%;border:none;background:none;color:#b91c1c;text-align:left;font-family:inherit;">Выйти</button>
+            </form>
+          </div>
+        </details>
       {% else %}
         <a class="nav-link {% if active_nav == 'login' %}is-active{% endif %}" href="/login">Вход</a>
         {% if site.registration_mode != 'closed' %}

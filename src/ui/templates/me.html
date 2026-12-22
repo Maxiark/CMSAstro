@@ -1,6 +1,10 @@
 {% extends "base.html" %}
 {% block title %}Личный кабинет — {{ site.site_title }}{% endblock %}
 {% block content %}
+{% if msg %}
+  <div class="alert-ok">{{ msg }}</div>
+{% endif %}
+
 {% if site.deadlines %}
 <div class="card">
   <h2>Ближайшие дедлайны</h2>
@@ -37,14 +41,92 @@
 {% endif %}
 
 <div class="card">
-  <h2>Мой профиль</h2>
-  <p style="margin:0 0 8px;font-size:13.5px;"><strong>Статус:</strong> <span class="badge b-core">{{ profile.role }}</span></p>
-  <p style="margin:0 0 10px;font-size:13.5px;"><strong>Класс:</strong> {{ profile.grade or "не указан" }} · <strong>Регион:</strong> {{ profile.region or "не указан" }}</p>
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+    <h2 style="margin:0;">Мой профиль</h2>
+    {% if my_pii and my_pii.get('_updated_at') %}
+      <span class="muted" style="font-size:12px;">Данные обновлены: <strong>{{ my_pii.get('_updated_at') }}</strong></span>
+    {% endif %}
+  </div>
+  <p style="margin:0 0 8px;font-size:13.5px;">
+    <strong>Статус:</strong> <span class="badge b-core">{{ profile.role }}</span>
+    {% if my_pii and my_pii.full_name %} · <strong>{{ my_pii.full_name }}</strong>{% endif %}
+  </p>
+  <p style="margin:0 0 10px;font-size:13.5px;">
+    <strong>Класс:</strong> {{ profile.grade or "не указан" }} ·
+    <strong>Регион:</strong> {{ profile.region or "не указан" }}
+    {% if my_pii and my_pii.school %} · <strong>Школа:</strong> {{ my_pii.school }}{% endif %}
+  </p>
+  {% if my_pii %}
+    <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:var(--muted);margin-bottom:10px;">
+      {% if my_pii.phone %}<span>Телефон: <strong style="color:var(--ink);">{{ my_pii.phone }}</strong></span>{% endif %}
+      {% if my_pii.email %}<span>Email: <strong style="color:var(--ink);">{{ my_pii.email }}</strong></span>{% endif %}
+      {% if my_pii.telegram %}<span>Telegram: <strong style="color:var(--ink);">{{ my_pii.telegram }}</strong></span>{% endif %}
+      {% if my_pii.parent_phone %}<span>Тел. родителя: <strong style="color:var(--ink);">{{ my_pii.parent_phone }}</strong></span>{% endif %}
+    </div>
+  {% endif %}
+
+  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+    {% if human.subject_gid %}
+      <button type="button" class="btn btn--sm btn-outline" onclick="var f=document.getElementById('me-edit-profile-box');f.style.display=(f.style.display==='none'?'block':'none');">
+        Редактировать личные данные
+      </button>
+      <button type="button" class="btn btn--sm" hx-post="/me/parent-invite" hx-target="#parent-invite-box">
+        Пригласить родителя (ссылка на 24ч)
+      </button>
+    {% endif %}
+  </div>
+  <div id="parent-invite-box" style="margin-top:8px;font-size:12.5px;color:var(--core);"></div>
+
   {% if human.subject_gid %}
-    <button type="button" class="btn btn--sm" hx-post="/me/parent-invite" hx-target="#parent-invite-box">
-      Пригласить родителя (ссылка на 24ч)
-    </button>
-    <div id="parent-invite-box" style="margin-top:8px;font-size:12.5px;color:var(--core);"></div>
+  <div id="me-edit-profile-box" style="display:none;margin-top:14px;padding-top:14px;border-top:1px solid var(--border);">
+    <form method="post" action="/me/profile" style="display:flex;flex-direction:column;gap:10px;max-width:740px;">
+      <div class="grid-2">
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+          ФИО
+          <input type="text" name="full_name" value="{{ my_pii.full_name or '' }}">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+          Дата рождения
+          <input type="text" name="birth_date" value="{{ my_pii.birth_date or '' }}" placeholder="ДД.ММ.ГГГГ">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+          Класс
+          <input type="number" name="grade" min="1" max="12" value="{{ profile.grade or '' }}">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+          Регион
+          <input type="text" name="region" value="{{ profile.region or '' }}">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+          Школа
+          <input type="text" name="school" value="{{ my_pii.school or '' }}">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+          Телефон
+          <input type="text" name="phone" value="{{ my_pii.phone or '' }}">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+          Email
+          <input type="email" name="email" value="{{ my_pii.email or '' }}">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+          Telegram
+          <input type="text" name="telegram" value="{{ my_pii.telegram or '' }}" placeholder="@username">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+          ФИО родителя
+          <input type="text" name="parent_name" value="{{ my_pii.parent_name or '' }}">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+          Телефон родителя
+          <input type="text" name="parent_phone" value="{{ my_pii.parent_phone or '' }}">
+        </label>
+      </div>
+      <div>
+        <button type="submit" class="btn btn--primary btn--sm">Сохранить изменения</button>
+      </div>
+    </form>
+  </div>
   {% endif %}
 </div>
 

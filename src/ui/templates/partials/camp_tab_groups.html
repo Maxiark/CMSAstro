@@ -41,7 +41,7 @@
   </form>
   {% endif %}
 
-  <div style="display:grid;grid-template-columns:repeat(auto-fill, minmax(230px, 1fr));gap:10px;margin-bottom:16px;">
+  <div style="display:grid;grid-template-columns:repeat(auto-fill, minmax(260px, 1fr));gap:10px;margin-bottom:16px;">
     {% for g in study_groups %}
       {% set members = groups_roster.get(g.name, []) %}
       <div style="border:1px solid #e2e8f0;border-radius:10px;padding:10px;background:#fff;">
@@ -63,26 +63,35 @@
         {% if members %}
           <div style="display:flex;flex-direction:column;gap:4px;">
             {% for a in members %}
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 6px;background:#f8fafc;border-radius:6px;font-size:12.5px;">
-                <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 7px;background:#f8fafc;border-radius:6px;font-size:12.5px;">
+                <span style="flex:1;min-width:0;line-height:1.25;">
                   <b>{{ a.full_name or a.display_label or a.login }}</b>
                   {% if a.grade %}<span class="muted">({{ a.grade }})</span>{% endif %}
                   {% if score_metric and a.metric_score is not none %}<span class="badge b-info" style="font-size:10px;">{{ a.metric_score }}</span>{% endif %}
                 </span>
                 {% if can_edit_groups %}
-                <select name="group_name"
-                        hx-post="/admin/camps/{{ event.event_id }}/groups/assign"
-                        hx-vals='{"local_id": "{{ a.local_id }}", "grade_filter": "{{ grade_filter }}", "sort_by": "{{ sort_by }}"}'
-                        hx-target="#camp-groups-board"
-                        hx-swap="outerHTML"
-                        hx-trigger="change"
-                        style="width:auto;max-width:110px;padding:2px 4px;font-size:11px;"
-                        title="Мгновенный перевод в другую группу">
-                  <option value="">Без группы</option>
-                  {% for gn in group_names %}
-                    <option value="{{ gn }}" {% if a.study_group == gn %}selected{% endif %}>{{ gn }}</option>
-                  {% endfor %}
-                </select>
+                <details data-popover="1" style="position:relative;flex-shrink:0;">
+                  <summary class="btn btn-outline btn-sm" style="list-style:none;cursor:pointer;padding:1px 6px;font-size:11px;line-height:1.2;" title="Перевести в другую группу">⇄</summary>
+                  <div style="position:absolute;right:0;top:110%;z-index:30;min-width:170px;background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:6px;box-shadow:0 10px 25px rgba(15,23,42,.14);display:flex;flex-direction:column;gap:3px;">
+                    <div class="muted" style="font-size:10.5px;padding:2px 4px;">Перевести в группу:</div>
+                    {% for gn in group_names %}
+                      {% if gn != g.name %}
+                      <button type="button" class="btn btn-outline btn-sm"
+                              style="text-align:left;justify-content:flex-start;padding:4px 8px;font-size:12px;"
+                              hx-post="/admin/camps/{{ event.event_id }}/groups/assign"
+                              hx-vals='{"local_id": "{{ a.local_id }}", "group_name": "{{ gn }}", "grade_filter": "{{ grade_filter }}", "sort_by": "{{ sort_by }}"}'
+                              hx-target="#camp-groups-board"
+                              hx-swap="outerHTML">{{ gn }}</button>
+                      {% endif %}
+                    {% endfor %}
+                    <button type="button" class="btn btn-outline btn-sm"
+                            style="text-align:left;justify-content:flex-start;padding:4px 8px;font-size:12px;color:#b91c1c;"
+                            hx-post="/admin/camps/{{ event.event_id }}/groups/assign"
+                            hx-vals='{"local_id": "{{ a.local_id }}", "group_name": "", "grade_filter": "{{ grade_filter }}", "sort_by": "{{ sort_by }}"}'
+                            hx-target="#camp-groups-board"
+                            hx-swap="outerHTML">Убрать из группы</button>
+                  </div>
+                </details>
                 {% endif %}
               </div>
             {% endfor %}
@@ -124,33 +133,13 @@
     <table>
       <thead>
         <tr>
-          <th>
-            <a href="{{ base_qs }}&sort_by={% if sort_by == 'name' %}name_desc{% else %}name{% endif %}" style="color:inherit;text-decoration:none;">
-              Участник {% if sort_by == 'name' %}↑{% elif sort_by == 'name_desc' %}↓{% else %}⇅{% endif %}
-            </a>
-          </th>
-          <th>
-            <a href="{{ base_qs }}&sort_by={% if sort_by == 'grade' %}grade_desc{% else %}grade{% endif %}" style="color:inherit;text-decoration:none;">
-              Класс {% if sort_by == 'grade' %}↑{% elif sort_by == 'grade_desc' %}↓{% else %}⇅{% endif %}
-            </a>
-          </th>
-          <th>
-            <a href="{{ base_qs }}&sort_by={% if sort_by == 'region' %}region_desc{% else %}region{% endif %}" style="color:inherit;text-decoration:none;">
-              Регион {% if sort_by == 'region' %}↑{% elif sort_by == 'region_desc' %}↓{% else %}⇅{% endif %}
-            </a>
-          </th>
+          <th>Участник</th>
+          <th>Класс</th>
+          <th>Регион</th>
           {% if score_metric %}
-          <th>
-            <a href="{{ base_qs }}&sort_by={% if sort_by == 'score_desc' %}score_asc{% else %}score_desc{% endif %}" style="color:inherit;text-decoration:none;">
-              Балл {% if sort_by == 'score_desc' %}↓{% elif sort_by == 'score_asc' %}↑{% else %}⇅{% endif %}
-            </a>
-          </th>
+          <th>Балл</th>
           {% endif %}
-          <th>
-            <a href="{{ base_qs }}&sort_by=group" style="color:inherit;text-decoration:none;">
-              Учебная группа ⇅
-            </a>
-          </th>
+          <th>Учебная группа</th>
         </tr>
       </thead>
       <tbody>

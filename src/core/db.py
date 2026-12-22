@@ -23,6 +23,7 @@ DEFAULT_SITE_SETTINGS: dict[str, Any] = {
     "announcement_banner": "",
     "nav_apps": [],
     "deadlines": [],
+    "module_names": {},
 }
 
 
@@ -647,6 +648,8 @@ class HumanPrincipal:
     subject_gid: UUID | None
     global_roles: frozenset[str] = frozenset()
     session_id: UUID | None = None
+    login: str = ""
+
 
 
 
@@ -1098,6 +1101,12 @@ class CoreStore(Protocol):
     ) -> dict[str, Any]:
         """Set a participant's score on a specific task, recompute total, and sync total to core.facts."""
 
+    async def get_event_config(self, event_id: UUID) -> dict[str, Any]:
+        """Return raw JSON config dict for an event (core primitive for decoupled modules)."""
+
+    async def save_event_config(self, event_id: UUID, cfg: dict[str, Any]) -> None:
+        """Persist raw JSON config dict for an event (core primitive for decoupled modules)."""
+
     async def get_camp_timetable(self, event_id: UUID) -> dict[str, Any]:
         """Return template-driven matrix timetable (days -> rows -> group cells) for a camp."""
 
@@ -1424,7 +1433,7 @@ class PostgresCoreStore:
                 expires_at,
             )
             principal = HumanPrincipal(
-                user_id=row["user_id"], role=row["role"], subject_gid=row["subject_gid"]
+                user_id=row["user_id"], role=row["role"], subject_gid=row["subject_gid"], login=login
             )
             return principal, session_id, expires_at
 
@@ -1432,7 +1441,7 @@ class PostgresCoreStore:
         """Fetch active human principal for an HttpOnly session cookie."""
         async with self._pool.acquire() as conn:
             row = await conn.fetchrow(
-                "SELECT u.user_id, u.role, u.subject_gid FROM core.sessions s "
+                "SELECT u.user_id, u.login, u.role, u.subject_gid FROM core.sessions s "
                 "JOIN core.users u ON u.user_id = s.user_id "
                 "WHERE s.session_id = $1 AND s.revoked_at IS NULL AND s.expires_at > NOW() AND u.is_active = TRUE",
                 session_id,
@@ -1452,6 +1461,7 @@ class PostgresCoreStore:
                 subject_gid=row["subject_gid"],
                 global_roles=g_roles,
                 session_id=session_id,
+                login=row["login"],
             )
 
     async def authenticate_module(self, module_id: str, api_key: str) -> ModulePrincipal | None:
@@ -3298,6 +3308,16 @@ class PostgresCoreStore:
             event_id,
             json.dumps(cfg, ensure_ascii=False),
         )
+
+    async def get_event_config(self, event_id: UUID) -> dict[str, Any]:
+        """Return raw JSON config dict for an event from Postgres core.events."""
+        async with self._pool.acquire() as conn:
+            return await self._get_event_cfg_pg(conn, event_id)
+
+    async def save_event_config(self, event_id: UUID, cfg: dict[str, Any]) -> None:
+        """Persist raw JSON config dict for an event in Postgres core.events."""
+        async with self._pool.acquire() as conn:
+            await self._save_event_cfg_pg(conn, event_id, cfg)
 
     async def get_camp_schedule(self, event_id: UUID) -> list[dict[str, Any]]:
         """Return day-by-day camp lesson schedule slots sorted by day, time, and group."""
@@ -5152,6 +5172,7 @@ class InMemoryCoreStore:
             subject_gid=user.get("subject_gid"),
             global_roles=g_roles,
             session_id=sid,
+            login=user.get("login", login),
         )
         self.sessions[sid] = (principal, exp)
         return principal, sid, exp
@@ -5874,6 +5895,7 @@ class InMemoryCoreStore:
                     role=u["role"],
                     subject_gid=u.get("subject_gid"),
                     global_roles=g_roles,
+                    login=u.get("login", ""),
                 )
                 return self._inmem_blind_introspect(principal, event_id)
         return {"active": False, "local_id": None, "global_roles": [], "event_roles": []}
@@ -6643,7 +6665,7 @@ class InMemoryCoreStore:
         login = next((l for l, u in self.users.items() if u.get("subject_gid") == gid), "")
         pii: dict[str, Any] = {
             k: str(subj.get(k) or "").strip()
-            for k in ("full_name", "birth_date", "school", "phone", "email", "telegram", "parent_name", "parent_phone", "notes")
+            for k in ("full_name", "birth_date", "school", "phone", "email", "telegram", "parent_name", "parent_phone", "notes", "_updated_at")
             if subj.get(k)
         }
         linked_parents: list[dict[str, Any]] = []
@@ -6862,6 +6884,19 @@ class InMemoryCoreStore:
                 created_by=actor,
             )
         return {"total": total, "metric_key": metric_key}
+
+    async def get_event_config(self, event_id: UUID) -> dict[str, Any]:
+        """Return raw JSON config dict for an event from in-memory store."""
+        ev = self.events.get(event_id)
+        if not ev:
+            return {}
+        return dict(ev.get("config_json") or {})
+
+    async def save_event_config(self, event_id: UUID, cfg: dict[str, Any]) -> None:
+        """Persist raw JSON config dict for an event in in-memory store."""
+        ev = self.events.get(event_id)
+        if ev is not None:
+            ev["config_json"] = dict(cfg)
 
     async def get_camp_timetable(self, event_id: UUID) -> dict[str, Any]:
         """Return template-driven matrix timetable from in-memory config_json."""

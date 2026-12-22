@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Управление — {{ site.site_title }}{% endblock %}
+{% block title %}Мероприятия — {{ site.site_title }}{% endblock %}
 {% block content %}
 {% set sidebar_shell_id = 'admin-ws' %}
 {% set sidebar_aria_label = 'Модули и мероприятия' %}
@@ -10,7 +10,7 @@
   {% for aev in sm.active_events[:10] %}
     {% set _ = ch_list.append({'label': aev.title, 'href': aev.manage_url, 'active': false}) %}
   {% endfor %}
-  {% set _ = mod_items.append({'label': sm.label, 'href': '/admin?module=' ~ sm.module_id ~ '&show=' ~ show_tab, 'active': selected_module == sm.module_id, 'badge': sm.active_events|length, 'children': ch_list, 'open': selected_module == sm.module_id}) %}
+  {% set _ = mod_items.append({'label': sm.label, 'href': '/admin?module=' ~ sm.module_id ~ '&show=' ~ show_tab, 'active': selected_module == sm.module_id, 'badge': sm.active_events|length, 'children': ch_list, 'open': true}) %}
 {% endfor %}
 {% set sidebar_sections = [
   {'title': '', 'items': [{'label': 'Обзор мероприятий', 'href': '/admin?show=' ~ show_tab, 'active': not selected_module, 'badge': active_count}]},
@@ -23,35 +23,24 @@
     <div class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
         <h2 style="margin:0;">{{ selected_module_label }}</h2>
-        <div style="display:flex;gap:6px;align-items:center;">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
           <a class="btn btn--sm {% if show_tab == 'active' %}btn--primary{% endif %}" href="/admin?{% if selected_module %}module={{ selected_module }}&{% endif %}show=active">
             Активные ({{ active_count }})
           </a>
           <a class="btn btn--sm {% if show_tab == 'archived' %}btn--primary{% endif %}" href="/admin?{% if selected_module %}module={{ selected_module }}&{% endif %}show=archived">
             Архив ({{ archived_count }})
           </a>
+          {% if is_admin and modules %}
+            <button type="button" class="btn btn--primary" onclick="document.getElementById('createEventModal').showModal()" style="font-weight:700;">
+              + Новое мероприятие
+            </button>
+          {% endif %}
         </div>
       </div>
 
-      {% if is_admin and modules and show_tab != 'archived' %}
-        <form method="post" action="/admin/events/create" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;align-items:center;padding:10px;background:var(--soft);border:1px solid var(--border);border-radius:10px;">
-          <select name="module_ref" required>
-            {% for m in modules %}
-              <option value="{{ m.module_id }}|{{ m.version }}" {% if selected_module == m.module_id %}selected{% endif %}>{{ m.ui_name or m.display_name }}</option>
-            {% endfor %}
-          </select>
-          <input type="text" name="title" placeholder="Название (напр. Зимние сборы или Работа №3)" required style="min-width:210px;flex:1;">
-          <label style="font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:4px;">
-            С <input type="date" name="start_date" style="padding:6px 8px;font-size:12.5px;">
-          </label>
-          <label style="font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:4px;">
-            По <input type="date" name="end_date" style="padding:6px 8px;font-size:12.5px;">
-          </label>
-          <button type="submit" class="btn btn--primary">Создать</button>
-        </form>
-      {% elif is_admin and not modules %}
+      {% if is_admin and not modules %}
         <div class="alert-err">
-          Нет зарегистрированных модулей. Откройте <a href="/admin/settings#modules-section">Настройки → Расширенные настройки</a> и нажмите «Зарегистрировать встроенные модули».
+          Нет зарегистрированных модулей. Откройте <a href="/admin/settings?tab=modules">Настройки → Расширенные настройки</a> и нажмите «Зарегистрировать встроенные модули».
         </div>
       {% endif %}
 
@@ -78,7 +67,7 @@
             {% for ev in upcoming_events %}
               {% include "partials/event_row.html" %}
             {% else %}
-              <tr><td colspan="3" style="color:var(--muted);">Ближайших мероприятий пока нет. Создайте первое выше.</td></tr>
+              <tr><td colspan="3" style="color:var(--muted);">Ближайших мероприятий пока нет. Нажмите «+ Новое мероприятие» справа.</td></tr>
             {% endfor %}
           </tbody>
         </table>
@@ -98,6 +87,41 @@
         {% endif %}
       {% endif %}
     </div>
+
+    {% if is_admin %}
+    <div class="card" id="deadlines-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <h2 style="margin:0;">Дедлайны (показываются ученикам в личном кабинете)</h2>
+      </div>
+      <form method="post" action="/admin/settings/deadlines/add" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+        <input type="hidden" name="next_url" value="/admin#deadlines-card">
+        <input type="text" name="due_date" placeholder="Дата (напр. 20.12.2026)" required style="width:165px;">
+        <input type="text" name="title" placeholder="Событие (напр. Сдать документы на сборы)" required style="min-width:220px;flex:1;">
+        <input type="text" name="url" placeholder="Ссылка (опционально, /me)" style="width:180px;">
+        <button type="submit" class="btn btn--primary btn--sm">+ Добавить дедлайн</button>
+      </form>
+      <table>
+        <thead><tr><th>Срок</th><th>Событие</th><th>Ссылка</th><th>Действия</th></tr></thead>
+        <tbody>
+          {% for d in site.deadlines %}
+            <tr>
+              <td><span class="badge b-warn">{{ d.due_date }}</span></td>
+              <td><strong>{{ d.title }}</strong></td>
+              <td><code>{{ d.url or "—" }}</code></td>
+              <td>
+                <form method="post" action="/admin/settings/deadlines/{{ loop.index0 }}/delete" style="margin:0;">
+                  <input type="hidden" name="next_url" value="/admin#deadlines-card">
+                  <button type="submit" class="btn btn--sm btn--danger">Удалить</button>
+                </form>
+              </td>
+            </tr>
+          {% else %}
+            <tr><td colspan="4" style="color:var(--muted);">Дедлайны не заданы.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
   </section>
 
   <aside class="ws-right-col card" style="padding:14px;">
@@ -149,4 +173,41 @@
     </div>
   </aside>
 </div>
+
+{% if is_admin and modules %}
+<dialog id="createEventModal" style="border:none;border-radius:14px;padding:20px;max-width:480px;width:94%;box-shadow:0 20px 50px rgba(15,23,42,.25);">
+  <form method="post" action="/admin/events/create" style="display:flex;flex-direction:column;gap:12px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <strong style="font-size:16px;">Новое мероприятие</strong>
+      <button type="button" onclick="document.getElementById('createEventModal').close()" style="border:none;background:none;font-size:20px;cursor:pointer;color:var(--muted);">×</button>
+    </div>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+      Модуль / тип мероприятия
+      <select name="module_ref" required>
+        {% for m in modules %}
+          <option value="{{ m.module_id }}|{{ m.version }}" {% if selected_module == m.module_id %}selected{% endif %}>{{ m.ui_name or m.display_name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+      Название мероприятия
+      <input type="text" name="title" placeholder="Напр. Зимние сборы 2027 или Работа №3" required>
+    </label>
+    <div class="grid-2">
+      <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+        Дата начала
+        <input type="date" name="start_date">
+      </label>
+      <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+        Дата окончания
+        <input type="date" name="end_date">
+      </label>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+      <button type="button" class="btn btn-outline btn--sm" onclick="document.getElementById('createEventModal').close()">Отмена</button>
+      <button type="submit" class="btn btn--primary">Создать мероприятие</button>
+    </div>
+  </form>
+</dialog>
+{% endif %}
 {% endblock %}

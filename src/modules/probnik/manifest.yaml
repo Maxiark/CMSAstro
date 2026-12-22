@@ -1,6 +1,6 @@
 module_id: "probnik_autumn_2026"
 version: "1.0.0"
-display_name: "Осенний пробник 2026"
+display_name: "Работы"
 
 event_roles:
   - role_code: "EVENT_ORGANIZER"

@@ -18,10 +18,11 @@ from uuid import UUID, uuid4
 
 import yaml
 from fastapi import APIRouter, Cookie, Depends, File, Form, HTTPException, Request, UploadFile, status
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from src.core.db import CoreStore, PROFILE_LINKED_FIELDS, _parse_plusnik_mark_value, _sheet_problem_max, HumanPrincipal
+from src.modules import camp_schedule
 from src.core.log_port import LogPortEmitter
 import re
 import secrets
@@ -119,8 +120,11 @@ _RU_MONTHS: list[str] = [
 ]
 
 
-def _module_display_name(mod_id: str, fallback: str = "") -> str:
-    """Return Russian module display name (renaming probnik -> Работы)."""
+def _module_display_name(mod_id: str, fallback: str = "", site: dict[str, Any] | None = None) -> str:
+    """Return Russian module display name (respecting custom site_settings.module_names overrides)."""
+    custom = (site or {}).get("module_names") if isinstance((site or {}).get("module_names"), dict) else {}
+    if mod_id in custom and str(custom[mod_id]).strip():
+        return str(custom[mod_id]).strip()
     if mod_id in _MODULE_LABELS:
         return _MODULE_LABELS[mod_id]
     return fallback or mod_id
@@ -532,13 +536,27 @@ def build_ui_router(
     ) -> dict[str, Any]:
         site = await store.get_site_settings()
         has_staff = bool(await store.list_staff_events(human.user_id)) if human else False
+        human_display_name = human.login if human else ""
+        if human and human.subject_gid:
+            try:
+                _dos = await store.get_student_dossier(human.subject_gid, pii_cipher=pii_cipher)
+                if _dos and isinstance(_dos.get("pii"), dict) and _dos["pii"].get("full_name"):
+                    human_display_name = str(_dos["pii"]["full_name"])
+            except Exception:
+                pass
+        dyn_mod_labels = dict(MODULE_LABELS)
+        if isinstance(site.get("module_names"), dict):
+            for _mk, _mv in site["module_names"].items():
+                if str(_mv).strip():
+                    dyn_mod_labels[str(_mk)] = str(_mv).strip()
         return {
             "request": request,
             "human": human,
+            "human_display_name": human_display_name,
             "human_role_label": _human_role_label(human),
             "role_labels": ROLE_LABELS,
             "camp_status_labels": CAMP_STATUS_LABELS,
-            "module_labels": MODULE_LABELS,
+            "module_labels": dyn_mod_labels,
             "site": site,
             "visible_nav_apps": _visible_nav_apps(site, human),
             "is_admin": _is_admin(human) if human else False,
@@ -681,9 +699,11 @@ def build_ui_router(
 
     @router.get("/me", response_class=HTMLResponse)
     async def me_page(
-        request: Request, human: HumanPrincipal | None = Depends(current_human_optional)
+        request: Request,
+        msg: str = "",
+        human: HumanPrincipal | None = Depends(current_human_optional),
     ) -> Any:
-        """Render Student Personal Cabinet (profile, invited events, humanized results, parent invite)."""
+        """Render Student Personal Cabinet (editable profile, invited events, humanized results, parent invite)."""
         if human is None:
             return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
         profile_data = (
@@ -691,6 +711,11 @@ def build_ui_router(
             if human.subject_gid
             else {"grade": None, "region": None, "visible_facts": {}}
         )
+        my_pii: dict[str, Any] = {}
+        if human.subject_gid:
+            dos = await store.get_student_dossier(human.subject_gid, pii_cipher=pii_cipher)
+            if dos and isinstance(dos.get("pii"), dict):
+                my_pii = dict(dos["pii"])
         profile = {"role": _human_role_label(human), **profile_data}
         my_events = await store.list_my_events(human.subject_gid) if human.subject_gid else []
         my_announcements = await store.list_my_camp_announcements(human.subject_gid) if human.subject_gid else []
@@ -702,11 +727,49 @@ def build_ui_router(
                 human,
                 active_nav="me",
                 profile=profile,
+                my_pii=my_pii,
+                msg=msg,
                 my_events=my_events,
                 my_announcements=my_announcements,
                 field_descriptions=field_descriptions,
             ),
         )
+
+    @router.post("/me/profile")
+    async def me_update_profile(
+        full_name: str = Form(default=""),
+        birth_date: str = Form(default=""),
+        grade: str = Form(default=""),
+        region: str = Form(default=""),
+        school: str = Form(default=""),
+        phone: str = Form(default=""),
+        email: str = Form(default=""),
+        telegram: str = Form(default=""),
+        parent_name: str = Form(default=""),
+        parent_phone: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Allow a logged-in student to update their own encrypted PII card and record last-modified timestamp."""
+        if human.subject_gid is None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No subject profile bound")
+        grade_int = int(grade.strip()) if grade.strip().isdigit() else None
+        now_stamp = datetime.now(timezone.utc).strftime("%d.%m.%Y %H:%M")
+        updates = {
+            "full_name": full_name,
+            "birth_date": birth_date,
+            "school": school,
+            "phone": phone,
+            "email": email,
+            "telegram": telegram,
+            "parent_name": parent_name,
+            "parent_phone": parent_phone,
+            "_updated_at": now_stamp,
+        }
+        await store.update_student_pii_card(
+            human.subject_gid, updates=updates, grade=grade_int, region=region.strip() or None, pii_cipher=pii_cipher
+        )
+        log_port.emit(f"user:{human.user_id}", "profile.self_edit", str(human.subject_gid), "ALLOW")
+        return RedirectResponse("/me?msg=Личные+данные+сохранены", status_code=status.HTTP_303_SEE_OTHER)
 
     @router.post("/me/parent-invite", response_class=HTMLResponse)
     async def me_create_parent_invite(human: HumanPrincipal = Depends(require_ui_human)) -> HTMLResponse:
@@ -763,15 +826,16 @@ def build_ui_router(
         if not (_is_admin(human) or _is_support(human)):
             log_port.emit(f"user:{human.user_id}", "ui.admin", "/admin", "DENY")
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN or SUPPORT required")
+        _site_cur = await store.get_site_settings()
         all_events = await store.list_events()
         for e in all_events:
             e["manage_url"] = _event_manage_url(e)
-            e["module_label"] = _module_display_name(str(e.get("module_id") or ""))
+            e["module_label"] = _module_display_name(str(e.get("module_id") or ""), site=_site_cur)
         active_events = [e for e in all_events if not e.get("archived")]
         archived_events = [e for e in all_events if e.get("archived")]
         modules = await store.list_modules()
         for m in modules:
-            m["ui_name"] = _module_display_name(str(m["module_id"]), str(m.get("display_name") or ""))
+            m["ui_name"] = _module_display_name(str(m["module_id"]), str(m.get("display_name") or ""), site=_site_cur)
 
         # Build collapsible left sidebar grouped by module type
         mod_order: list[str] = ["camp", "probnik", "rating"]
@@ -788,7 +852,7 @@ def build_ui_router(
             if m_info or evs_m:
                 sidebar_modules.append({
                     "module_id": mid,
-                    "label": _module_display_name(mid, (m_info or {}).get("display_name", "")),
+                    "label": _module_display_name(mid, (m_info or {}).get("display_name", ""), site=_site_cur),
                     "active_events": evs_m,
                 })
 
@@ -825,7 +889,7 @@ def build_ui_router(
                 archived_count=len(archived_events),
                 show_tab=show_tab,
                 selected_module=selected_module,
-                selected_module_label=_module_display_name(selected_module) if selected_module else "Все мероприятия",
+                selected_module_label=_module_display_name(selected_module, site=_site_cur) if selected_module else "Мероприятия",
                 sidebar_modules=sidebar_modules,
                 calendar_data=calendar_data,
                 modules=modules,
@@ -844,7 +908,10 @@ def build_ui_router(
             return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
         if not _is_admin(human):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        _site_s = await store.get_site_settings()
         modules = await store.list_modules()
+        for _m in modules:
+            _m["ui_name"] = _module_display_name(str(_m["module_id"]), str(_m.get("display_name") or ""), site=_site_s)
         catalog = await store.list_field_catalog()
         active_tab = tab.strip() or ("modules" if request.query_params.get("modules") else "portal")
         return _render(
@@ -864,6 +931,25 @@ def build_ui_router(
                 known_roles=KNOWN_GLOBAL_ROLES,
             ),
         )
+
+    @router.post("/admin/settings/modules/rename")
+    async def admin_rename_module(
+        module_id: str = Form(...),
+        display_name: str = Form(...),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Rename the UI display label of a registered module in site_settings."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        mid = module_id.strip()
+        dname = display_name.strip()
+        if mid and dname:
+            site = await store.get_site_settings()
+            mnames = dict(site.get("module_names") or {})
+            mnames[mid] = dname
+            await store.update_site_settings({"module_names": mnames})
+            log_port.emit(f"user:{human.user_id}", "settings.module_rename", mid, "ALLOW", {"display_name": dname})
+        return RedirectResponse("/admin/settings?tab=modules&msg=Название+модуля+обновлено", status_code=status.HTTP_303_SEE_OTHER)
 
     @router.post("/admin/settings/sync-builtin-modules")
     async def admin_sync_builtin_modules(
@@ -2217,10 +2303,12 @@ def build_ui_router(
         hc_report = await store.get_camp_headcount(event_id, pii_cipher=pii_cipher)
         headcount_now = hc_report["now"]
         schedule_slots = await store.get_camp_schedule(event_id)
-        timetable = await store.get_camp_timetable(event_id)
+        event_cfg = await store.get_event_config(event_id)
+        timetable = dict(event_cfg.get("timetable") or {"days": {}})
         tt_days = timetable.get("days") or {}
         tt_day_keys = sorted(tt_days.keys())
-        active_day_key = day_filter if (day_filter and day_filter in tt_days) else (tt_day_keys[0] if tt_day_keys else "")
+        tt_meta = camp_schedule.build_camp_days_timeline(event_cfg, timetable)
+        active_day_key = day_filter if (day_filter and day_filter in tt_days) else (tt_meta["default_open_key"] or (tt_day_keys[0] if tt_day_keys else ""))
         active_day = tt_days.get(active_day_key) if active_day_key else None
         study_groups = await store.list_camp_groups(event_id)
         plusnik = await store.get_camp_plusnik(event_id)
@@ -2385,6 +2473,9 @@ def build_ui_router(
                 day_filter=day_filter,
                 tt_days=tt_days,
                 tt_day_keys=tt_day_keys,
+                tt_timeline=tt_meta["timeline"],
+                tt_created_days=tt_meta["created_days"],
+                tt_has_template=tt_meta["has_template"],
                 active_day_key=active_day_key,
                 active_day=active_day,
                 tt_groups=group_names or ["Группа 1", "Группа 2", "Группа 3"],
@@ -2467,17 +2558,85 @@ def build_ui_router(
         day_key: str = Form(...),
         day_label: str = Form(default=""),
         pairs_count: int = Form(default=5),
+        source_day_key: str = Form(default=""),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
-        """Create a camp day timetable from the customizable pair & regime template."""
+        """Create a camp day timetable from a copied day, saved camp template, or built-in template."""
         if not await _can_manage_event(human, event_id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
-        form = await request.form()
-        pair_times = [str(form.get(f"pair_time_{i}") or "").strip() for i in range(1, 7)]
-        await store.init_camp_timetable_day(
-            event_id, day_key=day_key, day_label=day_label, pairs_count=pairs_count, pair_times=pair_times
+        if source_day_key.strip():
+            await camp_schedule.init_day_from_template_or_copy(
+                store, event_id, day_key=day_key, day_label=day_label, source_day_key=source_day_key
+            )
+        else:
+            form = await request.form()
+            pair_times = [str(form.get(f"pair_time_{i}") or "").strip() for i in range(1, 7)]
+            if any(pair_times) or pairs_count != 5:
+                await store.init_camp_timetable_day(
+                    event_id, day_key=day_key, day_label=day_label, pairs_count=pairs_count, pair_times=pair_times
+                )
+            else:
+                await camp_schedule.init_day_from_template_or_copy(
+                    store, event_id, day_key=day_key, day_label=day_label
+                )
+        return RedirectResponse(f"/admin/camps/{event_id}?tab=schedule&day_filter={day_key}&msg=Расписание+дня+создано#day-{day_key}", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.post("/admin/camps/{event_id}/timetable/save-day")
+    async def admin_camp_timetable_save_day(
+        request: Request,
+        event_id: UUID,
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> JSONResponse:
+        """Bulk-save all rows and cells (including edited common rows and colspan) of a camp day."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
+        payload = await request.json()
+        day_key = str(payload.get("day_key") or "").strip()
+        rows_payload = payload.get("rows") if isinstance(payload.get("rows"), list) else []
+        if not day_key:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="day_key required")
+        await camp_schedule.save_day_bulk(store, event_id, day_key=day_key, rows_payload=rows_payload)
+        log_port.emit(f"user:{human.user_id}", "camp.timetable.save_day", str(event_id), "ALLOW", {"day_key": day_key})
+        return JSONResponse({"ok": True, "day_key": day_key})
+
+    @router.post("/admin/camps/{event_id}/timetable/save-template")
+    async def admin_camp_timetable_save_template(
+        event_id: UUID,
+        day_key: str = Form(...),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Save a day's row structure (with empty subjects/teachers) as the reusable camp schedule template."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
+        await camp_schedule.save_day_as_template(store, event_id, day_key=day_key)
+        return RedirectResponse(f"/admin/camps/{event_id}?tab=schedule&day_filter={day_key}&msg=Шаблон+дня+сохранён+для+всех+дней#day-{day_key}", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.post("/admin/camps/{event_id}/timetable/swap")
+    async def admin_camp_timetable_swap(
+        event_id: UUID,
+        day_key: str = Form(...),
+        row_id: str = Form(...),
+        group_idx: int = Form(...),
+        direction: str = Form(default=""),
+        target_row_id: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> JSONResponse:
+        """Swap a pair cell (or merged colspan block) with adjacent/target pair row, skipping common events."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
+        study_groups = await store.list_camp_groups(event_id)
+        group_names = [g["name"] for g in study_groups] or ["Группа 1", "Группа 2", "Группа 3"]
+        ok = await camp_schedule.swap_pair_cells(
+            store,
+            event_id,
+            day_key=day_key,
+            row_id=row_id,
+            group_idx=group_idx,
+            group_names=group_names,
+            direction=direction.strip(),
+            target_row_id=target_row_id.strip(),
         )
-        return RedirectResponse(f"/admin/camps/{event_id}?tab=schedule&day_filter={day_key}&msg=Шаблон+дня+создан", status_code=status.HTTP_303_SEE_OTHER)
+        return JSONResponse({"ok": ok})
 
     @router.post("/admin/camps/{event_id}/timetable/cell")
     async def admin_camp_timetable_cell(
@@ -2672,6 +2831,7 @@ def build_ui_router(
         local_id: str = Form(...),
         problem: str = Form(...),
         mark: str = Form(default=""),
+        group_filter: str = Form(default=""),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> HTMLResponse:
         """HTMX endpoint: record a plusnik mark (symbol or numeric) and OOB-update sheet sum, %, and overall rating."""
@@ -2682,7 +2842,7 @@ def build_ui_router(
         )
         apps = await store.list_camp_applications(event_id, pii_cipher=pii_cipher)
         plusnik = await store.get_camp_plusnik(event_id)
-        mat = _build_plusnik_matrix(plusnik, apps)
+        mat = _build_plusnik_matrix(plusnik, apps, study_group_filter=group_filter.strip())
         row_info = next((r for r in mat["rows"] if r["local_id"] == local_id), None)
         sh_info = row_info["sheets"].get(sheet_id, {"total": res["total"], "pct": res["pct"], "bg": _plusnik_pct_bg(res["pct"])}) if row_info else {"total": res["total"], "pct": res["pct"], "bg": _plusnik_pct_bg(res["pct"])}
         ov_total = row_info["overall_total"] if row_info else res["total"]
@@ -2978,6 +3138,49 @@ def build_ui_router(
         )
         log_port.emit(f"user:{human.user_id}", "camp.headcount.event", str(event_id), "ALLOW", {"kind": kind, "event_type": event_type, "day": day_iso, "meal_pos": meal_pos})
         return RedirectResponse(f"/admin/camps/{event_id}?tab=headcount&msg=Событие+явки+зафиксировано", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.post("/admin/camps/{event_id}/headcount/quick-checkin")
+    async def admin_camp_headcount_quick_checkin(
+        event_id: UUID,
+        local_id: str = Form(...),
+        present: str = Form(default="1"),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> JSONResponse:
+        """Instant Day-1 bus arrival toggle without comments/modals; returns updated presence and meal forecast."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
+        is_pres = present.strip().lower() in {"1", "true", "yes", "on"}
+        hc_cur = await store.get_camp_headcount(event_id, pii_cipher=pii_cipher)
+        days = hc_cur.get("days") or []
+        first_day = days[0] if days else datetime.now(timezone.utc).date().isoformat()
+        await store.record_camp_presence_event(
+            event_id,
+            kind="student",
+            person_key=local_id,
+            event_type="arrive" if is_pres else "depart",
+            day_iso=first_day,
+            meal_pos="before_breakfast",
+            reason="Заезд в 1-й день (автобус)" if is_pres else "Не заехал в 1-й день",
+            actor=str(human.user_id),
+        )
+        log_port.emit(
+            f"user:{human.user_id}",
+            "camp.headcount.quick_checkin",
+            str(event_id),
+            "ALLOW",
+            {"local_id": local_id, "present": is_pres, "day": first_day},
+        )
+        hc_new = await store.get_camp_headcount(event_id, pii_cipher=pii_cipher)
+        st_row = next((s for s in (hc_new.get("students") or []) if s.get("local_id") == local_id), None)
+        return JSONResponse(
+            {
+                "ok": True,
+                "local_id": local_id,
+                "present": is_pres,
+                "day_presence": st_row.get("day_presence", {}) if st_row else {},
+                "forecast": hc_new.get("forecast") or [],
+            }
+        )
 
     @router.get("/help", response_class=HTMLResponse)
     async def help_portal_page(
@@ -4282,6 +4485,7 @@ def build_ui_router(
         due_date: str = Form(...),
         title: str = Form(...),
         url: str = Form(default=""),
+        next_url: str = Form(default=""),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
         """Add an upcoming deadline card shown to all students in /me."""
@@ -4295,11 +4499,14 @@ def build_ui_router(
         deadlines.append({"due_date": due_date.strip(), "title": title.strip(), "url": clean_url})
         await store.update_site_settings({"deadlines": deadlines})
         log_port.emit(f"user:{human.user_id}", "settings.deadline_add", due_date.strip(), "ALLOW")
-        return RedirectResponse("/admin/settings?saved=1", status_code=status.HTTP_303_SEE_OTHER)
+        dest = next_url.strip() if (next_url.strip().startswith("/") and not next_url.strip().startswith("//")) else "/admin/settings?saved=1"
+        return RedirectResponse(dest, status_code=status.HTTP_303_SEE_OTHER)
 
     @router.post("/admin/settings/deadlines/{idx}/delete")
     async def admin_delete_deadline(
-        idx: int, human: HumanPrincipal = Depends(require_ui_human)
+        idx: int,
+        next_url: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
         """Delete a deadline entry by index."""
         if not _is_admin(human):
@@ -4309,7 +4516,8 @@ def build_ui_router(
         if 0 <= idx < len(deadlines):
             deadlines.pop(idx)
             await store.update_site_settings({"deadlines": deadlines})
-        return RedirectResponse("/admin/settings?saved=1", status_code=status.HTTP_303_SEE_OTHER)
+        dest = next_url.strip() if (next_url.strip().startswith("/") and not next_url.strip().startswith("//")) else "/admin/settings?saved=1"
+        return RedirectResponse(dest, status_code=status.HTTP_303_SEE_OTHER)
 
     @router.post("/admin/settings/promote-year")
     async def admin_promote_academic_year(
@@ -4583,6 +4791,7 @@ def build_ui_router(
             "telegram": telegram,
             "parent_name": parent_name,
             "parent_phone": parent_phone,
+            "_updated_at": datetime.now(timezone.utc).strftime("%d.%m.%Y %H:%M"),
         }
         ok = await store.update_student_pii_card(
             gid, updates=updates, grade=grade_int, region=region.strip() or None, pii_cipher=pii_cipher

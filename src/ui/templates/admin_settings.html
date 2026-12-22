@@ -3,27 +3,25 @@
 {% block content %}
 {% set cur_tab = active_tab or ('modules' if (open_modules or issued_module_key) else 'portal') %}
 {% if issued_module_key %}{% set cur_tab = 'modules' %}{% endif %}
+{% set is_sys_tab = cur_tab in ['modules', 'manifest', 'catalog', 'apps'] %}
 
 {% set sidebar_shell_id = 'settings-ws' %}
 {% set sidebar_aria_label = 'Разделы настроек' %}
 {% set sidebar_back_url = '/admin' %}
-{% set sidebar_back_label = 'Управление' %}
+{% set sidebar_back_label = 'Мероприятия' %}
 {% set sidebar_sections = [
   {
     'title': 'Основные',
     'items': [
       {'label': 'Портал и бренд', 'href': '/admin/settings?tab=portal', 'active': cur_tab == 'portal', 'data_pane': 'pane-portal', 'onclick': "return switchWsPane('settings-ws','pane-portal',this,'portal')"},
-      {'label': 'Дедлайны и учебный год', 'href': '/admin/settings?tab=calendar', 'active': cur_tab == 'calendar', 'data_pane': 'pane-calendar', 'onclick': "return switchWsPane('settings-ws','pane-calendar',this,'calendar')"},
-      {'label': 'Внешние сервисы', 'href': '/admin/settings?tab=apps', 'active': cur_tab == 'apps', 'badge': site.nav_apps|length, 'data_pane': 'pane-apps', 'onclick': "return switchWsPane('settings-ws','pane-apps',this,'apps')"}
+      {'label': 'Учебный год', 'href': '/admin/settings?tab=calendar', 'active': cur_tab == 'calendar', 'data_pane': 'pane-calendar', 'onclick': "return switchWsPane('settings-ws','pane-calendar',this,'calendar')"},
+      {'label': 'Дедлайны (в Мероприятиях) →', 'href': '/admin#deadlines-card', 'active': false}
     ]
   },
   {
-    'title': 'Система и модули',
+    'title': 'Опасная зона',
     'items': [
-      {'label': 'Встроенные модули', 'href': '/admin/settings?tab=modules', 'active': cur_tab == 'modules', 'badge': modules|length, 'data_pane': 'pane-modules', 'onclick': "return switchWsPane('settings-ws','pane-modules',this,'modules')"},
-      {'label': 'Мастер manifest.yaml', 'href': '/admin/settings?tab=manifest', 'active': cur_tab == 'manifest', 'data_pane': 'pane-manifest', 'onclick': "return switchWsPane('settings-ws','pane-manifest',this,'manifest')"},
-      {'label': 'Каталог полей', 'href': '/admin/settings?tab=catalog', 'active': cur_tab == 'catalog', 'badge': catalog|length, 'data_pane': 'pane-catalog', 'onclick': "return switchWsPane('settings-ws','pane-catalog',this,'catalog')"},
-      {'label': 'Техдокументация сисадмина', 'href': '/help/sysadmin', 'active': false}
+      {'label': 'Расширенные настройки (сисадмин)', 'href': '/admin/settings?tab=advanced', 'active': is_sys_tab or cur_tab == 'advanced', 'data_pane': 'pane-advanced-gate', 'onclick': "return openSysadminZone('settings-ws', this)"}
     ]
   }
 ] %}
@@ -84,37 +82,8 @@
       </div>
     </div>
 
-    <!-- Pane: Calendar & Academic Year -->
+    <!-- Pane: Academic Year -->
     <div id="pane-calendar" class="ws-pane {% if cur_tab == 'calendar' %}is-active{% endif %}">
-      <div class="card">
-        <h2>Календарь дедлайнов (показывается ученикам в /me)</h2>
-        <form method="post" action="/admin/settings/deadlines/add" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-          <input type="text" name="due_date" placeholder="Дата (напр. 20.12.2026)" required style="width:170px;">
-          <input type="text" name="title" placeholder="Событие (напр. Сдать документы на сборы)" required style="min-width:260px;">
-          <input type="text" name="url" placeholder="Ссылка (опционально, /me)" style="width:200px;">
-          <button type="submit" class="btn btn--primary">Добавить дедлайн</button>
-        </form>
-        <table>
-          <thead><tr><th>Срок</th><th>Событие</th><th>Ссылка</th><th>Действие</th></tr></thead>
-          <tbody>
-            {% for d in site.deadlines %}
-              <tr>
-                <td><span class="badge b-warn">{{ d.due_date }}</span></td>
-                <td><strong>{{ d.title }}</strong></td>
-                <td><code>{{ d.url or "—" }}</code></td>
-                <td>
-                  <form method="post" action="/admin/settings/deadlines/{{ loop.index0 }}/delete" style="margin:0;">
-                    <button type="submit" class="btn btn--sm btn--danger">Удалить</button>
-                  </form>
-                </td>
-              </tr>
-            {% else %}
-              <tr><td colspan="4" style="color:var(--muted);">Дедлайны не заданы.</td></tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-
       <div class="card">
         <h2>Перевод в новый учебный год (1 сентября)</h2>
         <p style="margin:0 0 12px;font-size:13px;color:var(--muted);">
@@ -126,6 +95,36 @@
           <button type="submit" class="btn btn--danger">Перевести на новый учебный год</button>
         </form>
       </div>
+      <div class="card">
+        <p style="margin:0;font-size:13px;color:var(--muted);">
+          Управление календарём дедлайнов перенесено в раздел <a href="/admin#deadlines-card"><strong>Мероприятия → Дедлайны</strong></a>.
+        </p>
+      </div>
+    </div>
+
+    <!-- Sysadmin Warning Gate -->
+    <div id="pane-advanced-gate" class="ws-pane {% if cur_tab == 'advanced' %}is-active{% endif %}">
+      <div class="card" style="border:2px solid #fca5a5;background:#fef2f2;">
+        <h2 style="color:#991b1b;">Расширенные настройки — только для системного администратора</h2>
+        <p style="font-size:13.5px;color:#7f1d1d;margin:0 0 12px;">
+          <strong>Внимание: опасная системная зона.</strong> Здесь находятся управление встроенными и внешними модулями,
+          переименование модулей, мастер <code>manifest.yaml</code>, каталог полей ядра и внешние сервисы (SSO).
+          Некорректные изменения могут нарушить работу платформы.
+        </p>
+        <button type="button" class="btn btn--danger" onclick="unlockSysadminZone()">
+          Понимаю риски — открыть расширенные настройки
+        </button>
+      </div>
+    </div>
+
+    <!-- Sysadmin Sub-Nav (shown when inside any sysadmin tab) -->
+    <div id="sysadmin-subnav" style="display:{% if is_sys_tab %}flex{% else %}none{% endif %};gap:6px;flex-wrap:wrap;align-items:center;padding:8px 12px;background:#fef2f2;border:1px solid #fecaca;border-radius:10px;">
+      <span class="badge b-red" style="font-size:11px;">Системная зона</span>
+      <button type="button" class="btn btn--sm btn-outline" onclick="switchWsPane('settings-ws','pane-modules',null,'modules')">Модули и названия</button>
+      <button type="button" class="btn btn--sm btn-outline" onclick="switchWsPane('settings-ws','pane-apps',null,'apps')">Внешние сервисы ({{ site.nav_apps|length }})</button>
+      <button type="button" class="btn btn--sm btn-outline" onclick="switchWsPane('settings-ws','pane-manifest',null,'manifest')">Мастер manifest.yaml</button>
+      <button type="button" class="btn btn--sm btn-outline" onclick="switchWsPane('settings-ws','pane-catalog',null,'catalog')">Каталог полей ({{ catalog|length }})</button>
+      <a class="btn btn--sm btn-outline" href="/help/sysadmin">Техдокументация сисадмина →</a>
     </div>
 
     <!-- Pane: External Apps -->
@@ -182,9 +181,9 @@
       <div class="card" id="modules-section">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
           <div>
-            <h2 style="margin:0;">Зарегистрированные модули</h2>
+            <h2 style="margin:0;">Зарегистрированные модули и их названия</h2>
             <p style="margin:4px 0 0;font-size:13px;color:var(--muted);">
-              После регистрации модуль появляется в меню создания мероприятий в разделе «Управление».
+              Здесь можно переименовать отображаемое название любого модуля (оно сразу обновится в разделе «Мероприятия» и меню).
             </p>
           </div>
           <form method="post" action="/admin/settings/sync-builtin-modules" style="margin:0;">
@@ -193,11 +192,17 @@
         </div>
 
         <table style="margin-bottom:16px;">
-          <thead><tr><th>Модуль</th><th>ID</th><th>Версия</th></tr></thead>
+          <thead><tr><th>Отображаемое название</th><th>ID</th><th>Версия</th></tr></thead>
           <tbody>
             {% for m in modules %}
               <tr>
-                <td><strong>{{ m.display_name }}</strong></td>
+                <td>
+                  <form method="post" action="/admin/settings/modules/rename" style="display:flex;gap:6px;align-items:center;margin:0;">
+                    <input type="hidden" name="module_id" value="{{ m.module_id }}">
+                    <input type="text" name="display_name" value="{{ m.ui_name or m.display_name }}" required style="padding:4px 8px;font-size:13px;min-width:190px;">
+                    <button type="submit" class="btn btn--sm btn-outline">Переименовать</button>
+                  </form>
+                </td>
                 <td><code>{{ m.module_id }}</code></td>
                 <td><code>v{{ m.version }}</code></td>
               </tr>
@@ -293,4 +298,24 @@
     </div>
   </div>
 </div>
+
+<script>
+function openSysadminZone(shellId, linkEl) {
+  var unlocked = false;
+  try { unlocked = sessionStorage.getItem('sysadmin_zone_ok') === '1'; } catch (e) {}
+  var subnav = document.getElementById('sysadmin-subnav');
+  if (unlocked) {
+    if (subnav) subnav.style.display = 'flex';
+    return switchWsPane(shellId, 'pane-modules', linkEl, 'modules');
+  }
+  if (subnav) subnav.style.display = 'none';
+  return switchWsPane(shellId, 'pane-advanced-gate', linkEl, 'advanced');
+}
+function unlockSysadminZone() {
+  try { sessionStorage.setItem('sysadmin_zone_ok', '1'); } catch (e) {}
+  var subnav = document.getElementById('sysadmin-subnav');
+  if (subnav) subnav.style.display = 'flex';
+  switchWsPane('settings-ws', 'pane-modules', null, 'modules');
+}
+</script>
 {% endblock %}

@@ -172,6 +172,8 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `save_work_tasks(self, event_id: UUID, tasks: list[dict[str, Any]], metric_key: str) -> None` — Save task definitions (label, max_score) and optional metric_key into work event config_json.
   - `add_work_task(self, event_id: UUID, label: str, max_score: float) -> dict[str, Any]` — Append a single task column to a work event.
   - `set_work_task_score(self, event_id: UUID, local_id: str, task_id: str, score: float | None, actor: str) -> dict[str, Any]` — Set a participant's score on a specific task, recompute total, and sync total to core.facts.
+  - `get_event_config(self, event_id: UUID) -> dict[str, Any]` — Return raw JSON config dict for an event (core primitive for decoupled modules).
+  - `save_event_config(self, event_id: UUID, cfg: dict[str, Any]) -> None` — Persist raw JSON config dict for an event (core primitive for decoupled modules).
   - `get_camp_timetable(self, event_id: UUID) -> dict[str, Any]` — Return template-driven matrix timetable (days -> rows -> group cells) for a camp.
   - `init_camp_timetable_day(self, event_id: UUID, day_key: str, day_label: str, pairs_count: int, pair_times: list[str] | None) -> dict[str, Any]` — Initialize or reset a camp timetable day from the customizable pair & regime template.
   - `update_camp_timetable_cell(self, event_id: UUID, day_key: str, row_id: str, group_name: str, subject: str, teacher: str, room: str, span: int) -> dict[str, Any]` — Update one (row, group) cell with optional colspan in the camp timetable matrix.
@@ -295,6 +297,8 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `get_camp_headcount(self, event_id: UUID, pii_cipher: Any) -> dict[str, Any]` — Compute on-site headcount (students + staff) and day-by-day meal forecast.
   - `update_camp_headcount_dates(self, event_id: UUID, start_date: str, end_date: str) -> bool` — Update forecast start/end dates for camp headcount and meals.
   - `update_camp_headcount_person(self, event_id: UUID, kind: str, person_key: str, payload: dict[str, Any]) -> bool` — Update arrival/departure schedule, on-site flag, and dietary note for a person.
+  - `get_event_config(self, event_id: UUID) -> dict[str, Any]` — Return raw JSON config dict for an event from Postgres core.events.
+  - `save_event_config(self, event_id: UUID, cfg: dict[str, Any]) -> None` — Persist raw JSON config dict for an event in Postgres core.events.
   - `get_camp_schedule(self, event_id: UUID) -> list[dict[str, Any]]` — Return day-by-day camp lesson schedule slots sorted by day, time, and group.
   - `upsert_camp_schedule_slot(self, event_id: UUID, day: str, time_range: str, group_name: str, subject: str, teacher: str, room: str, note: str, slot_id: str) -> dict[str, Any]` — Create or update a camp schedule slot in Postgres config_json.
   - `delete_camp_schedule_slot(self, event_id: UUID, slot_id: str) -> bool` — Delete a camp schedule slot from Postgres config_json.
@@ -446,6 +450,8 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `save_work_tasks(self, event_id: UUID, tasks: list[dict[str, Any]], metric_key: str) -> None` — Persist task definitions and optional metric_key in an in-memory event.
   - `add_work_task(self, event_id: UUID, label: str, max_score: float) -> dict[str, Any]` — Append a single task column to an in-memory work event.
   - `set_work_task_score(self, event_id: UUID, local_id: str, task_id: str, score: float | None, actor: str) -> dict[str, Any]` — Set a participant's score on an in-memory work task, recompute sum, and sync to core.facts.
+  - `get_event_config(self, event_id: UUID) -> dict[str, Any]` — Return raw JSON config dict for an event from in-memory store.
+  - `save_event_config(self, event_id: UUID, cfg: dict[str, Any]) -> None` — Persist raw JSON config dict for an event in in-memory store.
   - `get_camp_timetable(self, event_id: UUID) -> dict[str, Any]` — Return template-driven matrix timetable from in-memory config_json.
   - `init_camp_timetable_day(self, event_id: UUID, day_key: str, day_label: str, pairs_count: int, pair_times: list[str] | None) -> dict[str, Any]` — Initialize or reset an in-memory camp timetable day from the customizable template.
   - `update_camp_timetable_cell(self, event_id: UUID, day_key: str, row_id: str, group_name: str, subject: str, teacher: str, room: str, span: int) -> dict[str, Any]` — Update one (row, group) cell with optional colspan in the camp timetable matrix in memory.
@@ -597,6 +603,16 @@ Production Notifier Worker & Transports: Priority 1) Yandex SMTP -> 2) Telegram 
 ## `src/modules/__init__.py`
 Layer 3: Independent Event Modules (zero direct DB or PII access).
 
+
+## `src/modules/camp_schedule.py`
+Decoupled camp schedule module helpers operating strictly via CoreStore get/save_event_config.
+
+- **`format_day_label(day_key: str) -> str`** — Format an ISO date string as 'DD.MM.YYYY, пн' or return the raw key.
+- **`build_camp_days_timeline(event_cfg: dict[str, Any], timetable: dict[str, Any], today_iso: str) -> dict[str, Any]`** — Build ordered list of all camp days (start_date..end_date + existing days) with default-open state.
+- **`save_day_as_template(store: CoreStore, event_id: UUID, day_key: str) -> bool`** — Save a day's row structure (without subjects/teachers) as the default template for this camp.
+- **`init_day_from_template_or_copy(store: CoreStore, event_id: UUID, day_key: str, day_label: str, source_day_key: str) -> dict[str, Any]`** — Initialize a camp day from a copied day, saved camp template, or built-in default template.
+- **`save_day_bulk(store: CoreStore, event_id: UUID, day_key: str, rows_payload: list[dict[str, Any]]) -> dict[str, Any] | None`** — Save all rows and cells of a camp timetable day in one atomic config update.
+- **`swap_pair_cells(store: CoreStore, event_id: UUID, day_key: str, row_id: str, group_idx: int, group_names: list[str], direction: str, target_row_id: str) -> bool`** — Swap a pair cell (or merged colspan block) with the adjacent or target pair row, skipping common rows.
 
 ## `src/modules/probnik/__init__.py`
 Reference Event Module #1: Written Practice Exam (Probnik) using blind local_id only.
