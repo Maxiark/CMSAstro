@@ -35,13 +35,13 @@ class TestPostgresIntegration(unittest.TestCase):
         await store.connect()
         cipher = PiiCipher(os.urandom(32), key_version=1)
         try:
-            # 1. Register built-in modules (probnik_autumn_2026 & camp)
+            # 1. Register built-in modules (works & camp)
             for mf in sorted((REPO_ROOT / "src" / "modules").glob("*/manifest.yaml")):
                 manifest = yaml.safe_load(mf.read_text(encoding="utf-8"))
                 await store.register_module(manifest, hash_api_key("mod_" + secrets.token_urlsafe(16)))
             mods = {m["module_id"] for m in await store.list_modules()}
             self.assertIn("camp", mods)
-            self.assertIn("probnik_autumn_2026", mods)
+            self.assertIn("works", mods)
 
             # 2. Invite-based registration (verifies core.users.role & core.user_global_roles CHECK)
             await store.update_site_settings({"registration_mode": "invite_only"})
@@ -78,7 +78,7 @@ class TestPostgresIntegration(unittest.TestCase):
             self.assertTrue(all(r["status"] == "UPDATED" for r in imported2))
 
             # 4. Create probnik & camp events, write facts, auto-select by rating
-            probnik_ev = await store.create_event("probnik_autumn_2026", "1.0.0", f"CI Probnik {uuid4().hex[:6]}", {})
+            probnik_ev = await store.create_event("works", "1.0.0", f"CI Probnik {uuid4().hex[:6]}", {})
             camp_ev = await store.create_event("camp", "1.0.0", f"CI Camp {uuid4().hex[:6]}", {})
 
             subjects = await store.list_subjects_for_import()
@@ -86,7 +86,7 @@ class TestPostgresIntegration(unittest.TestCase):
             wrote = await store.write_fact(
                 gid=first_sub["gid"],
                 event_id=probnik_ev["event_id"],
-                field_key="mod.probnik_autumn_2026.score",
+                field_key="mod.works.score",
                 value=72.5,
                 idempotency_key=f"ci-fact-{uuid4().hex}",
                 created_by="test:ci",
@@ -94,7 +94,7 @@ class TestPostgresIntegration(unittest.TestCase):
             self.assertTrue(wrote)
 
             selected_cnt = await store.select_camp_by_rating(
-                camp_ev["event_id"], "mod.probnik_autumn_2026.score", 50.0, None
+                camp_ev["event_id"], "mod.works.score", 50.0, None
             )
             self.assertGreaterEqual(selected_cnt, 1)
 

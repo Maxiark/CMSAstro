@@ -16,8 +16,8 @@ from src.core.contracts import FieldCatalogItem
 from src.core.crypto import hash_api_key
 from src.core.db import InMemoryCoreStore
 from src.core.log_port import LogPortEmitter
-from src.modules.probnik.client import CoreApiClient
-from src.modules.probnik.service import ProbnikModuleService
+from src.modules.works.client import CoreApiClient
+from src.modules.works.service import ProbnikModuleService
 from src.ui.form_renderer import render_form_html
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -31,7 +31,7 @@ class TestWave3EndToEnd(unittest.TestCase):
         log_port = LogPortEmitter()
 
         manifest = yaml.safe_load(
-            (REPO_ROOT / "src/modules/probnik/manifest.yaml").read_text("utf-8")
+            (REPO_ROOT / "src/modules/works/manifest.yaml").read_text("utf-8")
         )
         mod_id = manifest["module_id"]
         mod_key = "wave3_probnik_secret_key"
@@ -89,7 +89,7 @@ class TestWave3EndToEnd(unittest.TestCase):
 
     def test_universal_form_renderer_and_xss_escaping(self) -> None:
         schema = json.loads(
-            (REPO_ROOT / "src/modules/probnik/forms/probnik_reg.json").read_text("utf-8")
+            (REPO_ROOT / "src/modules/works/forms/works_reg.json").read_text("utf-8")
         )
         html_page = render_form_html(schema, "/submit/probnik_reg")
         self.assertIn("Запись на осенний пробник 2026", html_page)

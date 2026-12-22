@@ -65,7 +65,7 @@ class TestWave7ImportCampAndNotifier(unittest.TestCase):
         self.camp_id = uuid4()
         self.store.events[self.probnik_id] = {
             "event_id": self.probnik_id,
-            "module_id": "probnik_autumn_2026",
+            "module_id": "works",
             "module_version": "1.0.0",
             "title": "Осенний пробник 2026",
             "status": "OPEN",
@@ -100,7 +100,7 @@ class TestWave7ImportCampAndNotifier(unittest.TestCase):
 
         r = self.client.post(
             "/admin/import",
-            data={"event_id": str(self.probnik_id), "field_key": "mod.probnik_autumn_2026.score"},
+            data={"event_id": str(self.probnik_id), "field_key": "mod.works.score"},
             files={"file": ("results.csv", csv_body, "text/csv")},
         )
         self.assertEqual(r.status_code, 200)
@@ -124,7 +124,7 @@ class TestWave7ImportCampAndNotifier(unittest.TestCase):
         wb.save(buf)
         r_xlsx = self.client.post(
             "/admin/import",
-            data={"event_id": str(self.probnik_id), "field_key": "mod.probnik_autumn_2026.score"},
+            data={"event_id": str(self.probnik_id), "field_key": "mod.works.score"},
             files={"file": ("results.xlsx", buf.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
         )
         self.assertEqual(r_xlsx.status_code, 200)
@@ -134,9 +134,9 @@ class TestWave7ImportCampAndNotifier(unittest.TestCase):
         # Seed rating facts: g1=48.5 (passes >=40), g2=30 (below), g3=52 (passes >=40)
         self.store.facts.extend(
             [
-                {"gid": self.g1, "event_id": self.probnik_id, "field_key": "mod.probnik_autumn_2026.score", "value": 48.5},
-                {"gid": self.g2, "event_id": self.probnik_id, "field_key": "mod.probnik_autumn_2026.score", "value": 30},
-                {"gid": self.g3, "event_id": self.probnik_id, "field_key": "mod.probnik_autumn_2026.score", "value": 52},
+                {"gid": self.g1, "event_id": self.probnik_id, "field_key": "mod.works.score", "value": 48.5},
+                {"gid": self.g2, "event_id": self.probnik_id, "field_key": "mod.works.score", "value": 30},
+                {"gid": self.g3, "event_id": self.probnik_id, "field_key": "mod.works.score", "value": 52},
             ]
         )
 
@@ -144,7 +144,7 @@ class TestWave7ImportCampAndNotifier(unittest.TestCase):
         # 1. Auto-select by rating >= 40 -> selects g1 and g3 (2 students)
         r_sel = self.client.post(
             f"/admin/camps/{self.camp_id}/select-rating",
-            data={"metric_key": "mod.probnik_autumn_2026.score", "min_score": "40"},
+            data={"metric_key": "mod.works.score", "min_score": "40"},
             follow_redirects=True,
         )
         self.assertEqual(r_sel.status_code, 200)

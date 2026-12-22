@@ -12,7 +12,7 @@
     <div style="font-size:12px;color:var(--muted);margin-top:2px;">
       {% if ev.event_dates %}<span>{{ ev.event_dates }}</span> · {% endif %}
       <span>
-        {% if ev.module_id == 'camp' %}Сборы{% elif ev.module_id == 'rating' %}Рейтинг{% elif ev.module_id == 'probnik' %}Работа{% else %}{{ ev.module_id }}{% endif %}
+        {% if ev.module_id == 'camp' %}Сборы{% elif ev.module_id == 'rating' %}Рейтинг{% elif ev.module_id in ('works', 'probnik') %}Работа{% else %}{{ ev.module_id }}{% endif %}
       </span>
     </div>
   </td>

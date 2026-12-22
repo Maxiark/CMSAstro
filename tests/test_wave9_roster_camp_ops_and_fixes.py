@@ -119,7 +119,7 @@ class TestWave9RosterCampOpsAndFixes(unittest.TestCase):
         self.assertEqual(r_sync.status_code, 303)
         mod_ids = {m["module_id"] for m in asyncio.run(self.store.list_modules())}
         self.assertIn("camp", mod_ids)
-        self.assertIn("probnik_autumn_2026", mod_ids)
+        self.assertIn("works", mod_ids)
 
         # Create camp event, bulk import 1 student & 1 teacher, run full camp ops
         self.client.post("/admin/events/create", data={"module_ref": "camp|1.0.0", "title": "Зимние сборы"}, follow_redirects=False)

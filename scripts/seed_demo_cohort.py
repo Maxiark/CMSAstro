@@ -63,7 +63,7 @@ async def main() -> None:
         events = await store.list_events()
         probnik_ev = next((e for e in events if e["title"] == "Осенний отборочный пробник 2026"), None)
         if probnik_ev is None:
-            probnik_ev = await store.create_event("probnik_autumn_2026", "1.0.0", "Осенний отборочный пробник 2026", {})
+            probnik_ev = await store.create_event("works", "1.0.0", "Осенний отборочный пробник 2026", {})
             print(f"[+] Created event: {probnik_ev['title']}")
 
         subjects = await store.list_subjects_for_import()
@@ -78,7 +78,7 @@ async def main() -> None:
             await store.write_fact(
                 gid=cand["gid"],
                 event_id=probnik_ev["event_id"],
-                field_key="mod.probnik_autumn_2026.score",
+                field_key="mod.works.score",
                 value=sc,
                 idempotency_key=f"demo-probnik-{probnik_ev['event_id']}-{cand['gid']}",
                 created_by="script:seed_demo_cohort",

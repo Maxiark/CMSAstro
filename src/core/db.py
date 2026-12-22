@@ -666,6 +666,30 @@ def _map_legacy_role(preset_role: str) -> str:
     return "APPLICANT"
 
 
+
+
+def _replace_module_refs_in_obj(obj: Any, old_module_id: str, new_module_id: str) -> Any:
+    """Recursively replace mod.<old_module_id>. prefixes in JSON-like config structures."""
+    old_prefix = f"mod.{old_module_id}."
+    new_prefix = f"mod.{new_module_id}."
+    if isinstance(obj, str):
+        if old_prefix in obj:
+            return obj.replace(old_prefix, new_prefix)
+        if obj == old_module_id:
+            return new_module_id
+        return obj
+    if isinstance(obj, list):
+        return [_replace_module_refs_in_obj(x, old_module_id, new_module_id) for x in obj]
+    if isinstance(obj, dict):
+        return {
+            (k.replace(old_prefix, new_prefix) if isinstance(k, str) and old_prefix in k else k): _replace_module_refs_in_obj(
+                v, old_module_id, new_module_id
+            )
+            for k, v in obj.items()
+        }
+    return obj
+
+
 class CoreStore(Protocol):
     """Minimal data-access interface separating Core HTTP routes from storage details."""
 
@@ -1106,6 +1130,9 @@ class CoreStore(Protocol):
 
     async def save_event_config(self, event_id: UUID, cfg: dict[str, Any]) -> None:
         """Persist raw JSON config dict for an event (core primitive for decoupled modules)."""
+
+    async def migrate_module_id(self, old_module_id: str, new_module_id: str) -> dict[str, int]:
+        """Idempotently migrate events, field_registry, facts, configs, and settings from old_module_id to new_module_id."""
 
     async def get_camp_timetable(self, event_id: UUID) -> dict[str, Any]:
         """Return template-driven matrix timetable (days -> rows -> group cells) for a camp."""
@@ -3318,6 +3345,155 @@ class PostgresCoreStore:
         """Persist raw JSON config dict for an event in Postgres core.events."""
         async with self._pool.acquire() as conn:
             await self._save_event_cfg_pg(conn, event_id, cfg)
+
+    async def migrate_module_id(self, old_module_id: str, new_module_id: str) -> dict[str, int]:
+        """Idempotently migrate events, field_registry, facts, configs, and settings from old_module_id to new_module_id."""
+        stats = {"events": 0, "fields": 0, "facts": 0, "configs": 0, "modules_removed": 0}
+        if not old_module_id or not new_module_id or old_module_id == new_module_id:
+            return stats
+        old_prefix = f"mod.{old_module_id}."
+        new_prefix = f"mod.{new_module_id}."
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                old_mods = await conn.fetch(
+                    "SELECT module_id, version, manifest_json, api_key_hash FROM core.module_registry WHERE module_id = $1",
+                    old_module_id,
+                )
+                for row in old_mods:
+                    exists_new = await conn.fetchval(
+                        "SELECT 1 FROM core.module_registry WHERE module_id = $1 AND version = $2",
+                        new_module_id,
+                        row["version"],
+                    )
+                    if not exists_new:
+                        m_obj = row["manifest_json"]
+                        if isinstance(m_obj, str):
+                            m_obj = json.loads(m_obj)
+                        if isinstance(m_obj, dict):
+                            m_obj = _replace_module_refs_in_obj(m_obj, old_module_id, new_module_id)
+                            m_obj["module_id"] = new_module_id
+                        await conn.execute(
+                            """
+                            INSERT INTO core.module_registry (module_id, version, manifest_json, api_key_hash)
+                            VALUES ($1, $2, $3::jsonb, $4)
+                            ON CONFLICT (module_id, version) DO NOTHING
+                            """,
+                            new_module_id,
+                            row["version"],
+                            json.dumps(m_obj, ensure_ascii=False),
+                            row["api_key_hash"],
+                        )
+
+                ev_rows = await conn.fetch(
+                    "UPDATE core.events SET module_id = $2 WHERE module_id = $1 RETURNING event_id",
+                    old_module_id,
+                    new_module_id,
+                )
+                stats["events"] = len(ev_rows)
+
+                field_rows = await conn.fetch(
+                    """
+                    SELECT field_key, namespace, owner_module, data_type, visibility, description
+                    FROM core.field_registry
+                    WHERE owner_module = $1 OR field_key LIKE $2
+                    """,
+                    old_module_id,
+                    old_prefix + "%",
+                )
+                for fr in field_rows:
+                    old_key = str(fr["field_key"])
+                    new_key = (
+                        new_prefix + old_key[len(old_prefix):]
+                        if old_key.startswith(old_prefix)
+                        else old_key
+                    )
+                    await conn.execute(
+                        """
+                        INSERT INTO core.field_registry
+                            (field_key, namespace, owner_module, data_type, visibility, description)
+                        VALUES ($1, $2, $3, $4, $5, $6)
+                        ON CONFLICT (field_key) DO UPDATE SET owner_module = EXCLUDED.owner_module
+                        """,
+                        new_key,
+                        fr["namespace"],
+                        new_module_id,
+                        fr["data_type"],
+                        fr["visibility"],
+                        fr["description"],
+                    )
+                    stats["fields"] += 1
+                    if new_key != old_key:
+                        f_res = await conn.fetch(
+                            "UPDATE core.facts SET field_key = $2 WHERE field_key = $1 RETURNING fact_id",
+                            old_key,
+                            new_key,
+                        )
+                        stats["facts"] += len(f_res)
+                        await conn.execute(
+                            "UPDATE core.import_batches SET field_key = $2 WHERE field_key = $1",
+                            old_key,
+                            new_key,
+                        )
+                        await conn.execute(
+                            "DELETE FROM core.field_registry WHERE field_key = $1",
+                            old_key,
+                        )
+
+                cfg_rows = await conn.fetch(
+                    """
+                    SELECT event_id, config_json
+                    FROM core.events
+                    WHERE config_json::text LIKE $1 OR config_json::text LIKE $2
+                    """,
+                    "%" + old_prefix + "%",
+                    "%" + old_module_id + "%",
+                )
+                for cr in cfg_rows:
+                    raw_cfg = cr["config_json"]
+                    cfg_obj = json.loads(raw_cfg) if isinstance(raw_cfg, str) else dict(raw_cfg or {})
+                    updated_cfg = _replace_module_refs_in_obj(cfg_obj, old_module_id, new_module_id)
+                    if updated_cfg != cfg_obj:
+                        await conn.execute(
+                            "UPDATE core.events SET config_json = $2::jsonb WHERE event_id = $1",
+                            cr["event_id"],
+                            json.dumps(updated_cfg, ensure_ascii=False),
+                        )
+                        stats["configs"] += 1
+
+                await conn.execute(
+                    "UPDATE core.sso_tickets SET module_id = $2 WHERE module_id = $1",
+                    old_module_id,
+                    new_module_id,
+                )
+
+                s_row = await conn.fetchrow(
+                    "SELECT value_json FROM core.site_settings WHERE key = 'module_names'"
+                )
+                if s_row and s_row["value_json"]:
+                    names_obj = (
+                        json.loads(s_row["value_json"])
+                        if isinstance(s_row["value_json"], str)
+                        else dict(s_row["value_json"])
+                    )
+                    if isinstance(names_obj, dict) and old_module_id in names_obj:
+                        old_val = names_obj.pop(old_module_id)
+                        if new_module_id not in names_obj and old_val:
+                            names_obj[new_module_id] = old_val
+                        await conn.execute(
+                            """
+                            UPDATE core.site_settings
+                            SET value_json = $1::jsonb, updated_at = NOW()
+                            WHERE key = 'module_names'
+                            """,
+                            json.dumps(names_obj, ensure_ascii=False),
+                        )
+
+                del_rows = await conn.fetch(
+                    "DELETE FROM core.module_registry WHERE module_id = $1 RETURNING module_id",
+                    old_module_id,
+                )
+                stats["modules_removed"] = len(del_rows)
+        return stats
 
     async def get_camp_schedule(self, event_id: UUID) -> list[dict[str, Any]]:
         """Return day-by-day camp lesson schedule slots sorted by day, time, and group."""
@@ -6897,6 +7073,88 @@ class InMemoryCoreStore:
         ev = self.events.get(event_id)
         if ev is not None:
             ev["config_json"] = dict(cfg)
+
+    async def migrate_module_id(self, old_module_id: str, new_module_id: str) -> dict[str, int]:
+        """Idempotently migrate events, field_registry, facts, configs, and settings in-memory."""
+        stats = {"events": 0, "fields": 0, "facts": 0, "configs": 0, "modules_removed": 0}
+        if not old_module_id or not new_module_id or old_module_id == new_module_id:
+            return stats
+        old_prefix = f"mod.{old_module_id}."
+        new_prefix = f"mod.{new_module_id}."
+
+        if old_module_id in self.modules:
+            ver, manifest, key_hash = self.modules.pop(old_module_id)
+            if new_module_id not in self.modules:
+                new_mf = _replace_module_refs_in_obj(manifest, old_module_id, new_module_id)
+                if isinstance(new_mf, dict):
+                    new_mf["module_id"] = new_module_id
+                self.modules[new_module_id] = (ver, new_mf, key_hash)
+            stats["modules_removed"] = 1
+
+        for ev in self.events.values():
+            if ev.get("module_id") == old_module_id:
+                ev["module_id"] = new_module_id
+                stats["events"] += 1
+            cfg = ev.get("config_json") or {}
+            new_cfg = _replace_module_refs_in_obj(cfg, old_module_id, new_module_id)
+            if new_cfg != cfg:
+                ev["config_json"] = new_cfg
+                stats["configs"] += 1
+
+        key_renames: dict[str, str] = {}
+        for fkey, item in list(self.field_registry.items()):
+            if item.owner_module == old_module_id or fkey.startswith(old_prefix):
+                new_key = (
+                    new_prefix + fkey[len(old_prefix):]
+                    if fkey.startswith(old_prefix)
+                    else fkey
+                )
+                if new_key != fkey:
+                    key_renames[fkey] = new_key
+                    self.field_registry.pop(fkey, None)
+                if new_key not in self.field_registry:
+                    self.field_registry[new_key] = FieldCatalogItem(
+                        field_key=new_key,
+                        namespace=item.namespace,
+                        owner_module=new_module_id,
+                        data_type=item.data_type,
+                        visibility=item.visibility,
+                        description=item.description,
+                    )
+                else:
+                    existing_item = self.field_registry[new_key]
+                    self.field_registry[new_key] = FieldCatalogItem(
+                        field_key=existing_item.field_key,
+                        namespace=existing_item.namespace,
+                        owner_module=new_module_id,
+                        data_type=existing_item.data_type,
+                        visibility=existing_item.visibility,
+                        description=existing_item.description,
+                    )
+                stats["fields"] += 1
+
+        if key_renames:
+            for fact in self.facts:
+                old_fk = fact.get("field_key")
+                if old_fk in key_renames:
+                    fact["field_key"] = key_renames[old_fk]
+                    stats["facts"] += 1
+            for batch in self.import_batches:
+                old_fk = batch.get("field_key")
+                if old_fk in key_renames:
+                    batch["field_key"] = key_renames[old_fk]
+
+        for ticket in self.sso_tickets.values():
+            if ticket.get("module_id") == old_module_id:
+                ticket["module_id"] = new_module_id
+
+        mod_names = self.site_settings.get("module_names")
+        if isinstance(mod_names, dict) and old_module_id in mod_names:
+            old_val = mod_names.pop(old_module_id)
+            if new_module_id not in mod_names and old_val:
+                mod_names[new_module_id] = old_val
+
+        return stats
 
     async def get_camp_timetable(self, event_id: UUID) -> dict[str, Any]:
         """Return template-driven matrix timetable from in-memory config_json."""

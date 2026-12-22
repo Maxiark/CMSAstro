@@ -103,7 +103,7 @@ class Wave18Tests(unittest.TestCase):
 
         r_ren = self.client.post(
             "/admin/settings/modules/rename",
-            data={"module_id": "probnik_autumn_2026", "display_name": "Олимпиадные работы"},
+            data={"module_id": "works", "display_name": "Олимпиадные работы"},
             follow_redirects=False,
         )
         self.assertEqual(r_ren.status_code, 303)

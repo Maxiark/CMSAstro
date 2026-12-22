@@ -29,7 +29,7 @@ class TestWave5UiPortal(unittest.TestCase):
         self.log_port = LogPortEmitter()
 
         manifest = yaml.safe_load(
-            (REPO_ROOT / "src/modules/probnik/manifest.yaml").read_text("utf-8")
+            (REPO_ROOT / "src/modules/works/manifest.yaml").read_text("utf-8")
         )
         self.mod_id = manifest["module_id"]
         self.store.modules[self.mod_id] = (manifest["version"], manifest, hash_api_key("k1"))
@@ -57,7 +57,7 @@ class TestWave5UiPortal(unittest.TestCase):
         }
         self.gid_kid = uuid4()
         self.store.subjects[self.gid_kid] = {"grade": 9, "region": "Moscow", "status": "ACTIVE", "full_name": "Смирнов Алексей"}
-        self.store.facts.append({"gid": self.gid_kid, "event_id": self.event_id, "field_key": "mod.probnik_autumn_2026.score", "value": 95, "grade_at_event": 9, "created_by": "module:probnik"})
+        self.store.facts.append({"gid": self.gid_kid, "event_id": self.event_id, "field_key": "mod.works.score", "value": 95, "grade_at_event": 9, "created_by": "module:probnik"})
 
         self.store.users["admin"] = {"user_id": uuid4(), "role": "ADMIN", "global_roles": {"SYSTEM_ADMIN"}, "password_hash": hash_password("Adm1!")}
         self.store.users["support"] = {"user_id": uuid4(), "role": "SUPPORT", "global_roles": {"SUPPORT"}, "password_hash": hash_password("Sup1!")}

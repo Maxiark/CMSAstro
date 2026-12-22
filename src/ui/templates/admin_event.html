@@ -13,7 +13,7 @@
     <div>
       <h2 style="margin:0;">{{ ev.title }}</h2>
       <div style="font-size:12.5px;color:var(--muted);margin-top:4px;">
-        Раздел: <strong>{% if ev.module_id == 'probnik' %}Работы{% else %}{{ ev.module_id }}{% endif %}</strong>
+        Раздел: <strong>{% if ev.module_id in ('works', 'probnik') %}Работы{% else %}{{ ev.module_id }}{% endif %}</strong>
         {% if ev.event_dates %} · {{ ev.event_dates }}{% endif %} ·
         Статус: <span class="badge {% if ev.frozen %}b-red{% else %}b-ok{% endif %}">{{ "Заморожено" if ev.frozen else ev.status }}</span> ·
         Участников: <strong>{{ participants|length }}</strong>

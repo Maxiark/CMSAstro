@@ -174,6 +174,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `set_work_task_score(self, event_id: UUID, local_id: str, task_id: str, score: float | None, actor: str) -> dict[str, Any]` — Set a participant's score on a specific task, recompute total, and sync total to core.facts.
   - `get_event_config(self, event_id: UUID) -> dict[str, Any]` — Return raw JSON config dict for an event (core primitive for decoupled modules).
   - `save_event_config(self, event_id: UUID, cfg: dict[str, Any]) -> None` — Persist raw JSON config dict for an event (core primitive for decoupled modules).
+  - `migrate_module_id(self, old_module_id: str, new_module_id: str) -> dict[str, int]` — Idempotently migrate events, field_registry, facts, configs, and settings from old_module_id to new_module_id.
   - `get_camp_timetable(self, event_id: UUID) -> dict[str, Any]` — Return template-driven matrix timetable (days -> rows -> group cells) for a camp.
   - `init_camp_timetable_day(self, event_id: UUID, day_key: str, day_label: str, pairs_count: int, pair_times: list[str] | None) -> dict[str, Any]` — Initialize or reset a camp timetable day from the customizable pair & regime template.
   - `update_camp_timetable_cell(self, event_id: UUID, day_key: str, row_id: str, group_name: str, subject: str, teacher: str, room: str, span: int) -> dict[str, Any]` — Update one (row, group) cell with optional colspan in the camp timetable matrix.
@@ -299,6 +300,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `update_camp_headcount_person(self, event_id: UUID, kind: str, person_key: str, payload: dict[str, Any]) -> bool` — Update arrival/departure schedule, on-site flag, and dietary note for a person.
   - `get_event_config(self, event_id: UUID) -> dict[str, Any]` — Return raw JSON config dict for an event from Postgres core.events.
   - `save_event_config(self, event_id: UUID, cfg: dict[str, Any]) -> None` — Persist raw JSON config dict for an event in Postgres core.events.
+  - `migrate_module_id(self, old_module_id: str, new_module_id: str) -> dict[str, int]` — Idempotently migrate events, field_registry, facts, configs, and settings from old_module_id to new_module_id.
   - `get_camp_schedule(self, event_id: UUID) -> list[dict[str, Any]]` — Return day-by-day camp lesson schedule slots sorted by day, time, and group.
   - `upsert_camp_schedule_slot(self, event_id: UUID, day: str, time_range: str, group_name: str, subject: str, teacher: str, room: str, note: str, slot_id: str) -> dict[str, Any]` — Create or update a camp schedule slot in Postgres config_json.
   - `delete_camp_schedule_slot(self, event_id: UUID, slot_id: str) -> bool` — Delete a camp schedule slot from Postgres config_json.
@@ -452,6 +454,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `set_work_task_score(self, event_id: UUID, local_id: str, task_id: str, score: float | None, actor: str) -> dict[str, Any]` — Set a participant's score on an in-memory work task, recompute sum, and sync to core.facts.
   - `get_event_config(self, event_id: UUID) -> dict[str, Any]` — Return raw JSON config dict for an event from in-memory store.
   - `save_event_config(self, event_id: UUID, cfg: dict[str, Any]) -> None` — Persist raw JSON config dict for an event in in-memory store.
+  - `migrate_module_id(self, old_module_id: str, new_module_id: str) -> dict[str, int]` — Idempotently migrate events, field_registry, facts, configs, and settings in-memory.
   - `get_camp_timetable(self, event_id: UUID) -> dict[str, Any]` — Return template-driven matrix timetable from in-memory config_json.
   - `init_camp_timetable_day(self, event_id: UUID, day_key: str, day_label: str, pairs_count: int, pair_times: list[str] | None) -> dict[str, Any]` — Initialize or reset an in-memory camp timetable day from the customizable template.
   - `update_camp_timetable_cell(self, event_id: UUID, day_key: str, row_id: str, group_name: str, subject: str, teacher: str, room: str, span: int) -> dict[str, Any]` — Update one (row, group) cell with optional colspan in the camp timetable matrix in memory.
@@ -604,7 +607,16 @@ Production Notifier Worker & Transports: Priority 1) Yandex SMTP -> 2) Telegram 
 Layer 3: Independent Event Modules (zero direct DB or PII access).
 
 
-## `src/modules/camp_schedule.py`
+## `src/modules/camp/__init__.py`
+Camp module package (schedule, timetable, plusnik, housing, headcount, UI router).
+
+
+## `src/modules/camp/router.py`
+Camp module UI router (selection, timetable, groups, plusnik, housing, headcount, forms, portal).
+
+- **`build_camp_router(deps: UiPortalDeps) -> APIRouter`** — Create Camp module sub-router mounted into the unified portal.
+
+## `src/modules/camp/schedule.py`
 Decoupled camp schedule module helpers operating strictly via CoreStore get/save_event_config.
 
 - **`format_day_label(day_key: str) -> str`** — Format an ISO date string as 'DD.MM.YYYY, пн' or return the raw key.
@@ -614,11 +626,20 @@ Decoupled camp schedule module helpers operating strictly via CoreStore get/save
 - **`save_day_bulk(store: CoreStore, event_id: UUID, day_key: str, rows_payload: list[dict[str, Any]]) -> dict[str, Any] | None`** — Save all rows and cells of a camp timetable day in one atomic config update.
 - **`swap_pair_cells(store: CoreStore, event_id: UUID, day_key: str, row_id: str, group_idx: int, group_names: list[str], direction: str, target_row_id: str) -> bool`** — Swap a pair cell (or merged colspan block) with the adjacent or target pair row, skipping common rows.
 
-## `src/modules/probnik/__init__.py`
+## `src/modules/rating/__init__.py`
+Rating module package (weighted formulas, computation, CSV export, UI router).
+
+
+## `src/modules/rating/router.py`
+Rating module UI router (weighted multi-source formulas, computation, CSV export).
+
+- **`build_rating_router(deps: UiPortalDeps) -> APIRouter`** — Create Rating module sub-router mounted into the unified portal.
+
+## `src/modules/works/__init__.py`
 Reference Event Module #1: Written Practice Exam (Probnik) using blind local_id only.
 
 
-## `src/modules/probnik/client.py`
+## `src/modules/works/client.py`
 HTTP API client for independent event modules — zero direct imports of Core DB or Drivers.
 
 - **class `CoreApiClient`** — Thin async HTTP client communicating strictly with the 9 narrow Core API endpoints.
@@ -626,7 +647,12 @@ HTTP API client for independent event modules — zero direct imports of Core DB
   - `write_facts(self, event_id: UUID, items: list[dict[str, Any]]) -> dict[str, Any]` — Submit batch of append-only facts for local_id values.
   - `notify(self, event_id: UUID, local_ids: list[str], template_id: str, flat_vars: dict[str, Any], idempotency_prefix: str) -> dict[str, Any]` — Request Core to enqueue template notifications via Notifier Driver.
 
-## `src/modules/probnik/service.py`
+## `src/modules/works/router.py`
+Works module UI router (events, task matrices, score recording/import, staff, freeze, audit).
+
+- **`build_works_router(deps: UiPortalDeps) -> APIRouter`** — Create Works module sub-router mounted into the unified portal.
+
+## `src/modules/works/service.py`
 Reference 4-step workflow for Probnik module: invite -> register -> RSVP -> grade.
 
 - **class `LocalParticipation`** — Module-local participation state keyed strictly by blind local_id.
@@ -646,6 +672,16 @@ Universal strictly-escaped HTML form renderer for declarative form.schema.json f
 - **`render_form_html(form_schema: dict[str, Any], submit_url: str, show_storage_badges: bool) -> str`** — Render any valid form.schema.json into a clean, XSS-safe HTML5 form.
 
 ## `src/ui/router.py`
-Thin Unified Web Portal router (Jinja2 SSR + HTMX) over Minimal Core.
+Core Unified Web Portal router (auth, profile, admin, users, invites, import, dossiers) mounting modular feature routers.
 
-- **`build_ui_router(store: CoreStore, log_port: LogPortEmitter, cookie_secure: bool, cookie_domain: str | None, pii_cipher: Any, file_vault: FileVaultDriver | None) -> APIRouter`** — Create SSR/HTMX portal router bound to CoreStore and LogPortEmitter.
+- **`build_ui_router(store: CoreStore, log_port: LogPortEmitter, cookie_secure: bool, cookie_domain: str | None, pii_cipher: Any, file_vault: FileVaultDriver | None) -> APIRouter`** — Create Core SSR/HTMX portal router and mount Camp, Works, and Rating module routers.
+
+## `src/ui/shared.py`
+Shared UI portal dependencies, constants, auth helpers, and Jinja2 context builders.
+
+- **class `UiPortalDeps`** — Shared dependency container passed from Core UI router to modular feature routers.
+  - `current_human_optional(self, olympiad_session: str | None) -> HumanPrincipal | None` — Resolve optional human principal from HttpOnly session cookie.
+  - `require_ui_human(self, olympiad_session: str | None) -> HumanPrincipal` — Require authenticated human session for portal routes.
+  - `render(self, template_name: str, context: dict[str, Any], status_code: int) -> HTMLResponse` — Render Jinja2 template directly to HTMLResponse.
+  - `can_manage_event(self, human: HumanPrincipal, event_id: UUID) -> bool` — Return True if human is global admin or assigned event staff with management rights.
+  - `ctx(self, request: Request, human: HumanPrincipal | None, active_nav: str) -> dict[str, Any]` — Build common Jinja2 template context shared across Core and all module UI pages.

@@ -26,7 +26,7 @@ class TestAuditProtocolAndFreeze(unittest.TestCase):
         self.log_port = LogPortEmitter()
 
         manifest = yaml.safe_load(
-            (REPO_ROOT / "src/modules/probnik/manifest.yaml").read_text("utf-8")
+            (REPO_ROOT / "src/modules/works/manifest.yaml").read_text("utf-8")
         )
         self.mod_id = manifest["module_id"]
         self.mod_key = "audit_test_key"
@@ -104,7 +104,7 @@ class TestAuditProtocolAndFreeze(unittest.TestCase):
                 "items": [
                     {
                         "local_id": lid,
-                        "field_key": "mod.probnik_autumn_2026.score",
+                        "field_key": "mod.works.score",
                         "value": 91,
                         "idempotency_key": "proto_score_1",
                     }
@@ -150,7 +150,7 @@ class TestAuditProtocolAndFreeze(unittest.TestCase):
                 "items": [
                     {
                         "local_id": lid,
-                        "field_key": "mod.probnik_autumn_2026.score",
+                        "field_key": "mod.works.score",
                         "value": 99,
                         "idempotency_key": "after_freeze_1",
                     }

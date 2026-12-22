@@ -26,7 +26,7 @@ class TestWave4RolesPickAndMerge(unittest.TestCase):
         self.log_port = LogPortEmitter()
 
         manifest = yaml.safe_load(
-            (REPO_ROOT / "src/modules/probnik/manifest.yaml").read_text("utf-8")
+            (REPO_ROOT / "src/modules/works/manifest.yaml").read_text("utf-8")
         )
         self.mod_id = manifest["module_id"]
         self.mod_key = "wave4_secret_key"
@@ -42,8 +42,8 @@ class TestWave4RolesPickAndMerge(unittest.TestCase):
                 description=m["description"],
             )
         # Add a hidden trainer note field (visible_to_subject=False)
-        self.store.field_registry["mod.probnik_autumn_2026.internal_note"] = FieldCatalogItem(
-            field_key="mod.probnik_autumn_2026.internal_note",
+        self.store.field_registry["mod.works.internal_note"] = FieldCatalogItem(
+            field_key="mod.works.internal_note",
             namespace=f"mod.{self.mod_id}",
             owner_module=self.mod_id,
             data_type="string",
@@ -77,8 +77,8 @@ class TestWave4RolesPickAndMerge(unittest.TestCase):
         self.store.users["kid"] = {"user_id": self.kid_uid, "role": "APPLICANT", "global_roles": {"USER"}, "password_hash": hash_password("Kid1!"), "subject_gid": self.gid_1}
 
         # Seed one visible fact and one hidden trainer note for gid_1
-        self.store.facts.append({"gid": self.gid_1, "event_id": self.event_id, "field_key": "mod.probnik_autumn_2026.score", "value": 88, "grade_at_event": 10, "created_by": "module:probnik"})
-        self.store.facts.append({"gid": self.gid_1, "event_id": self.event_id, "field_key": "mod.probnik_autumn_2026.internal_note", "value": "Подозрение на списывание", "grade_at_event": 10, "created_by": "user:trainer"})
+        self.store.facts.append({"gid": self.gid_1, "event_id": self.event_id, "field_key": "mod.works.score", "value": 88, "grade_at_event": 10, "created_by": "module:probnik"})
+        self.store.facts.append({"gid": self.gid_1, "event_id": self.event_id, "field_key": "mod.works.internal_note", "value": "Подозрение на списывание", "grade_at_event": 10, "created_by": "user:trainer"})
 
         self.app = create_app(store=self.store, log_port=self.log_port, start_tcp_log_port=False, cookie_secure=False)
         self.client = TestClient(self.app)
@@ -89,8 +89,8 @@ class TestWave4RolesPickAndMerge(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         body = r.json()
         self.assertNotIn(str(self.gid_1), str(body))
-        self.assertEqual(body["visible_facts"]["mod.probnik_autumn_2026.score"], 88)
-        self.assertNotIn("mod.probnik_autumn_2026.internal_note", body["visible_facts"])
+        self.assertEqual(body["visible_facts"]["mod.works.score"], 88)
+        self.assertNotIn("mod.works.internal_note", body["visible_facts"])
 
     def test_event_roles_validated_against_module_manifest(self) -> None:
         self.client.post("/core/auth/login", json={"login": "admin", "password": "Adm1!"})

@@ -71,6 +71,8 @@ async def sync_builtin_modules(store: CoreStore, modules_dir: Path | None = None
         raw_key = "mod_" + secrets.token_urlsafe(24)
         await store.register_module(manifest, hash_api_key(raw_key))
         registered += 1
+    # Wave 19: auto-migrate legacy probnik_autumn_2026 module IDs/fields/configs into works
+    await store.migrate_module_id("probnik_autumn_2026", "works")
     return registered
 
 def create_app(

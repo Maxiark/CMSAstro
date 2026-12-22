@@ -98,7 +98,7 @@
         Название испытания / тура
         <input type="text" name="metric_name" id="import-metric-name" value="Итоговый балл" placeholder="Напр. Тур 1 (теория) или Осенний пробник" oninput="updateMetricKeyPreview()">
         <span style="font-size:11.5px;font-weight:400;color:var(--muted);">
-          Системный ключ: <code id="metric-key-preview">mod.probnik.itogovyy_ball</code>
+          Системный ключ: <code id="metric-key-preview">mod.works.itogovyy_ball</code>
         </span>
       </label>
     </div>
@@ -106,7 +106,7 @@
     <details style="font-size:12.5px;color:var(--muted);">
       <summary style="cursor:pointer;">Указать технический ключ метрики вручную (если нужно перезаписать существующий)</summary>
       <div style="margin-top:6px;">
-        <input type="text" name="field_key" id="import-field-key-manual" placeholder="Оставьте пустым для автогенерации (напр. mod.probnik.score)" style="width:100%;max-width:420px;">
+        <input type="text" name="field_key" id="import-field-key-manual" placeholder="Оставьте пустым для автогенерации (напр. mod.works.score)" style="width:100%;max-width:420px;">
       </div>
     </details>
 
@@ -133,7 +133,7 @@ function updateMetricKeyPreview() {
   const prev = document.getElementById('metric-key-preview');
   if (!sel || !inp || !prev) return;
   const opt = sel.options[sel.selectedIndex];
-  const mod = (opt && opt.getAttribute('data-mod')) || 'probnik';
+  const mod = (opt && opt.getAttribute('data-mod')) || 'works';
   const raw = (inp.value || '').trim().toLowerCase();
   let tr = '';
   for (const ch of raw) tr += (_cyrMap[ch] !== undefined ? _cyrMap[ch] : ch);

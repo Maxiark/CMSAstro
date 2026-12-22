@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
 
-from src.modules.probnik.client import CoreApiClient
+from src.modules.works.client import CoreApiClient
 
 
 @dataclass
@@ -22,7 +22,7 @@ class LocalParticipation:
 class ProbnikModuleService:
     """Self-contained event logic for Probnik operating solely on local_id via CoreApiClient."""
 
-    def __init__(self, core_client: CoreApiClient, module_id: str = "probnik_autumn_2026") -> None:
+    def __init__(self, core_client: CoreApiClient, module_id: str = "works") -> None:
         """Bind module service to its CoreApiClient and local state dictionary."""
         self.core = core_client
         self.module_id = module_id
@@ -52,7 +52,7 @@ class ProbnikModuleService:
             await self.core.notify(
                 event_id=event_id,
                 local_ids=invited_ids,
-                template_id="probnik_invite",
+                template_id="works_invite",
                 flat_vars={"event": "Осенний пробник 2026"},
                 idempotency_prefix=f"inv_{event_id.hex[:8]}",
             )
@@ -103,7 +103,7 @@ class ProbnikModuleService:
             await self.core.notify(
                 event_id=event_id,
                 local_ids=graded_ids,
-                template_id="probnik_result",
+                template_id="works_result",
                 flat_vars={"event": "Осенний пробник 2026"},
                 idempotency_prefix=f"res_{event_id.hex[:8]}",
             )

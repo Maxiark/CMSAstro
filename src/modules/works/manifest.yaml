@@ -1,4 +1,4 @@
-module_id: "probnik_autumn_2026"
+module_id: "works"
 version: "1.0.0"
 display_name: "Работы"
 
@@ -30,12 +30,12 @@ cohort_read:
 
 facts_write:
   metrics:
-    - key: "mod.probnik_autumn_2026.score"
+    - key: "mod.works.score"
       data_type: "decimal"
       visibility: "public_to_modules"
       visible_to_subject: true
       description: "Итоговый балл за осенний пробник 2026"
-    - key: "mod.probnik_autumn_2026.attendance"
+    - key: "mod.works.attendance"
       data_type: "enum"
       visibility: "public_to_modules"
       visible_to_subject: true
@@ -43,7 +43,7 @@ facts_write:
 
 drivers:
   notifications:
-    allowed_templates: ["probnik_invite", "probnik_rsvp", "probnik_result"]
+    allowed_templates: ["works_invite", "works_rsvp", "works_result"]
   files:
     allow_classes: ["event_ttl"]
     ttl_days: 30
@@ -52,8 +52,8 @@ drivers:
 
 events:
   subscribe: []
-  publish: ["module.probnik_autumn_2026.graded"]
+  publish: ["module.works.graded"]
 
 forms:
-  - form_id: "probnik_reg"
-    schema_file: "forms/probnik_reg.json"
+  - form_id: "works_reg"
+    schema_file: "forms/works_reg.json"
