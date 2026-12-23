@@ -586,3 +586,50 @@ class UiPortalDeps:
             "active_nav": active_nav,
             **extra,
         }
+
+
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]{2,}$")
+_PHONE_ALLOWED_RE = re.compile(r"^[+\d][\d\s\-()]{8,24}$")
+_TG_RE = re.compile(r"^(@?[a-zA-Z0-9_]{5,32}|https?://t\.me/[a-zA-Z0-9_]{5,32})$")
+
+
+def validate_profile_fields(updates: dict[str, Any], grade_raw: str = "") -> list[str]:
+    """Validate format of student profile fields (email, phone, birth_date, telegram, grade); return Russian error list."""
+    errors: list[str] = []
+
+    email = str(updates.get("email") or "").strip()
+    if email and not _EMAIL_RE.match(email):
+        errors.append("Некорректный формат Email (пример: student@example.ru)")
+
+    for key, label in (("phone", "Телефон"), ("parent_phone", "Телефон родителя")):
+        raw = str(updates.get(key) or "").strip()
+        if raw:
+            digits = re.sub(r"\D", "", raw)
+            if not _PHONE_ALLOWED_RE.match(raw) or not (10 <= len(digits) <= 15):
+                errors.append(f"Некорректный формат поля «{label}» (укажите 10–15 цифр, напр. +7 999 123-45-67)")
+
+    bdate = str(updates.get("birth_date") or "").strip()
+    if bdate:
+        parsed_ok = False
+        cur_year = datetime.now(timezone.utc).year
+        for fmt in ("%d.%m.%Y", "%Y-%m-%d"):
+            try:
+                dt = datetime.strptime(bdate, fmt)
+                if 1920 <= dt.year <= cur_year:
+                    parsed_ok = True
+                    break
+            except ValueError:
+                pass
+        if not parsed_ok:
+            errors.append("Некорректная дата рождения (используйте формат ДД.ММ.ГГГГ, напр. 14.05.2010)")
+
+    tg = str(updates.get("telegram") or "").strip()
+    if tg and not _TG_RE.match(tg):
+        errors.append("Некорректный Telegram (укажите @username от 5 символов латиницей/цифрами/подчёркиванием)")
+
+    g_s = str(grade_raw or "").strip()
+    if g_s:
+        if not g_s.isdigit() or not (1 <= int(g_s) <= 12):
+            errors.append("Класс должен быть числом от 1 до 12")
+
+    return errors

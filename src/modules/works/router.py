@@ -259,17 +259,23 @@ def build_works_router(deps: UiPortalDeps) -> APIRouter:
     @router.post("/admin/events/{event_id}/settings")
     async def admin_event_save_settings(
         event_id: UUID,
+        title: str = Form(default=""),
         start_date: str = Form(default=""),
         end_date: str = Form(default=""),
         dates: str = Form(default=""),
         metric_key: str = Form(default=""),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
-        """Save Work settings: dates and optional custom metric_key override."""
+        """Save Work settings: title, dates, and optional custom metric_key override."""
         if not await _can_manage_event(human, event_id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
         await store.update_event_settings(
-            event_id, start_date=start_date, end_date=end_date, dates_label=dates, metric_key=metric_key
+            event_id,
+            start_date=start_date,
+            end_date=end_date,
+            dates_label=dates,
+            metric_key=metric_key,
+            title=title,
         )
         log_port.emit(f"user:{human.user_id}", "events.settings.save", str(event_id), "ALLOW")
         return RedirectResponse(f"/admin/events/{event_id}?tab=settings&msg=Настройки+сохранены", status_code=status.HTTP_303_SEE_OTHER)

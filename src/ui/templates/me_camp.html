@@ -4,6 +4,9 @@
 {% if msg %}
   <div class="alert-ok">{{ msg }}</div>
 {% endif %}
+{% if err %}
+  <div class="alert-err">{{ err }}</div>
+{% endif %}
 
 <div class="card">
   <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
@@ -52,23 +55,103 @@
 </div>
 {% endif %}
 
-{% if my_schedule %}
+{% if my_schedule_days or my_schedule_past_days or my_schedule or unready_future_days %}
 <div class="card">
-  <h2 style="margin-top:0;">Моё расписание{% if my_group %} ({{ my_group }}){% endif %}</h2>
-  <table>
-    <thead><tr><th>День</th><th>Время</th><th>Занятие</th><th>Преподаватель</th><th>Ауд.</th></tr></thead>
-    <tbody>
-      {% for s in my_schedule %}
-        <tr>
-          <td><strong>{{ s.day }}</strong></td>
-          <td><code>{{ s.time_range }}</code></td>
-          <td><strong>{{ s.subject }}</strong></td>
-          <td>{{ s.teacher or "—" }}</td>
-          <td>{{ s.room or "—" }}</td>
-        </tr>
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+    <h2 style="margin:0;">Моё расписание{% if my_group %} ({{ my_group }}){% endif %}</h2>
+    {% if unready_future_days %}
+      <span class="muted" style="font-size:12px;">Расписание на следующие дни появится после публикации организаторами</span>
+    {% endif %}
+  </div>
+
+  {% if my_schedule_days %}
+    <div style="display:flex;flex-direction:column;gap:14px;">
+      {% for d in my_schedule_days %}
+      <div style="border:1px solid {% if d.is_today %}var(--accent){% else %}var(--border){% endif %};border-radius:10px;overflow:hidden;">
+        <div style="padding:8px 12px;background:{% if d.is_today %}var(--accent-bg){% else %}var(--soft){% endif %};border-bottom:1px solid var(--border);display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <strong style="font-size:14px;">{{ d.label }}</strong>
+          {% if d.is_today %}<span class="badge b-info">Сегодня</span>{% endif %}
+        </div>
+        <div style="overflow-x:auto;">
+          <table data-no-sort="1" style="margin:0;">
+            <thead><tr><th style="width:155px;">Время</th><th>Занятие / событие</th><th>Преподаватель</th><th style="width:110px;">Ауд.</th></tr></thead>
+            <tbody>
+              {% for s in d.rows %}
+                {% if s.is_common %}
+                <tr class="tt-regime-student" style="background:#334155;color:#f8fafc;font-weight:700;">
+                  <td style="color:#e2e8f0;white-space:nowrap;">{{ s.time_range }}</td>
+                  <td colspan="3" style="text-align:center;color:#ffffff;">{{ s.subject }}</td>
+                </tr>
+                {% else %}
+                <tr>
+                  <td style="white-space:nowrap;"><code>{{ s.time_range }}</code></td>
+                  <td><strong>{{ s.subject }}</strong></td>
+                  <td>{{ s.teacher or "—" }}</td>
+                  <td>{{ s.room or "—" }}</td>
+                </tr>
+                {% endif %}
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
       {% endfor %}
-    </tbody>
-  </table>
+    </div>
+  {% elif my_schedule and not my_schedule_past_days %}
+    <table>
+      <thead><tr><th>День</th><th>Время</th><th>Занятие</th><th>Преподаватель</th><th>Ауд.</th></tr></thead>
+      <tbody>
+        {% for s in my_schedule %}
+          <tr {% if s.is_common %}class="tt-regime-student" style="background:#334155;color:#f8fafc;font-weight:700;"{% endif %}>
+            <td><strong>{{ s.day }}</strong></td>
+            <td><code>{{ s.time_range }}</code></td>
+            <td><strong>{{ s.subject }}</strong></td>
+            <td>{{ s.teacher or "—" }}</td>
+            <td>{{ s.room or "—" }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% elif not my_schedule_past_days %}
+    <p class="muted" style="margin:0;font-size:13px;">Расписание на текущий день пока не опубликовано.</p>
+  {% endif %}
+
+  {% if my_schedule_past_days %}
+    <details style="margin-top:12px;">
+      <summary style="cursor:pointer;font-size:13px;font-weight:600;color:var(--muted);">Прошедшие дни ({{ my_schedule_past_days|length }})</summary>
+      <div style="display:flex;flex-direction:column;gap:12px;margin-top:10px;">
+        {% for d in my_schedule_past_days %}
+        <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden;opacity:0.9;">
+          <div style="padding:7px 12px;background:var(--soft);border-bottom:1px solid var(--border);">
+            <strong style="font-size:13.5px;">{{ d.label }}</strong>
+          </div>
+          <div style="overflow-x:auto;">
+            <table data-no-sort="1" style="margin:0;">
+              <thead><tr><th style="width:155px;">Время</th><th>Занятие / событие</th><th>Преподаватель</th><th style="width:110px;">Ауд.</th></tr></thead>
+              <tbody>
+                {% for s in d.rows %}
+                  {% if s.is_common %}
+                  <tr class="tt-regime-student" style="background:#334155;color:#f8fafc;font-weight:700;">
+                    <td style="color:#e2e8f0;white-space:nowrap;">{{ s.time_range }}</td>
+                    <td colspan="3" style="text-align:center;color:#ffffff;">{{ s.subject }}</td>
+                  </tr>
+                  {% else %}
+                  <tr>
+                    <td style="white-space:nowrap;"><code>{{ s.time_range }}</code></td>
+                    <td><strong>{{ s.subject }}</strong></td>
+                    <td>{{ s.teacher or "—" }}</td>
+                    <td>{{ s.room or "—" }}</td>
+                  </tr>
+                  {% endif %}
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+    </details>
+  {% endif %}
 </div>
 {% endif %}
 

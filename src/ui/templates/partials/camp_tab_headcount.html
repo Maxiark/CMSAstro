@@ -162,11 +162,11 @@
           <tr>
             <td>{{ lg.date }}</td>
             <td>{% if lg.event_type == 'depart' %}<span class="badge b-err">Уехал</span>{% else %}<span class="badge b-ok">Заехал</span>{% endif %}</td>
-            <td>{{ lg.person_key }}</td>
+            <td><strong>{{ lg.person_label or lg.person_key }}</strong></td>
             <td>{{ pos_map.get(lg.meal_pos, lg.meal_pos) }}</td>
             <td>{{ lg.return_date or '—' }}</td>
             <td class="muted">{{ lg.reason or '—' }}</td>
-            <td class="muted" style="font-size:11.5px;">{{ lg.actor or '—' }}</td>
+            <td class="muted" style="font-size:11.5px;">{{ lg.actor_label or lg.actor or '—' }}</td>
           </tr>
           {% endfor %}
         </tbody>

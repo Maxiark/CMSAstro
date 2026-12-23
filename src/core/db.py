@@ -1103,8 +1103,9 @@ class CoreStore(Protocol):
         end_date: str = "",
         dates_label: str = "",
         metric_key: str = "",
+        title: str = "",
     ) -> bool:
-        """Update event dates and optional default metric key inside config_json."""
+        """Update event title, dates, and optional default metric key."""
 
     async def get_work_tasks_and_scores(self, event_id: UUID) -> dict[str, Any]:
         """Return configured tasks (with max scores), per-participant task scores, and default metric key for a work event."""
@@ -3806,9 +3807,16 @@ class PostgresCoreStore:
         end_date: str = "",
         dates_label: str = "",
         metric_key: str = "",
+        title: str = "",
     ) -> bool:
-        """Update event dates and optional default metric key inside Postgres config_json."""
+        """Update event title, dates, and optional default metric key in Postgres."""
         async with self._pool.acquire() as conn:
+            if title.strip():
+                await conn.execute(
+                    "UPDATE core.events SET title = $2 WHERE event_id = $1",
+                    event_id,
+                    title.strip()[:200],
+                )
             cfg = await self._get_event_cfg_pg(conn, event_id)
             info = cfg.setdefault("info", {})
             if start_date.strip():
@@ -6973,11 +6981,14 @@ class InMemoryCoreStore:
         end_date: str = "",
         dates_label: str = "",
         metric_key: str = "",
+        title: str = "",
     ) -> bool:
-        """Update in-memory event dates and optional default metric key inside config_json."""
+        """Update in-memory event title, dates, and optional default metric key."""
         ev = self.events.get(event_id)
         if ev is None:
             return False
+        if title.strip():
+            ev["title"] = title.strip()[:200]
         cfg = ev.setdefault("config_json", {})
         info = cfg.setdefault("info", {})
         if start_date.strip():

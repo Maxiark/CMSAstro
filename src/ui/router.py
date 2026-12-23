@@ -55,6 +55,7 @@ from src.ui.shared import (
     _slugify_key,
     _slugify_metric,
     _visible_nav_apps,
+    validate_profile_fields,
 )
 
 
@@ -223,6 +224,7 @@ def build_ui_router(
     async def me_page(
         request: Request,
         msg: str = "",
+        err: str = "",
         human: HumanPrincipal | None = Depends(current_human_optional),
     ) -> Any:
         """Render Student Personal Cabinet (editable profile, invited events, humanized results, parent invite)."""
@@ -251,6 +253,7 @@ def build_ui_router(
                 profile=profile,
                 my_pii=my_pii,
                 msg=msg,
+                err=err,
                 my_events=my_events,
                 my_announcements=my_announcements,
                 field_descriptions=field_descriptions,
@@ -274,19 +277,24 @@ def build_ui_router(
         """Allow a logged-in student to update their own encrypted PII card and record last-modified timestamp."""
         if human.subject_gid is None:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No subject profile bound")
-        grade_int = int(grade.strip()) if grade.strip().isdigit() else None
-        now_stamp = datetime.now(timezone.utc).strftime("%d.%m.%Y %H:%M")
         updates = {
-            "full_name": full_name,
-            "birth_date": birth_date,
-            "school": school,
-            "phone": phone,
-            "email": email,
-            "telegram": telegram,
-            "parent_name": parent_name,
-            "parent_phone": parent_phone,
-            "_updated_at": now_stamp,
+            "full_name": full_name.strip(),
+            "birth_date": birth_date.strip(),
+            "school": school.strip(),
+            "phone": phone.strip(),
+            "email": email.strip(),
+            "telegram": telegram.strip(),
+            "parent_name": parent_name.strip(),
+            "parent_phone": parent_phone.strip(),
         }
+        val_errors = validate_profile_fields(updates, grade_raw=grade)
+        if val_errors:
+            return RedirectResponse(
+                f"/me?err={quote_plus('; '.join(val_errors))}",
+                status_code=status.HTTP_303_SEE_OTHER,
+            )
+        grade_int = int(grade.strip()) if grade.strip().isdigit() else None
+        updates["_updated_at"] = datetime.now(timezone.utc).strftime("%d.%m.%Y %H:%M")
         await store.update_student_pii_card(
             human.subject_gid, updates=updates, grade=grade_int, region=region.strip() or None, pii_cipher=pii_cipher
         )

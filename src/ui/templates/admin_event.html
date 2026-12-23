@@ -305,6 +305,10 @@
       <div class="card">
         <h2>Настройки работы</h2>
         <form method="post" action="/admin/events/{{ ev.event_id }}/settings" style="display:flex;flex-direction:column;gap:12px;max-width:540px;">
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+            Название работы
+            <input type="text" name="title" value="{{ ev.title }}" required maxlength="200">
+          </label>
           <div class="grid-2">
             <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
               Дата начала
@@ -323,7 +327,7 @@
             <summary style="cursor:pointer;font-size:12.5px;font-weight:600;color:var(--muted);">Системный ключ метрики (для рейтингов и отборов)</summary>
             <div style="margin-top:8px;">
               <p style="margin:0 0 6px;font-size:12px;color:var(--muted);">
-                Ключ генерируется автоматически по названию работы. Меняйте его вручную только если нужно привязать баллы к уже существующему ключу рейтинга.
+                Ключ генерируется автоматически при создании. Внимание: смена ключа после внесения баллов НЕ переносит ранее записанные оценки в базе (старые останутся под старым ключом, а формулы рейтингов перестанут их видеть).
               </p>
               <input type="text" name="metric_key" value="{{ default_field_key }}" style="width:100%;font-family:monospace;font-size:12.5px;">
             </div>

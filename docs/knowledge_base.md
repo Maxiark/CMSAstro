@@ -167,7 +167,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `user_has_event_access_to_subject(self, user_id: UUID, gid: UUID) -> bool` — Return True if user_id is assigned as staff on any event where gid participates.
   - `get_student_dossier(self, gid: UUID, pii_cipher: Any, include_full: bool) -> dict[str, Any] | None` — Build a brief or full student dossier including events, scores, parents, and (when full) roommate history.
   - `update_student_pii_card(self, gid: UUID, updates: dict[str, Any], grade: int | None, region: str | None, pii_cipher: Any) -> bool` — Merge updated PII fields into pii_vault and optionally update subject grade and region.
-  - `update_event_settings(self, event_id: UUID, start_date: str, end_date: str, dates_label: str, metric_key: str) -> bool` — Update event dates and optional default metric key inside config_json.
+  - `update_event_settings(self, event_id: UUID, start_date: str, end_date: str, dates_label: str, metric_key: str, title: str) -> bool` — Update event title, dates, and optional default metric key.
   - `get_work_tasks_and_scores(self, event_id: UUID) -> dict[str, Any]` — Return configured tasks (with max scores), per-participant task scores, and default metric key for a work event.
   - `save_work_tasks(self, event_id: UUID, tasks: list[dict[str, Any]], metric_key: str) -> None` — Save task definitions (label, max_score) and optional metric_key into work event config_json.
   - `add_work_task(self, event_id: UUID, label: str, max_score: float) -> dict[str, Any]` — Append a single task column to a work event.
@@ -311,7 +311,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `user_has_event_access_to_subject(self, user_id: UUID, gid: UUID) -> bool` — Return True if user_id has a staff role on any event where gid is registered in Postgres.
   - `get_student_dossier(self, gid: UUID, pii_cipher: Any, include_full: bool) -> dict[str, Any] | None` — Build brief or full student dossier from Postgres subjects, pii_vault, facts, and camp records.
   - `update_student_pii_card(self, gid: UUID, updates: dict[str, Any], grade: int | None, region: str | None, pii_cipher: Any) -> bool` — Merge updated PII fields into Postgres pii_vault.subject_pii and optionally update grade/region.
-  - `update_event_settings(self, event_id: UUID, start_date: str, end_date: str, dates_label: str, metric_key: str) -> bool` — Update event dates and optional default metric key inside Postgres config_json.
+  - `update_event_settings(self, event_id: UUID, start_date: str, end_date: str, dates_label: str, metric_key: str, title: str) -> bool` — Update event title, dates, and optional default metric key in Postgres.
   - `get_work_tasks_and_scores(self, event_id: UUID) -> dict[str, Any]` — Return tasks, per-participant task scores, and default metric key for a work event in Postgres.
   - `save_work_tasks(self, event_id: UUID, tasks: list[dict[str, Any]], metric_key: str) -> None` — Persist task definitions and optional metric_key in Postgres event config_json.
   - `add_work_task(self, event_id: UUID, label: str, max_score: float) -> dict[str, Any]` — Append a single task column to a work event in Postgres config_json.
@@ -447,7 +447,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `user_has_event_access_to_subject(self, user_id: UUID, gid: UUID) -> bool` — Return True if user_id is assigned as staff on any in-memory event where gid participates.
   - `get_student_dossier(self, gid: UUID, pii_cipher: Any, include_full: bool) -> dict[str, Any] | None` — Build brief or full in-memory student dossier including events, scores, parents, and roommate history.
   - `update_student_pii_card(self, gid: UUID, updates: dict[str, Any], grade: int | None, region: str | None, pii_cipher: Any) -> bool` — Update in-memory subject PII fields, grade, and region.
-  - `update_event_settings(self, event_id: UUID, start_date: str, end_date: str, dates_label: str, metric_key: str) -> bool` — Update in-memory event dates and optional default metric key inside config_json.
+  - `update_event_settings(self, event_id: UUID, start_date: str, end_date: str, dates_label: str, metric_key: str, title: str) -> bool` — Update in-memory event title, dates, and optional default metric key.
   - `get_work_tasks_and_scores(self, event_id: UUID) -> dict[str, Any]` — Return tasks, per-participant task scores, and default metric key for an in-memory work event.
   - `save_work_tasks(self, event_id: UUID, tasks: list[dict[str, Any]], metric_key: str) -> None` — Persist task definitions and optional metric_key in an in-memory event.
   - `add_work_task(self, event_id: UUID, label: str, max_score: float) -> dict[str, Any]` — Append a single task column to an in-memory work event.
@@ -620,11 +620,14 @@ Camp module UI router (selection, timetable, groups, plusnik, housing, headcount
 Decoupled camp schedule module helpers operating strictly via CoreStore get/save_event_config.
 
 - **`format_day_label(day_key: str) -> str`** — Format an ISO date string as 'DD.MM.YYYY, пн' or return the raw key.
-- **`build_camp_days_timeline(event_cfg: dict[str, Any], timetable: dict[str, Any], today_iso: str) -> dict[str, Any]`** — Build ordered list of all camp days (start_date..end_date + existing days) with default-open state.
+- **`current_camp_today_iso() -> str`** — Return current camp calendar date (Europe/Moscow UTC+3) in YYYY-MM-DD format.
+- **`build_camp_days_timeline(event_cfg: dict[str, Any], timetable: dict[str, Any], today_iso: str) -> dict[str, Any]`** — Build ordered list of all camp days (start_date..end_date + existing days) with default-open and ready state.
 - **`save_day_as_template(store: CoreStore, event_id: UUID, day_key: str) -> bool`** — Save a day's row structure (without subjects/teachers) as the default template for this camp.
+- **`toggle_day_ready(store: CoreStore, event_id: UUID, day_key: str, is_ready: bool) -> bool`** — Toggle whether a camp day's schedule is marked ready/published for students.
 - **`init_day_from_template_or_copy(store: CoreStore, event_id: UUID, day_key: str, day_label: str, source_day_key: str) -> dict[str, Any]`** — Initialize a camp day from a copied day, saved camp template, or built-in default template.
-- **`save_day_bulk(store: CoreStore, event_id: UUID, day_key: str, rows_payload: list[dict[str, Any]]) -> dict[str, Any] | None`** — Save all rows and cells of a camp timetable day in one atomic config update.
-- **`swap_pair_cells(store: CoreStore, event_id: UUID, day_key: str, row_id: str, group_idx: int, group_names: list[str], direction: str, target_row_id: str) -> bool`** — Swap a pair cell (or merged colspan block) with the adjacent or target pair row, skipping common rows.
+- **`save_day_bulk(store: CoreStore, event_id: UUID, day_key: str, rows_payload: list[dict[str, Any]], group_names: list[str] | None) -> dict[str, Any] | None`** — Save all rows and cells of a camp timetable day in one atomic config update, stripping absorbed span cells.
+- **`resolve_group_cell(row: dict[str, Any], group_names: list[str], target_group: str) -> dict[str, Any] | None`** — Resolve the cell covering target_group in a pair row, respecting merged colspan blocks.
+- **`swap_pair_cells(store: CoreStore, event_id: UUID, day_key: str, row_id: str, group_idx: int, group_names: list[str], direction: str, target_row_id: str, target_group_idx: int | None) -> bool`** — Swap a pair cell (or merged block) vertically (up/down/target_row) or horizontally (left/right/target_group).
 
 ## `src/modules/rating/__init__.py`
 Rating module package (weighted formulas, computation, CSV export, UI router).
@@ -685,3 +688,4 @@ Shared UI portal dependencies, constants, auth helpers, and Jinja2 context build
   - `render(self, template_name: str, context: dict[str, Any], status_code: int) -> HTMLResponse` — Render Jinja2 template directly to HTMLResponse.
   - `can_manage_event(self, human: HumanPrincipal, event_id: UUID) -> bool` — Return True if human is global admin or assigned event staff with management rights.
   - `ctx(self, request: Request, human: HumanPrincipal | None, active_nav: str) -> dict[str, Any]` — Build common Jinja2 template context shared across Core and all module UI pages.
+- **`validate_profile_fields(updates: dict[str, Any], grade_raw: str) -> list[str]`** — Validate format of student profile fields (email, phone, birth_date, telegram, grade); return Russian error list.

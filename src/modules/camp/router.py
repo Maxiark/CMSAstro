@@ -40,6 +40,7 @@ from src.ui.shared import (
     _plusnik_pct_bg,
     _slugify_key,
     _slugify_metric,
+    validate_profile_fields,
 )
 from src.modules.camp import schedule as camp_schedule
 
@@ -149,6 +150,45 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         announcements = await store.list_camp_announcements(event_id)
         hc_report = await store.get_camp_headcount(event_id, pii_cipher=pii_cipher)
         headcount_now = hc_report["now"]
+        _person_labels: dict[str, str] = {}
+        for _st in hc_report.get("students") or []:
+            _lk = str(_st.get("local_id") or "")
+            if _lk:
+                _person_labels[_lk] = str(_st.get("display_label") or _st.get("full_name") or _lk)
+        _actor_labels: dict[str, str] = {}
+        for _sf in hc_report.get("staff") or []:
+            _uid_s = str(_sf.get("user_id") or "")
+            _lbl = str(_sf.get("login") or _uid_s)
+            if _uid_s:
+                _person_labels[_uid_s] = _lbl
+                _actor_labels[_uid_s] = _lbl
+                _actor_labels[f"user:{_uid_s}"] = _lbl
+        for _u in all_users:
+            _uid_s = str(_u.get("user_id") or "")
+            _lbl = str(_u.get("full_name") or _u.get("login") or _uid_s)
+            if _u.get("full_name") and _u.get("login"):
+                _lbl = f"{_u['full_name']} ({_u['login']})"
+            if _uid_s:
+                _actor_labels[_uid_s] = _lbl
+                _actor_labels[f"user:{_uid_s}"] = _lbl
+        for _stf in staff:
+            _uid_s = str(_stf.get("user_id") or "")
+            if _uid_s and _uid_s not in _actor_labels:
+                _lbl = str(_stf.get("login") or _uid_s)
+                _actor_labels[_uid_s] = _lbl
+                _actor_labels[f"user:{_uid_s}"] = _lbl
+        if human:
+            _h_uid = str(human.user_id)
+            _actor_labels.setdefault(_h_uid, human.login)
+            _actor_labels.setdefault(f"user:{_h_uid}", human.login)
+        for _lg in hc_report.get("presence_log") or []:
+            _pk = str(_lg.get("person_key") or "")
+            _lg["person_label"] = _person_labels.get(_pk, _pk or "—")
+            _raw_act = str(_lg.get("actor") or "")
+            _lg["actor_label"] = _actor_labels.get(
+                _raw_act,
+                _actor_labels.get(_raw_act.removeprefix("user:"), _raw_act or "—"),
+            )
         schedule_slots = await store.get_camp_schedule(event_id)
         event_cfg = await store.get_event_config(event_id)
         timetable = dict(event_cfg.get("timetable") or {"days": {}})
@@ -442,7 +482,9 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         rows_payload = payload.get("rows") if isinstance(payload.get("rows"), list) else []
         if not day_key:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="day_key required")
-        await camp_schedule.save_day_bulk(store, event_id, day_key=day_key, rows_payload=rows_payload)
+        study_groups = await store.list_camp_groups(event_id)
+        gnames = [g["name"] for g in study_groups] or ["Группа 1", "Группа 2", "Группа 3"]
+        await camp_schedule.save_day_bulk(store, event_id, day_key=day_key, rows_payload=rows_payload, group_names=gnames)
         log_port.emit(f"user:{human.user_id}", "camp.timetable.save_day", str(event_id), "ALLOW", {"day_key": day_key})
         return JSONResponse({"ok": True, "day_key": day_key})
 
@@ -458,6 +500,31 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         await camp_schedule.save_day_as_template(store, event_id, day_key=day_key)
         return RedirectResponse(f"/admin/camps/{event_id}?tab=schedule&day_filter={day_key}&msg=Шаблон+дня+сохранён+для+всех+дней#day-{day_key}", status_code=status.HTTP_303_SEE_OTHER)
 
+    @router.post("/admin/camps/{event_id}/timetable/toggle-ready")
+    async def admin_camp_timetable_toggle_ready(
+        event_id: UUID,
+        day_key: str = Form(...),
+        is_ready: str = Form(default="1"),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Toggle whether a camp day's schedule is ready/published for students."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
+        ready_flag = str(is_ready).strip().lower() in ("1", "true", "yes", "on")
+        await camp_schedule.toggle_day_ready(store, event_id, day_key=day_key, is_ready=ready_flag)
+        log_port.emit(
+            f"user:{human.user_id}",
+            "camp.timetable.toggle_ready",
+            str(event_id),
+            "ALLOW",
+            {"day_key": day_key, "is_ready": ready_flag},
+        )
+        msg_txt = "Расписание+опубликовано+для+участников" if ready_flag else "Расписание+переведено+в+черновик"
+        return RedirectResponse(
+            f"/admin/camps/{event_id}?tab=schedule&day_filter={day_key}&msg={msg_txt}#day-{day_key}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+
     @router.post("/admin/camps/{event_id}/timetable/swap")
     async def admin_camp_timetable_swap(
         event_id: UUID,
@@ -466,13 +533,15 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         group_idx: int = Form(...),
         direction: str = Form(default=""),
         target_row_id: str = Form(default=""),
+        target_group_idx: str = Form(default=""),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> JSONResponse:
-        """Swap a pair cell (or merged colspan block) with adjacent/target pair row, skipping common events."""
+        """Swap a pair cell (or merged colspan block) vertically or horizontally via arrows or drag-and-drop."""
         if not await _can_manage_event(human, event_id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
         study_groups = await store.list_camp_groups(event_id)
         group_names = [g["name"] for g in study_groups] or ["Группа 1", "Группа 2", "Группа 3"]
+        tgt_gidx = int(target_group_idx.strip()) if target_group_idx.strip().isdigit() else None
         ok = await camp_schedule.swap_pair_cells(
             store,
             event_id,
@@ -482,6 +551,7 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
             group_names=group_names,
             direction=direction.strip(),
             target_row_id=target_row_id.strip(),
+            target_group_idx=tgt_gidx,
         )
         return JSONResponse({"ok": ok})
 
@@ -2087,9 +2157,10 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         request: Request,
         event_id: UUID,
         msg: str = "",
+        err: str = "",
         human: HumanPrincipal | None = Depends(current_human_optional),
     ) -> Any:
-        """Render student's personal camp status, questionnaire, and documents checklist."""
+        """Render student's personal camp status, day-separated schedule, questionnaire, and documents checklist."""
         if human is None:
             return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
         if human.subject_gid is None:
@@ -2116,23 +2187,66 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
             or s.get("group_name") in {"Все группы", "Все"}
             or (my_group and s.get("group_name") == my_group)
         ]
+        study_groups = await store.list_camp_groups(event_id)
+        gnames = [g["name"] for g in study_groups]
         tt = await store.get_camp_timetable(event_id)
+        today_iso = camp_schedule.current_camp_today_iso()
+
+        my_schedule_days: list[dict[str, Any]] = []
+        my_schedule_past_days: list[dict[str, Any]] = []
+        unready_future_days = 0
+
         for dk, d_obj in sorted((tt.get("days") or {}).items()):
-            d_lbl = d_obj.get("label") or dk
+            if not isinstance(d_obj, dict) or not d_obj.get("rows"):
+                continue
+            is_today = dk == today_iso
+            is_ready = bool(d_obj.get("is_ready"))
+            is_future = dk > today_iso
+            if is_future and not is_ready:
+                unready_future_days += 1
+                continue
+            d_lbl = d_obj.get("label") or camp_schedule.format_day_label(dk)
+            day_rows: list[dict[str, Any]] = []
             for r in d_obj.get("rows") or []:
                 if r.get("kind") == "common":
-                    my_schedule.append({
-                        "day": d_lbl, "time_range": r.get("time", ""),
-                        "subject": r.get("title", ""), "teacher": "", "room": "",
-                    })
+                    row_item = {
+                        "day": d_lbl,
+                        "time_range": r.get("time", ""),
+                        "label": r.get("label", ""),
+                        "subject": r.get("title", ""),
+                        "teacher": "",
+                        "room": "",
+                        "is_common": True,
+                    }
+                    day_rows.append(row_item)
+                    my_schedule.append(row_item)
                 else:
-                    cells = r.get("cells") or {}
-                    cell = cells.get(my_group) if my_group else None
+                    cell = camp_schedule.resolve_group_cell(r, gnames, my_group)
                     if cell and cell.get("subject"):
-                        my_schedule.append({
-                            "day": d_lbl, "time_range": f"{r.get('label', '')} ({r.get('time', '')})".strip(),
-                            "subject": cell.get("subject", ""), "teacher": cell.get("teacher", ""), "room": cell.get("room", ""),
-                        })
+                        row_item = {
+                            "day": d_lbl,
+                            "time_range": f"{r.get('label', '')} ({r.get('time', '')})".strip(),
+                            "label": r.get("label", ""),
+                            "subject": cell.get("subject", ""),
+                            "teacher": cell.get("teacher", ""),
+                            "room": cell.get("room", ""),
+                            "is_common": False,
+                        }
+                        day_rows.append(row_item)
+                        my_schedule.append(row_item)
+            if day_rows:
+                day_block = {
+                    "day_key": dk,
+                    "label": d_lbl,
+                    "is_today": is_today,
+                    "is_ready": is_ready,
+                    "rows": day_rows,
+                }
+                if dk < today_iso:
+                    my_schedule_past_days.append(day_block)
+                else:
+                    my_schedule_days.append(day_block)
+
         profile_fields = await store.get_subject_profile_fields(human.subject_gid, pii_cipher=pii_cipher)
         return _render(
             "me_camp.html",
@@ -2145,8 +2259,12 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
                 announcements=announcements,
                 my_sheet_items=my_sheet_items,
                 my_schedule=my_schedule,
+                my_schedule_days=my_schedule_days,
+                my_schedule_past_days=my_schedule_past_days,
+                unready_future_days=unready_future_days,
                 my_group=my_group,
                 msg=msg,
+                err=err,
             ),
         )
 
@@ -2213,7 +2331,14 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
                 pk = str(q.get("profile_key") or "").strip()
                 if pk and clean_val and action != "decline":
                     pii_sync_updates[pk] = clean_val
-        if pii_sync_updates:
+        if pii_sync_updates and action != "decline":
+            val_errs = validate_profile_fields(pii_sync_updates)
+            if val_errs:
+                return RedirectResponse(
+                    f"/me/camps/{event_id}?err={quote_plus('; '.join(val_errs))}",
+                    status_code=status.HTTP_303_SEE_OTHER,
+                )
+            pii_sync_updates["_updated_at"] = datetime.now(timezone.utc).strftime("%d.%m.%Y %H:%M")
             await store.update_student_pii_card(human.subject_gid, pii_sync_updates, pii_cipher=pii_cipher)
 
         legacy_file_aliases = {
