@@ -17,13 +17,15 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from src.core.db import HumanPrincipal, PROFILE_LINKED_FIELDS, _parse_plusnik_mark_value, _sheet_problem_max
+from src.core.db import HumanPrincipal, PROFILE_LINKED_FIELDS, _parse_plusnik_mark_value, _sheet_problem_max, compute_camp_social_scores
 from src.core.importer import build_rejected_csv, match_rows_to_subjects, parse_tabular_bytes
 from src.drivers.file_vault import FileExpiredError
 from src.ui.shared import (
     ALLOWED_SCAN_EXTS,
     CAMP_DOC_SLOTS,
+    CAMP_ADMIN_STATUS_LABELS,
     CAMP_STATUS_LABELS,
+    validate_question_value,
     EVENT_STAFF_ROLES,
     MAX_SCAN_BYTES,
     MIME_TO_EXT,
@@ -58,16 +60,15 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
     _can_manage_event = deps.can_manage_event
     _ctx = deps.ctx
 
-    async def _camp_user_perms(human: HumanPrincipal, event_id: UUID) -> dict[str, str]:
-        """Resolve effective section -> level ('none'|'view'|'edit') for human on a camp event."""
-        matrix = await store.get_camp_permissions(event_id)
+    async def _camp_mapped_roles(human: HumanPrincipal, event_id: UUID) -> set[str]:
+        """Resolve mapped camp role set (ADMIN, CURATOR, COUNSELOR, JURY, TEACHER) for human."""
         if _is_admin(human):
-            return {sec: "edit" for sec in matrix}
+            return {"ADMIN"}
         staff_list = await store.list_event_staff(event_id)
         raw_roles = {str(s.get("role_code") or "").upper() for s in staff_list if str(s.get("user_id")) == str(human.user_id)}
         mapped_roles: set[str] = set()
         for r in raw_roles | set(human.global_roles):
-            if r in {"ADMIN", "SYSTEM_ADMIN", "EVENT_ORGANIZER", "VENUE_ADMIN"}:
+            if r in {"ADMIN", "SYSTEM_ADMIN", "SITE_ADMIN", "EVENT_ORGANIZER", "VENUE_ADMIN"}:
                 mapped_roles.add("ADMIN")
             elif r in {"CURATOR", "CAMP_CURATOR"}:
                 mapped_roles.add("CURATOR")
@@ -79,6 +80,14 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
                 mapped_roles.add("TEACHER")
         if not mapped_roles:
             mapped_roles.add("TEACHER")
+        return mapped_roles
+
+    async def _camp_user_perms(human: HumanPrincipal, event_id: UUID) -> dict[str, str]:
+        """Resolve effective section -> level ('none'|'view'|'edit') for human on a camp event."""
+        matrix = await store.get_camp_permissions(event_id)
+        if _is_admin(human):
+            return {sec: "edit" for sec in matrix}
+        mapped_roles = await _camp_mapped_roles(human, event_id)
         rank = {"none": 0, "view": 1, "edit": 2}
         eff: dict[str, str] = {}
         for sec, role_map in matrix.items():
@@ -116,7 +125,12 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         ev = next((e for e in events if e["event_id"] == event_id), None)
         if ev is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found")
-        active_tab = tab if tab in {"participants", "docs", "schedule", "groups", "grades", "housing", "headcount", "summary", "selection", "announcements", "form", "settings"} else "docs"
+        mapped_roles = await _camp_mapped_roles(human, event_id)
+        is_curator_or_admin = bool(mapped_roles & {"ADMIN", "CURATOR"})
+        is_counselor_or_curator = bool(mapped_roles & {"ADMIN", "CURATOR", "COUNSELOR"})
+        active_tab = tab if tab in {"participants", "docs", "schedule", "groups", "grades", "housing", "headcount", "summary", "selection", "announcements", "form", "settings", "social"} else "docs"
+        if active_tab == "social" and not is_counselor_or_curator:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Social rating and remarks are restricted to curators and counselors")
         apps = await store.list_camp_applications(event_id, pii_cipher=pii_cipher)
         scores_map = await store.list_camp_scores(event_id)
         camp_sheet = await store.get_camp_sheet(event_id, pii_cipher=pii_cipher)
@@ -335,6 +349,29 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
             for r in plusnik_matrix["rows"]:
                 plusnik_totals[r["local_id"]] = r["sheets"].get(asid, {}).get("total", 0.0)
 
+        raw_social = await store.list_camp_social_entries(event_id) if is_counselor_or_curator else []
+        if is_curator_or_admin:
+            social_entries_view = raw_social
+            social_scores_view = compute_camp_social_scores(raw_social, base_score=100)
+        elif is_counselor_or_curator:
+            # Counselors see remarks only — strictly no numeric deltas or social rating scores
+            social_entries_view = [
+                {
+                    "entry_id": e["entry_id"],
+                    "local_id": e["local_id"],
+                    "reason": e["reason"],
+                    "author_login": e.get("author_login", ""),
+                    "created_at": e.get("created_at", ""),
+                    "cancelled_at": e.get("cancelled_at", ""),
+                }
+                for e in raw_social
+                if not e.get("cancelled_at")
+            ]
+            social_scores_view = {}
+        else:
+            social_entries_view = []
+            social_scores_view = {}
+
         staff_roles = ["TEAM_LEADER", "CAMP_CURATOR", "JURY", "JURY_CHAIR", "VENUE_ADMIN", "EVENT_ORGANIZER"]
         return _render(
             "admin_camp.html",
@@ -396,6 +433,12 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
                 camp_surveys=camp_surveys,
                 doc_originals=doc_originals,
                 staff_candidates=staff_candidates,
+                camp_admin_status_labels=CAMP_ADMIN_STATUS_LABELS,
+                is_curator_or_admin=is_curator_or_admin,
+                is_counselor_or_curator=is_counselor_or_curator,
+                name_by_local_id={str(a["local_id"]): (a.get("full_name") or a.get("display_label") or a.get("login") or str(a["local_id"])) for a in apps},
+                social_entries=social_entries_view,
+                social_scores=social_scores_view,
                 msg=msg,
             ),
         )
@@ -964,6 +1007,80 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         await store.update_camp_permissions(event_id, updated)
         return RedirectResponse(f"/admin/camps/{event_id}?tab=settings&msg=Права+доступа+сохранены", status_code=status.HTTP_303_SEE_OTHER)
 
+    @router.post("/admin/camps/{event_id}/social/add")
+    async def admin_camp_social_add(
+        event_id: UUID,
+        local_id: str = Form(...),
+        reason: str = Form(...),
+        delta: int = Form(default=0),
+        kind: str = Form(default="REMARK"),
+        next_tab: str = Form(default="social"),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Add a remark (curator/counselor) or numeric social rating adjustment (curator/admin only)."""
+        mapped = await _camp_mapped_roles(human, event_id)
+        is_cur = bool(mapped & {"ADMIN", "CURATOR"})
+        is_cns = bool(mapped & {"ADMIN", "CURATOR", "COUNSELOR"})
+        if not is_cns:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Curator or counselor role required")
+        clean_reason = reason.strip()
+        if not clean_reason:
+            return _flash_redirect(f"/admin/camps/{event_id}?tab={next_tab}", "Укажите причину замечания")
+        eff_delta = max(-100, min(100, int(delta))) if is_cur else 0
+        if not is_cur:
+            eff_kind = "REMARK"
+        elif eff_delta < 0:
+            eff_kind = "PENALTY"
+        elif eff_delta > 0:
+            eff_kind = "BONUS"
+        else:
+            eff_kind = kind.strip().upper() if kind.strip().upper() in {"REMARK", "PENALTY", "BONUS"} else "REMARK"
+        await store.add_camp_social_entry(
+            event_id=event_id,
+            local_id=local_id.strip(),
+            kind=eff_kind,
+            delta=eff_delta,
+            reason=clean_reason,
+            author_id=str(human.user_id),
+            author_login=human.login,
+        )
+        log_port.emit(f"user:{human.user_id}", "camp.social_add", str(event_id), "ALLOW", {"local_id": local_id, "delta": eff_delta})
+        msg_txt = "Запись соцрейтинга добавлена" if (is_cur and eff_delta != 0) else "Замечание добавлено"
+        dest_tab = next_tab if next_tab in {"social", "participants"} else "social"
+        return _flash_redirect(f"/admin/camps/{event_id}?tab={dest_tab}", msg_txt)
+
+    @router.post("/admin/camps/{event_id}/social/cancel")
+    async def admin_camp_social_cancel(
+        event_id: UUID,
+        entry_id: str = Form(...),
+        restore: str = Form(default="0"),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Soft-cancel or restore a social rating entry (strictly curator/admin only)."""
+        mapped = await _camp_mapped_roles(human, event_id)
+        if not (mapped & {"ADMIN", "CURATOR"}):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Curator or ADMIN role required")
+        is_restore = restore.strip() in {"1", "true", "yes"}
+        await store.cancel_camp_social_entry(event_id, entry_id.strip(), human.login, restore=is_restore)
+        log_port.emit(f"user:{human.user_id}", "camp.social_cancel", str(event_id), "ALLOW", {"entry_id": entry_id, "restore": is_restore})
+        return _flash_redirect(f"/admin/camps/{event_id}?tab=social", "Запись восстановлена" if is_restore else "Запись аннулирована")
+
+    @router.post("/admin/camps/{event_id}/social/set-delta")
+    async def admin_camp_social_set_delta(
+        event_id: UUID,
+        entry_id: str = Form(...),
+        delta: int = Form(...),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Assign or update numeric social rating delta on an entry (strictly curator/admin only)."""
+        mapped = await _camp_mapped_roles(human, event_id)
+        if not (mapped & {"ADMIN", "CURATOR"}):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Curator or ADMIN role required")
+        eff_delta = max(-100, min(100, int(delta)))
+        await store.update_camp_social_delta(event_id, entry_id.strip(), eff_delta)
+        log_port.emit(f"user:{human.user_id}", "camp.social_set_delta", str(event_id), "ALLOW", {"entry_id": entry_id, "delta": eff_delta})
+        return _flash_redirect(f"/admin/camps/{event_id}?tab=social", f"Балл записи обновлён ({eff_delta:+d})")
+
     @router.post("/admin/camps/{event_id}/base-token")
     async def admin_camp_base_token_rotate(
         event_id: UUID,
@@ -1271,6 +1388,11 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
             events = await store.list_events()
             ev = next((e for e in events if e["event_id"] == event_id), None)
             form_config = await store.get_camp_form_config(event_id)
+            camp_surveys = await store.list_camp_surveys(event_id)
+            study_groups = await store.list_camp_groups(event_id)
+            group_names = [g["name"] for g in study_groups]
+            apps = await store.list_camp_applications(event_id, pii_cipher=pii_cipher)
+            name_by_local_id = {str(a["local_id"]): (a.get("full_name") or a.get("display_label") or a.get("login") or str(a["local_id"])) for a in apps}
             return _render(
                 "partials/camp_form_builder.html",
                 {
@@ -1278,11 +1400,14 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
                     "event": ev or {"event_id": event_id},
                     "form_config": form_config,
                     "profile_linked_fields": PROFILE_LINKED_FIELDS,
+                    "camp_surveys": camp_surveys,
+                    "group_names": group_names,
+                    "name_by_local_id": name_by_local_id,
                     "form_builder_open": True,
                     "form_msg": form_msg,
                 },
             )
-        return _flash_redirect(f"/admin/camps/{event_id}", form_msg)
+        return _flash_redirect(f"/admin/camps/{event_id}?tab=form", form_msg)
 
     @router.post("/admin/camps/{event_id}/form-config/add-question")
     async def admin_camp_add_question(
@@ -1293,6 +1418,7 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         options_csv: str = Form(default=""),
         required: str = Form(default=""),
         profile_key: str = Form(default=""),
+        validator: str = Form(default=""),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> Response:
         """Add a custom or profile-linked question field to this camp's questionnaire (HTMX-capable)."""
@@ -1320,8 +1446,13 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
             "options": opts,
             "required": bool(required),
         }
+        val_clean = validator.strip().lower()
+        if val_clean in {"email", "phone", "date"}:
+            q_item["validator"] = val_clean
         if pk_spec:
             q_item["profile_key"] = pk_spec["profile_key"]
+            q_item["type"] = "text"
+            q_item["options"] = []
         cfg["questions"].append(q_item)
         await store.update_camp_form_config(event_id, cfg)
         log_port.emit(f"user:{human.user_id}", "camp.form_add_question", str(event_id), "ALLOW", {"key": key})
@@ -1336,6 +1467,8 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         field_type: str = Form(default="text"),
         options_csv: str = Form(default=""),
         required: str = Form(default=""),
+        profile_key: str = Form(default=""),
+        validator: str = Form(default=""),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> Response:
         """Update an existing question field in place (HTMX-capable)."""
@@ -1347,12 +1480,25 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         cfg = await store.get_camp_form_config(event_id)
         ftype = field_type if field_type in {"text", "textarea", "select"} else "text"
         opts = [o.strip() for o in options_csv.split(",") if o.strip()] if ftype == "select" else []
+        val_clean = validator.strip().lower()
+        pk_clean = profile_key.strip()
+        pk_valid = any(f["profile_key"] == pk_clean for f in PROFILE_LINKED_FIELDS) if pk_clean else False
         for q in cfg["questions"]:
             if q["key"] == field_key:
                 q["label"] = clean_label
-                q["type"] = ftype
-                q["options"] = opts
                 q["required"] = bool(required)
+                if q.get("profile_key") or pk_valid:
+                    if pk_valid:
+                        q["profile_key"] = pk_clean
+                    q["type"] = "text"
+                    q["options"] = []
+                else:
+                    q["type"] = ftype
+                    q["options"] = opts
+                    if val_clean in {"email", "phone", "date"}:
+                        q["validator"] = val_clean
+                    else:
+                        q.pop("validator", None)
                 break
         await store.update_camp_form_config(event_id, cfg)
         log_port.emit(f"user:{human.user_id}", "camp.form_update_question", str(event_id), "ALLOW", {"key": field_key})
@@ -2320,6 +2466,7 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
 
         questionnaire: dict[str, Any] = dict(existing.get("questionnaire") or {})
         pii_sync_updates: dict[str, str] = {}
+        custom_val_errs: list[str] = []
         for q in form_cfg.get("questions", []):
             qkey = q["key"]
             raw_val = form.get(f"q_{qkey}")
@@ -2331,15 +2478,20 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
                 pk = str(q.get("profile_key") or "").strip()
                 if pk and clean_val and action != "decline":
                     pii_sync_updates[pk] = clean_val
-        if pii_sync_updates and action != "decline":
-            val_errs = validate_profile_fields(pii_sync_updates)
+                elif not pk and clean_val and action != "decline" and q.get("validator"):
+                    verr = validate_question_value(clean_val, str(q.get("validator") or ""), str(q.get("label") or qkey))
+                    if verr:
+                        custom_val_errs.append(verr)
+        if action != "decline":
+            val_errs = (validate_profile_fields(pii_sync_updates) if pii_sync_updates else []) + custom_val_errs
             if val_errs:
                 return RedirectResponse(
                     f"/me/camps/{event_id}?err={quote_plus('; '.join(val_errs))}",
                     status_code=status.HTTP_303_SEE_OTHER,
                 )
-            pii_sync_updates["_updated_at"] = datetime.now(timezone.utc).strftime("%d.%m.%Y %H:%M")
-            await store.update_student_pii_card(human.subject_gid, pii_sync_updates, pii_cipher=pii_cipher)
+            if pii_sync_updates:
+                pii_sync_updates["_updated_at"] = datetime.now(timezone.utc).strftime("%d.%m.%Y %H:%M")
+                await store.update_student_pii_card(human.subject_gid, pii_sync_updates, pii_cipher=pii_cipher)
 
         legacy_file_aliases = {
             "passport_scan": "file_passport",

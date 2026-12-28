@@ -230,6 +230,7 @@ KNOWN_GLOBAL_ROLES: list[str] = [
     "DOSSIER_VIEWER",
     "FULL_DOSSIER_ACCESS",
     "SUPPORT",
+    "SITE_ADMIN",
     "SYSTEM_ADMIN",
 ]
 
@@ -354,9 +355,14 @@ def _build_plusnik_matrix(
     return {"sheets": sheets_view, "sheet_groups": sg_list, "rows": rows_view, "grand_max": grand_max}
 
 
-def _is_admin(human: HumanPrincipal) -> bool:
-    """Return True if human has SYSTEM_ADMIN or ADMIN role."""
+def _is_sysadmin(human: HumanPrincipal) -> bool:
+    """Return True if human has full SYSTEM_ADMIN (or legacy ADMIN) privileges."""
     return "SYSTEM_ADMIN" in human.global_roles or human.role == "ADMIN"
+
+
+def _is_admin(human: HumanPrincipal) -> bool:
+    """Return True if human has SYSTEM_ADMIN, SITE_ADMIN, or legacy ADMIN role."""
+    return _is_sysadmin(human) or "SITE_ADMIN" in human.global_roles
 
 
 def _is_support(human: HumanPrincipal) -> bool:
@@ -387,8 +393,9 @@ ROLE_LABELS: dict[str, str] = {
     "LEADER_MODERATOR": "Модератор",
     "VENUE_ADMIN": "Администратор площадки",
     "SUPPORT": "Поддержка",
-    "ADMIN": "Администратор",
-    "SYSTEM_ADMIN": "Администратор",
+    "SITE_ADMIN": "Администратор",
+    "ADMIN": "Сисадмин",
+    "SYSTEM_ADMIN": "Сисадмин",
 }
 
 CAMP_STATUS_LABELS: dict[str, str] = {
@@ -398,9 +405,21 @@ CAMP_STATUS_LABELS: dict[str, str] = {
     "DOCS_UPLOADED": "Документы отправлены на проверку",
     "DOCS_REJECTED": "Нужно исправить документы (см. замечание)",
     "CONFIRMED": "Участие подтверждено",
-    "CHECKED_IN": "На сборах",
-    "DEPARTED": "Уехал со сборов",
+    "CHECKED_IN": "Участие подтверждено",
+    "DEPARTED": "Участие подтверждено",
     "DECLINED": "Вы отказались от участия",
+}
+
+CAMP_ADMIN_STATUS_LABELS: dict[str, str] = {
+    "SELECTED": "Отобран",
+    "INVITED": "Приглашён",
+    "REMINDED": "Приглашён",
+    "DOCS_UPLOADED": "Проверка документов",
+    "DOCS_REJECTED": "Замечания по док.",
+    "CONFIRMED": "Подтвердил",
+    "CHECKED_IN": "Подтвердил",
+    "DEPARTED": "Подтвердил",
+    "DECLINED": "Отказался",
 }
 
 MODULE_LABELS: dict[str, str] = {
@@ -417,6 +436,7 @@ def _human_role_label(human: HumanPrincipal | None) -> str:
         return ""
     for rc in (
         "SYSTEM_ADMIN",
+        "SITE_ADMIN",
         "ADMIN",
         "SUPPORT",
         "EVENT_ORGANIZER",
@@ -581,6 +601,7 @@ class UiPortalDeps:
             "site": site,
             "visible_nav_apps": _visible_nav_apps(site, human),
             "is_admin": _is_admin(human) if human else False,
+            "is_sysadmin": _is_sysadmin(human) if human else False,
             "is_support": _is_support(human) if human else False,
             "has_staff_events": has_staff,
             "active_nav": active_nav,
@@ -633,3 +654,22 @@ def validate_profile_fields(updates: dict[str, Any], grade_raw: str = "") -> lis
             errors.append("Класс должен быть числом от 1 до 12")
 
     return errors
+
+
+def validate_question_value(value: str, validator: str, label: str = "Поле") -> str | None:
+    """Validate a custom camp questionnaire answer against an optional format filter (email, phone, date)."""
+    val = (value or "").strip()
+    kind = (validator or "").strip().lower()
+    if not val or not kind or kind == "none":
+        return None
+    if kind == "email":
+        if not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]{2,}$", val):
+            return f"Поле «{label}»: некорректный Email (например name@example.com)"
+    elif kind == "phone":
+        digits = re.sub(r"\D", "", val)
+        if not (10 <= len(digits) <= 15):
+            return f"Поле «{label}»: укажите корректный телефон (10–15 цифр)"
+    elif kind == "date":
+        if not re.match(r"^(\d{2}\.\d{2}\.\d{4}|\d{4}-\d{2}-\d{2})$", val):
+            return f"Поле «{label}»: укажите дату в формате ДД.ММ.ГГГГ"
+    return None

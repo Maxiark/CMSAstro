@@ -328,6 +328,8 @@
         {% endif %}
         {% if is_admin %}
           <a class="nav-link {% if active_nav == 'admin_users' %}is-active{% endif %}" href="/admin/users">Контингент</a>
+        {% endif %}
+        {% if is_sysadmin %}
           <a class="nav-link {% if active_nav == 'admin_settings' %}is-active{% endif %}" href="/admin/settings">Настройки</a>
         {% endif %}
         {% for app in visible_nav_apps %}

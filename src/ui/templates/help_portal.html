@@ -21,7 +21,7 @@
   {'label': 'Вожатый', 'href': '/help?role_tab=counselor', 'active': role_tab == 'counselor'}
 ] %}
 {% set sidebar_sections = [{'title': 'Инструкции по ролям', 'items': help_items}] %}
-{% if is_admin %}
+{% if is_sysadmin %}
   {% set _ = sidebar_sections.append({'title': 'Для сисадмина', 'items': [{'label': 'Техдокументация сисадмина', 'href': '/help/sysadmin', 'active': false}]}) %}
 {% endif %}
 

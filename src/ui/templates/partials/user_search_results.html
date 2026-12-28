@@ -37,7 +37,7 @@
             {% for r in u.global_roles %}
               <span class="badge b-core" style="display:inline-flex;align-items:center;gap:4px;">
                 {{ r }}
-                {% if not (u.user_id == human.user_id and r == 'SYSTEM_ADMIN') %}
+                {% if not (r == 'SYSTEM_ADMIN' and (not is_sysadmin or u.user_id == human.user_id)) %}
                   <form method="post" action="/admin/users/{{ u.user_id }}/role" style="display:inline;margin:0;">
                     <input type="hidden" name="role_code" value="{{ r }}">
                     <input type="hidden" name="action" value="remove">
@@ -75,7 +75,7 @@
                   <form method="post" action="/admin/users/{{ u.user_id }}/role" style="display:flex;gap:4px;margin:0;">
                     <select name="role_code" style="padding:3px 6px;font-size:12px;flex:1;">
                       {% for r in u.global_roles %}
-                        {% if not (u.user_id == human.user_id and r == 'SYSTEM_ADMIN') %}
+                        {% if not (r == 'SYSTEM_ADMIN' and (not is_sysadmin or u.user_id == human.user_id)) %}
                           <option value="{{ r }}">{{ r }}</option>
                         {% endif %}
                       {% endfor %}

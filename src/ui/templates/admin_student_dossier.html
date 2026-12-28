@@ -108,6 +108,27 @@
   </div>
 </div>
 
+{% if camp_questionnaires %}
+<div class="card">
+  <h2 style="margin:0 0 10px;">Анкеты сборов</h2>
+  <div style="display:flex;flex-direction:column;gap:10px;">
+    {% for cq in camp_questionnaires %}
+      <details open style="border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--soft);">
+        <summary style="cursor:pointer;font-weight:700;font-size:13.5px;">
+          {{ cq.event_title }}
+          <span class="badge b-core" style="font-size:11px;margin-left:6px;">{{ cq.answers|length }} отв.</span>
+        </summary>
+        <div style="margin-top:8px;display:grid;grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));gap:8px;font-size:13px;">
+          {% for a in cq.answers %}
+            <div><span style="color:var(--muted);">{{ a.label }}:</span> <strong>{{ a.value }}</strong></div>
+          {% endfor %}
+        </div>
+      </details>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
 {% if is_admin %}
 <div class="card">
   <details>

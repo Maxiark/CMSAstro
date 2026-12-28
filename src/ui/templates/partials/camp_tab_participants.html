@@ -1,3 +1,4 @@
+{% set st_labels = camp_admin_status_labels if camp_admin_status_labels is defined else {} %}
 <div class="card">
   <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
     <h2 style="margin:0;">Участники сборов ({{ apps|length }})</h2>
@@ -16,7 +17,10 @@
           <th>Регион</th>
           <th>Группа</th>
           <th>Комната</th>
-          <th>Статус</th>
+          <th>Статус заявки</th>
+          {% if is_curator_or_admin %}
+            <th style="text-align:center;">Соцрейтинг</th>
+          {% endif %}
           <th style="width:1%;white-space:nowrap;">Действия</th>
         </tr>
       </thead>
@@ -34,21 +38,52 @@
             <td>{% if a.study_group %}<span class="badge b-core">{{ a.study_group }}</span>{% else %}—{% endif %}</td>
             <td>{% if a.room %}<span class="badge b-ok">{{ a.room }}</span>{% else %}—{% endif %}</td>
             <td>
-              {% if a.status == 'CHECKED_IN' %}<span class="badge b-ok">На базе</span>
-              {% elif a.status == 'CONFIRMED' %}<span class="badge b-ok">Подтверждён</span>
-              {% elif a.status == 'DOCS_UPLOADED' %}<span class="badge b-warn">Документы на проверке</span>
-              {% elif a.status == 'DOCS_REJECTED' %}<span class="badge b-err">Замечания по док.</span>
-              {% elif a.status == 'DEPARTED' %}<span class="badge">Уехал</span>
-              {% elif a.status == 'DECLINED' %}<span class="badge b-err">Отказ</span>
-              {% else %}<span class="badge b-core">{{ a.status }}</span>{% endif %}
+              {% if a.status in ('CONFIRMED', 'CHECKED_IN', 'DEPARTED') %}
+                <span class="badge b-ok">{{ st_labels.get(a.status, 'Подтвердил') }}</span>
+              {% elif a.status == 'DOCS_UPLOADED' %}
+                <span class="badge b-warn">{{ st_labels.get(a.status, 'Проверка документов') }}</span>
+              {% elif a.status in ('DOCS_REJECTED', 'DECLINED') %}
+                <span class="badge b-red">{{ st_labels.get(a.status, a.status) }}</span>
+              {% else %}
+                <span class="badge b-core">{{ st_labels.get(a.status, a.status) }}</span>
+              {% endif %}
             </td>
+            {% if is_curator_or_admin %}
+              {% set sc = social_scores.get(a.local_id, 100) %}
+              <td style="text-align:center;">
+                <a href="/admin/camps/{{ event.event_id }}?tab=social" style="text-decoration:none;">
+                  <span class="badge {% if sc >= 100 %}b-ok{% elif sc >= 80 %}b-warn{% else %}b-red{% endif %}">{{ sc }}</span>
+                </a>
+              </td>
+            {% endif %}
             <td style="white-space:nowrap;">
-              <a class="btn btn--sm" href="/admin/camps/{{ event.event_id }}/student/{{ a.local_id }}">Досье</a>
+              <div style="display:flex;gap:4px;align-items:center;">
+                <a class="btn btn--sm" href="/admin/camps/{{ event.event_id }}/student/{{ a.local_id }}">Досье</a>
+                {% if is_counselor_or_curator %}
+                <details style="position:relative;display:inline-block;">
+                  <summary class="btn btn--sm btn-outline" style="list-style:none;cursor:pointer;">+ Замечание</summary>
+                  <div style="position:absolute;right:0;top:115%;z-index:35;background:#fff;border:1px solid var(--border);border-radius:10px;box-shadow:0 8px 24px rgba(15,23,42,.14);padding:10px;min-width:250px;white-space:normal;">
+                    <form method="post" action="/admin/camps/{{ event.event_id }}/social/add" style="display:flex;flex-direction:column;gap:6px;margin:0;">
+                      <input type="hidden" name="local_id" value="{{ a.local_id }}">
+                      <input type="hidden" name="next_tab" value="participants">
+                      {% if is_curator_or_admin %}
+                        <label style="font-size:11.5px;font-weight:600;display:flex;align-items:center;gap:6px;">
+                          Балл (+ / −):
+                          <input type="number" name="delta" value="-5" min="-100" max="100" style="width:70px;padding:3px 6px;font-size:12px;">
+                        </label>
+                      {% endif %}
+                      <input type="text" name="reason" placeholder="Причина замечания..." required style="padding:5px 7px;font-size:12px;">
+                      <button type="submit" class="btn btn--sm btn--primary">Сохранить</button>
+                    </form>
+                  </div>
+                </details>
+                {% endif %}
+              </div>
             </td>
           </tr>
         {% else %}
           <tr>
-            <td colspan="7" style="color:var(--muted);">
+            <td colspan="{% if is_curator_or_admin %}8{% else %}7{% endif %}" style="color:var(--muted);">
               Участников пока нет. Перейдите в раздел <a href="/admin/camps/{{ event.event_id }}?tab=selection">Набор и приглашения</a>.
             </td>
           </tr>

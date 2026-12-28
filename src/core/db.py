@@ -24,6 +24,8 @@ DEFAULT_SITE_SETTINGS: dict[str, Any] = {
     "nav_apps": [],
     "deadlines": [],
     "module_names": {},
+    "notifier_settings": {},
+    "messenger_bind_tokens": {},
 }
 
 
@@ -176,11 +178,11 @@ DEFAULT_CAMP_PERMISSIONS: dict[str, dict[str, str]] = {
     "schedule":       {"ADMIN": "edit", "CURATOR": "edit", "COUNSELOR": "view", "TEACHER": "view", "JURY": "view"},
     "housing":        {"ADMIN": "edit", "CURATOR": "edit", "COUNSELOR": "edit", "TEACHER": "view", "JURY": "none"},
     "groups":         {"ADMIN": "edit", "CURATOR": "edit", "COUNSELOR": "edit", "TEACHER": "view", "JURY": "view"},
-    "headcount":      {"ADMIN": "edit", "CURATOR": "edit", "COUNSELOR": "none", "TEACHER": "none", "JURY": "none"},
+    "headcount":      {"ADMIN": "edit", "CURATOR": "edit", "COUNSELOR": "edit", "TEACHER": "none", "JURY": "none"},
     "docs_scans":     {"ADMIN": "edit", "CURATOR": "edit", "COUNSELOR": "none", "TEACHER": "none", "JURY": "none"},
     "docs_originals": {"ADMIN": "edit", "CURATOR": "edit", "COUNSELOR": "edit", "TEACHER": "none", "JURY": "none"},
     "announcements":  {"ADMIN": "edit", "CURATOR": "edit", "COUNSELOR": "edit", "TEACHER": "view", "JURY": "view"},
-    "forms":          {"ADMIN": "edit", "CURATOR": "edit", "COUNSELOR": "none", "TEACHER": "none", "JURY": "none"},
+    "forms":          {"ADMIN": "edit", "CURATOR": "edit", "COUNSELOR": "edit", "TEACHER": "none", "JURY": "none"},
 }
 
 
@@ -199,6 +201,26 @@ def _normalize_camp_permissions(raw: Any) -> dict[str, dict[str, str]]:
                 sec_out[role] = v if v in {"none", "view", "edit"} else def_lvl
         out[sec] = sec_out
     return out
+
+
+def compute_camp_social_scores(
+    entries: list[dict[str, Any]], base_score: int = 100
+) -> dict[str, int]:
+    """Compute social rating score per local_id starting from base_score (default 100) using active entries."""
+    scores: dict[str, int] = {}
+    for e in entries:
+        if e.get("cancelled_at"):
+            continue
+        lid = str(e.get("local_id") or "").strip()
+        if not lid:
+            continue
+        try:
+            d = int(e.get("delta") or 0)
+        except (TypeError, ValueError):
+            d = 0
+        scores[lid] = scores.get(lid, base_score) + d
+    return scores
+
 
 
 MEAL_POS_LABELS: dict[str, str] = {
@@ -1313,6 +1335,60 @@ class CoreStore(Protocol):
         self, event_id: UUID, survey_id: str, local_id: str, answers: dict[str, Any]
     ) -> bool:
         """Wave 16 store method."""
+
+    async def list_camp_social_entries(
+        self, event_id: UUID, local_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        """List camp social rating and remarks entries."""
+
+    async def add_camp_social_entry(
+        self,
+        event_id: UUID,
+        local_id: str,
+        kind: str,
+        delta: int,
+        reason: str,
+        author_id: str,
+        author_login: str,
+    ) -> dict[str, Any]:
+        """Append a new social rating or remark entry for a camp participant."""
+
+    async def cancel_camp_social_entry(
+        self, event_id: UUID, entry_id: str, actor_login: str, restore: bool = False
+    ) -> bool:
+        """Soft-cancel or restore a social rating entry."""
+
+    async def update_camp_social_delta(
+        self, event_id: UUID, entry_id: str, delta: int
+    ) -> bool:
+        """Update numeric delta on an existing social rating or remark entry."""
+
+    async def list_delivery_tickets(self, limit: int = 30) -> list[dict[str, Any]]:
+        """List recent notification delivery tickets for admin monitoring."""
+
+    async def get_delivery_ticket_stats(self) -> dict[str, int]:
+        """Return counts of delivery tickets grouped by status."""
+
+    async def fetch_due_delivery_tickets(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Fetch PENDING or RETRY delivery tickets whose next_retry_at <= NOW()."""
+
+    async def update_delivery_ticket_status(
+        self,
+        ticket_id: UUID,
+        status: str,
+        channel_used: str | None = None,
+        error: str | None = None,
+        backoff_sec: int = 0,
+    ) -> None:
+        """Update delivery ticket status, attempts, next_retry_at, and diagnostic metadata."""
+
+    async def get_subject_contacts(self, gid: UUID, pii_cipher: Any) -> dict[str, str]:
+        """Decrypt subject PII card and return channel contact map (EMAIL, TG, VK, MAX)."""
+
+    async def find_subject_by_messenger_id(
+        self, channel: str, external_chat_id: str, pii_cipher: Any
+    ) -> dict[str, Any] | None:
+        """Find subject record matching a bound Telegram chat_id or VK user_id."""
 
     async def get_camp_permissions(self, event_id: UUID) -> dict[str, dict[str, str]]:
         """Wave 16 store method."""
@@ -4566,6 +4642,211 @@ class PostgresCoreStore:
                     return True
         return False
 
+    async def list_camp_social_entries(
+        self, event_id: UUID, local_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        """List camp social rating and remarks entries from Postgres config_json."""
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+        entries = list(cfg.get("social_entries") or [])
+        if local_id:
+            entries = [e for e in entries if str(e.get("local_id") or "") == str(local_id)]
+        entries.sort(key=lambda e: str(e.get("created_at") or ""), reverse=True)
+        return entries
+
+    async def add_camp_social_entry(
+        self,
+        event_id: UUID,
+        local_id: str,
+        kind: str,
+        delta: int,
+        reason: str,
+        author_id: str,
+        author_login: str,
+    ) -> dict[str, Any]:
+        """Append a new social rating or remark entry in Postgres config_json."""
+        entry = {
+            "entry_id": f"soc_{uuid4().hex[:10]}",
+            "local_id": str(local_id).strip(),
+            "kind": str(kind or "REMARK").strip().upper(),
+            "delta": int(delta),
+            "reason": str(reason or "").strip(),
+            "author_id": str(author_id or ""),
+            "author_login": str(author_login or ""),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "cancelled_at": "",
+            "cancelled_by": "",
+        }
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+            cfg.setdefault("social_entries", []).append(entry)
+            await self._save_event_cfg_pg(conn, event_id, cfg)
+        return entry
+
+    async def cancel_camp_social_entry(
+        self, event_id: UUID, entry_id: str, actor_login: str, restore: bool = False
+    ) -> bool:
+        """Soft-cancel or restore a social rating entry in Postgres config_json."""
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+            for e in cfg.get("social_entries") or []:
+                if e.get("entry_id") == entry_id:
+                    if restore:
+                        e["cancelled_at"] = ""
+                        e["cancelled_by"] = ""
+                    else:
+                        e["cancelled_at"] = datetime.now(timezone.utc).isoformat()
+                        e["cancelled_by"] = str(actor_login or "")
+                    await self._save_event_cfg_pg(conn, event_id, cfg)
+                    return True
+        return False
+
+    async def update_camp_social_delta(
+        self, event_id: UUID, entry_id: str, delta: int
+    ) -> bool:
+        """Update numeric delta on an existing social rating/remark entry in Postgres."""
+        async with self._pool.acquire() as conn:
+            cfg = await self._get_event_cfg_pg(conn, event_id)
+            for e in cfg.get("social_entries") or []:
+                if e.get("entry_id") == entry_id:
+                    e["delta"] = int(delta)
+                    if int(delta) < 0:
+                        e["kind"] = "PENALTY"
+                    elif int(delta) > 0:
+                        e["kind"] = "BONUS"
+                    await self._save_event_cfg_pg(conn, event_id, cfg)
+                    return True
+        return False
+
+    async def list_delivery_tickets(self, limit: int = 30) -> list[dict[str, Any]]:
+        """List recent notification delivery tickets from Postgres."""
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT ticket_id, gid, event_id, template_id, flat_vars, status, attempts, next_retry_at, created_at "
+                "FROM core.delivery_tickets ORDER BY created_at DESC LIMIT $1",
+                int(limit),
+            )
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            fv = json.loads(r["flat_vars"]) if isinstance(r["flat_vars"], str) else (r["flat_vars"] or {})
+            out.append({
+                "ticket_id": r["ticket_id"],
+                "gid": r["gid"],
+                "event_id": r["event_id"],
+                "template_id": r["template_id"],
+                "status": r["status"],
+                "attempts": int(r["attempts"] or 0),
+                "channel_used": str(fv.get("_channel_used") or ""),
+                "last_error": str(fv.get("_last_error") or ""),
+                "created_at": r["created_at"].isoformat() if r["created_at"] else "",
+            })
+        return out
+
+    async def get_delivery_ticket_stats(self) -> dict[str, int]:
+        """Return counts of delivery tickets grouped by status in Postgres."""
+        stats = {"PENDING": 0, "RETRY": 0, "SENT": 0, "DEAD_LETTER": 0}
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch("SELECT status, COUNT(*) AS cnt FROM core.delivery_tickets GROUP BY status")
+        for r in rows:
+            st = str(r["status"])
+            if st in stats:
+                stats[st] = int(r["cnt"])
+        return stats
+
+    async def fetch_due_delivery_tickets(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Fetch due PENDING/RETRY delivery tickets from Postgres."""
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT ticket_id, gid, event_id, template_id, flat_vars, status, attempts "
+                "FROM core.delivery_tickets "
+                "WHERE status IN ('PENDING', 'RETRY') AND next_retry_at <= NOW() "
+                "ORDER BY created_at ASC LIMIT $1",
+                int(limit),
+            )
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            fv = json.loads(r["flat_vars"]) if isinstance(r["flat_vars"], str) else (r["flat_vars"] or {})
+            out.append({
+                "ticket_id": r["ticket_id"],
+                "gid": r["gid"],
+                "event_id": r["event_id"],
+                "template_id": r["template_id"],
+                "flat_vars": fv,
+                "status": r["status"],
+                "attempts": int(r["attempts"] or 0),
+            })
+        return out
+
+    async def update_delivery_ticket_status(
+        self,
+        ticket_id: UUID,
+        status: str,
+        channel_used: str | None = None,
+        error: str | None = None,
+        backoff_sec: int = 0,
+    ) -> None:
+        """Update delivery ticket status and diagnostic metadata in Postgres."""
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow("SELECT flat_vars, attempts FROM core.delivery_tickets WHERE ticket_id = $1", ticket_id)
+            if not row:
+                return
+            fv = json.loads(row["flat_vars"]) if isinstance(row["flat_vars"], str) else dict(row["flat_vars"] or {})
+            if channel_used:
+                fv["_channel_used"] = channel_used
+            if error:
+                fv["_last_error"] = str(error)[:300]
+            elif status == "SENT":
+                fv.pop("_last_error", None)
+            new_attempts = int(row["attempts"] or 0) + 1
+            next_at = datetime.now(timezone.utc) + timedelta(seconds=max(0, int(backoff_sec)))
+            consumed_at = datetime.now(timezone.utc) if status == "SENT" else None
+            await conn.execute(
+                "UPDATE core.delivery_tickets SET status = $2, attempts = $3, flat_vars = $4::jsonb, "
+                "next_retry_at = $5, consumed_at = COALESCE($6, consumed_at) WHERE ticket_id = $1",
+                ticket_id,
+                status,
+                new_attempts,
+                json.dumps(fv, ensure_ascii=False),
+                next_at,
+                consumed_at,
+            )
+
+    async def get_subject_contacts(self, gid: UUID, pii_cipher: Any) -> dict[str, str]:
+        """Decrypt subject PII card from Postgres and return channel contact map."""
+        pii = await self.get_subject_profile_fields(gid, pii_cipher=pii_cipher)
+        out: dict[str, str] = {}
+        if pii.get("email"):
+            out["EMAIL"] = str(pii["email"]).strip()
+        if pii.get("telegram_chat_id"):
+            out["TG"] = str(pii["telegram_chat_id"]).strip()
+        if pii.get("vk_user_id"):
+            out["VK"] = str(pii["vk_user_id"]).strip()
+        if pii.get("max_user_id"):
+            out["MAX"] = str(pii["max_user_id"]).strip()
+        return out
+
+    async def find_subject_by_messenger_id(
+        self, channel: str, external_chat_id: str, pii_cipher: Any
+    ) -> dict[str, Any] | None:
+        """Scan active subjects in Postgres to locate one bound to a Telegram chat_id or VK user_id."""
+        field = "telegram_chat_id" if channel.upper() == "TG" else "vk_user_id"
+        target = str(external_chat_id).strip()
+        if not target or pii_cipher is None:
+            return None
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT s.gid, s.grade, s.region, p.ciphertext, p.nonce "
+                "FROM core.subjects s JOIN pii_vault.subject_pii p ON p.gid = s.gid"
+            )
+        for r in rows:
+            try:
+                pii = pii_cipher.decrypt_pii(bytes(r["ciphertext"]), bytes(r["nonce"]), str(r["gid"]))
+            except Exception:
+                continue
+            if str(pii.get(field) or "").strip() == target:
+                return {"gid": r["gid"], "grade": r["grade"], "region": r["region"], "pii": pii}
+        return None
+
     async def get_camp_permissions(self, event_id: UUID) -> dict[str, dict[str, str]]:
         """Return camp section-by-role permissions matrix from Postgres config_json."""
         async with self._pool.acquire() as conn:
@@ -5328,6 +5609,7 @@ class InMemoryCoreStore:
         self.facts: list[dict[str, Any]] = []
         self.fact_keys: set[str] = set()
         self.tickets: dict[str, UUID] = {}
+        self.delivery_tickets: dict[str, dict[str, Any]] = {}
         self.files: dict[UUID, dict[str, Any]] = {}
         self.event_roles: list[dict[str, Any]] = []
         self.pick_cache: dict[tuple[UUID, str], UUID] = {}
@@ -5714,7 +5996,19 @@ class InMemoryCoreStore:
     ) -> UUID:
         """Store one-time delivery ticket idempotently."""
         if idempotency_key not in self.tickets:
-            self.tickets[idempotency_key] = uuid4()
+            tid = uuid4()
+            self.tickets[idempotency_key] = tid
+            self.delivery_tickets[idempotency_key] = {
+                "ticket_id": tid,
+                "gid": gid,
+                "event_id": event_id,
+                "template_id": template_id,
+                "flat_vars": dict(flat_vars or {}),
+                "status": "PENDING",
+                "attempts": 0,
+                "next_retry_at": datetime.now(timezone.utc).isoformat(),
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
         return self.tickets[idempotency_key]
 
     async def register_file_slot(
@@ -7777,6 +8071,181 @@ class InMemoryCoreStore:
                 s.setdefault("responses", {})[local_id] = {"answers": answers, "at": datetime.now(timezone.utc).isoformat()}
                 return True
         return False
+
+    async def list_camp_social_entries(
+        self, event_id: UUID, local_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        """List camp social rating and remarks entries in memory."""
+        ev = self.events.get(event_id)
+        entries = list(((ev.get("config_json") if ev else {}) or {}).get("social_entries") or [])
+        if local_id:
+            entries = [e for e in entries if str(e.get("local_id") or "") == str(local_id)]
+        entries.sort(key=lambda e: str(e.get("created_at") or ""), reverse=True)
+        return entries
+
+    async def add_camp_social_entry(
+        self,
+        event_id: UUID,
+        local_id: str,
+        kind: str,
+        delta: int,
+        reason: str,
+        author_id: str,
+        author_login: str,
+    ) -> dict[str, Any]:
+        """Append a new social rating or remark entry in memory."""
+        entry = {
+            "entry_id": f"soc_{uuid4().hex[:10]}",
+            "local_id": str(local_id).strip(),
+            "kind": str(kind or "REMARK").strip().upper(),
+            "delta": int(delta),
+            "reason": str(reason or "").strip(),
+            "author_id": str(author_id or ""),
+            "author_login": str(author_login or ""),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "cancelled_at": "",
+            "cancelled_by": "",
+        }
+        ev = self.events.get(event_id)
+        if ev:
+            ev.setdefault("config_json", {}).setdefault("social_entries", []).append(entry)
+        return entry
+
+    async def cancel_camp_social_entry(
+        self, event_id: UUID, entry_id: str, actor_login: str, restore: bool = False
+    ) -> bool:
+        """Soft-cancel or restore a social rating entry in memory."""
+        ev = self.events.get(event_id)
+        if not ev:
+            return False
+        for e in (ev.get("config_json") or {}).get("social_entries") or []:
+            if e.get("entry_id") == entry_id:
+                if restore:
+                    e["cancelled_at"] = ""
+                    e["cancelled_by"] = ""
+                else:
+                    e["cancelled_at"] = datetime.now(timezone.utc).isoformat()
+                    e["cancelled_by"] = str(actor_login or "")
+                return True
+        return False
+
+    async def update_camp_social_delta(
+        self, event_id: UUID, entry_id: str, delta: int
+    ) -> bool:
+        """Update numeric delta on an existing social rating/remark entry in memory."""
+        ev = self.events.get(event_id)
+        if not ev:
+            return False
+        for e in (ev.get("config_json") or {}).get("social_entries") or []:
+            if e.get("entry_id") == entry_id:
+                e["delta"] = int(delta)
+                if int(delta) < 0:
+                    e["kind"] = "PENALTY"
+                elif int(delta) > 0:
+                    e["kind"] = "BONUS"
+                return True
+        return False
+
+    async def list_delivery_tickets(self, limit: int = 30) -> list[dict[str, Any]]:
+        """List recent notification delivery tickets in memory."""
+        items = list(self.delivery_tickets.values())
+        items.sort(key=lambda t: str(t.get("created_at") or ""), reverse=True)
+        out: list[dict[str, Any]] = []
+        for t in items[: int(limit)]:
+            fv = t.get("flat_vars") or {}
+            out.append({
+                "ticket_id": t["ticket_id"],
+                "gid": t["gid"],
+                "event_id": t.get("event_id"),
+                "template_id": t["template_id"],
+                "status": t.get("status", "PENDING"),
+                "attempts": int(t.get("attempts") or 0),
+                "channel_used": str(fv.get("_channel_used") or ""),
+                "last_error": str(fv.get("_last_error") or ""),
+                "created_at": str(t.get("created_at") or ""),
+            })
+        return out
+
+    async def get_delivery_ticket_stats(self) -> dict[str, int]:
+        """Return counts of delivery tickets grouped by status in memory."""
+        stats = {"PENDING": 0, "RETRY": 0, "SENT": 0, "DEAD_LETTER": 0}
+        for t in self.delivery_tickets.values():
+            st = str(t.get("status") or "PENDING")
+            if st in stats:
+                stats[st] += 1
+        return stats
+
+    async def fetch_due_delivery_tickets(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Fetch due PENDING/RETRY delivery tickets in memory."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        out: list[dict[str, Any]] = []
+        for t in self.delivery_tickets.values():
+            st = str(t.get("status") or "PENDING")
+            nxt = str(t.get("next_retry_at") or "")
+            if st in {"PENDING", "RETRY"} and (not nxt or nxt <= now_iso):
+                out.append({
+                    "ticket_id": t["ticket_id"],
+                    "gid": t["gid"],
+                    "event_id": t.get("event_id"),
+                    "template_id": t["template_id"],
+                    "flat_vars": dict(t.get("flat_vars") or {}),
+                    "status": st,
+                    "attempts": int(t.get("attempts") or 0),
+                })
+                if len(out) >= int(limit):
+                    break
+        return out
+
+    async def update_delivery_ticket_status(
+        self,
+        ticket_id: UUID,
+        status: str,
+        channel_used: str | None = None,
+        error: str | None = None,
+        backoff_sec: int = 0,
+    ) -> None:
+        """Update delivery ticket status and diagnostic metadata in memory."""
+        for t in self.delivery_tickets.values():
+            if t.get("ticket_id") == ticket_id:
+                t["status"] = status
+                t["attempts"] = int(t.get("attempts") or 0) + 1
+                fv = t.setdefault("flat_vars", {})
+                if channel_used:
+                    fv["_channel_used"] = channel_used
+                if error:
+                    fv["_last_error"] = str(error)[:300]
+                elif status == "SENT":
+                    fv.pop("_last_error", None)
+                t["next_retry_at"] = (datetime.now(timezone.utc) + timedelta(seconds=max(0, int(backoff_sec)))).isoformat()
+                return
+
+    async def get_subject_contacts(self, gid: UUID, pii_cipher: Any) -> dict[str, str]:
+        """Decrypt subject PII card in memory and return channel contact map."""
+        pii = await self.get_subject_profile_fields(gid, pii_cipher=pii_cipher)
+        out: dict[str, str] = {}
+        if pii.get("email"):
+            out["EMAIL"] = str(pii["email"]).strip()
+        if pii.get("telegram_chat_id"):
+            out["TG"] = str(pii["telegram_chat_id"]).strip()
+        if pii.get("vk_user_id"):
+            out["VK"] = str(pii["vk_user_id"]).strip()
+        if pii.get("max_user_id"):
+            out["MAX"] = str(pii["max_user_id"]).strip()
+        return out
+
+    async def find_subject_by_messenger_id(
+        self, channel: str, external_chat_id: str, pii_cipher: Any
+    ) -> dict[str, Any] | None:
+        """Find subject record in memory matching a bound Telegram chat_id or VK user_id."""
+        field = "telegram_chat_id" if channel.upper() == "TG" else "vk_user_id"
+        target = str(external_chat_id).strip()
+        if not target or pii_cipher is None:
+            return None
+        for gid, subj in self.subjects.items():
+            pii = await self.get_subject_profile_fields(gid, pii_cipher=pii_cipher)
+            if str(pii.get(field) or "").strip() == target:
+                return {"gid": gid, "grade": subj.get("grade"), "region": subj.get("region"), "pii": pii}
+        return None
 
     async def get_camp_permissions(self, event_id: UUID) -> dict[str, dict[str, str]]:
         """Return camp section-by-role permissions matrix in memory."""

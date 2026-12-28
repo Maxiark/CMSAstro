@@ -14,6 +14,7 @@
     'title': 'Основные',
     'items': [
       {'label': 'Портал и бренд', 'href': '/admin/settings?tab=portal', 'active': cur_tab == 'portal', 'data_pane': 'pane-portal', 'onclick': "return switchWsPane('settings-ws','pane-portal',this,'portal')"},
+      {'label': 'Рассылатор и боты', 'href': '/admin/settings?tab=notifier', 'active': cur_tab == 'notifier', 'data_pane': 'pane-notifier', 'onclick': "return switchWsPane('settings-ws','pane-notifier',this,'notifier')"},
       {'label': 'Учебный год', 'href': '/admin/settings?tab=calendar', 'active': cur_tab == 'calendar', 'data_pane': 'pane-calendar', 'onclick': "return switchWsPane('settings-ws','pane-calendar',this,'calendar')"},
       {'label': 'Дедлайны (в Мероприятиях) →', 'href': '/admin#deadlines-card', 'active': false}
     ]
@@ -80,6 +81,241 @@
           </div>
         </form>
       </div>
+    </div>
+
+    <!-- Pane: Notifier & Bots -->
+    <div id="pane-notifier" class="ws-pane {% if cur_tab == 'notifier' %}is-active{% endif %}">
+      {% set nv = notifier_view if notifier_view is defined else {} %}
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
+          <div>
+            <h2 style="margin:0;">Рассылатор и информационные боты (Telegram, Яндекс Почта, ВКонтакте)</h2>
+            <p class="muted" style="font-size:12.5px;margin:4px 0 0;">
+              Безопасность: все пароли и API-токены шифруются алгоритмом <strong>AES-256-GCM</strong> (мастер-ключ <code>PII_MASTER_KEY_V1</code>) до записи в БД, не попадают в логи и никогда не возвращаются обратно в HTML.
+              Воркер <code>notifier-worker</code> подхватывает изменения автоматически в течение 5–10 секунд.
+            </p>
+          </div>
+          {% if nv.dry_run %}
+            <span class="badge b-warn">Режим Dry-Run (тест без отправки)</span>
+          {% else %}
+            <span class="badge b-ok">Боевая отправка включена</span>
+          {% endif %}
+        </div>
+
+        <form method="post" action="/admin/settings/notifier" style="display:flex;flex-direction:column;gap:16px;">
+          <!-- General Notifier Settings -->
+          <div style="border:1px solid var(--border);border-radius:10px;padding:12px;background:#f8fafc;">
+            <strong style="font-size:13.5px;display:block;margin-bottom:8px;">Общие параметры</strong>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));gap:10px;">
+              <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+                Приоритет каналов (через запятую)
+                <input type="text" name="channel_priority" value="{{ nv.channel_priority or 'TG,VK,EMAIL' }}" placeholder="TG,VK,EMAIL">
+              </label>
+              <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+                Публичный URL портала (для ссылок в письмах)
+                <input type="text" name="portal_base_url" value="{{ nv.portal_base_url or '' }}" placeholder="https://cms.v.maxiark.ru">
+              </label>
+            </div>
+            <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;margin-top:8px;">
+              <input type="checkbox" name="dry_run" value="1" {% if nv.dry_run %}checked{% endif %}>
+              <strong>Режим Dry-Run</strong> (имитация отправки без реального обращения к Telegram / VK / SMTP — снимите галочку для боевой работы)
+            </label>
+          </div>
+
+          <!-- Telegram Bot -->
+          <div style="border:1px solid var(--border);border-radius:10px;padding:12px;background:#fff;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+              <label style="display:flex;align-items:center;gap:8px;font-size:14px;font-weight:700;">
+                <input type="checkbox" name="tg_enabled" value="1" {% if nv.tg_enabled %}checked{% endif %}>
+                Telegram-бот (уведомления + /schedule + /status)
+              </label>
+              {% if nv.tg_has_token %}
+                <span class="badge b-ok">Токен сохранён ({{ nv.tg_token_hint }})</span>
+              {% else %}
+                <span class="badge b-muted">Токен не задан</span>
+              {% endif %}
+            </div>
+            <div class="grid-2">
+              <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+                Username бота (без @)
+                <input type="text" name="tg_bot_username" value="{{ nv.tg_bot_username or '' }}" placeholder="astro_olymp_bot">
+              </label>
+              <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+                HTTP API Token от @BotFather
+                <input type="password" name="tg_bot_token" value="" autocomplete="new-password" placeholder="{% if nv.tg_has_token %}Оставьте пустым, чтобы сохранить текущий ключ{% else %}123456789:ABCdef...{% endif %}">
+              </label>
+            </div>
+            {% if nv.tg_has_token %}
+              <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#b91c1c;margin-top:6px;">
+                <input type="checkbox" name="clear_tg_token" value="1"> Очистить сохранённый токен Telegram
+              </label>
+            {% endif %}
+            <details style="margin-top:8px;font-size:12.5px;color:#334155;background:#f8fafc;padding:8px 10px;border-radius:8px;">
+              <summary style="cursor:pointer;font-weight:600;">Инструкция: где взять токен Telegram-бота</summary>
+              <ol style="margin:6px 0 0 18px;padding:0;line-height:1.55;">
+                <li>Откройте <strong>@BotFather</strong> в Telegram и отправьте команду <code>/newbot</code>.</li>
+                <li>Задайте отображаемое имя (например, <em>Сборы по астрономии</em>) и username с окончанием <code>bot</code> (например, <code>astro_camp_bot</code>).</li>
+                <li>Скопируйте выданный <strong>HTTP API Token</strong> и вставьте его в поле выше, а username (без <code>@</code>) — в поле Username.</li>
+                <li>После сохранения у всех учеников в Личном кабинете (<code>/me</code>) появится кнопка <strong>«Привязать Telegram»</strong>. Бот сам будет отвечать на команды <code>/schedule</code> (расписание сборов) и <code>/status</code> (мероприятия).</li>
+              </ol>
+            </details>
+          </div>
+
+          <!-- Yandex SMTP -->
+          <div style="border:1px solid var(--border);border-radius:10px;padding:12px;background:#fff;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+              <label style="display:flex;align-items:center;gap:8px;font-size:14px;font-weight:700;">
+                <input type="checkbox" name="smtp_enabled" value="1" {% if nv.smtp_enabled %}checked{% endif %}>
+                Яндекс Почта (SMTP)
+              </label>
+              {% if nv.smtp_has_password %}
+                <span class="badge b-ok">Пароль сохранён ({{ nv.smtp_password_hint }})</span>
+              {% else %}
+                <span class="badge b-muted">Пароль не задан</span>
+              {% endif %}
+            </div>
+            <div style="display:grid;grid-template-columns:1.5fr 0.6fr 1.5fr;gap:8px;margin-bottom:8px;">
+              <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+                SMTP-сервер
+                <input type="text" name="smtp_host" value="{{ nv.smtp_host or 'smtp.yandex.ru' }}" placeholder="smtp.yandex.ru">
+              </label>
+              <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+                Порт
+                <input type="number" name="smtp_port" value="{{ nv.smtp_port or 465 }}" min="1" max="65535">
+              </label>
+              <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+                Логин (Email отправителя)
+                <input type="email" name="smtp_user" value="{{ nv.smtp_user or '' }}" placeholder="noreply@yandex.ru">
+              </label>
+            </div>
+            <div class="grid-2">
+              <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+                Поле From (если отличается от логина)
+                <input type="text" name="smtp_from" value="{{ nv.smtp_from or '' }}" placeholder="noreply@yandex.ru">
+              </label>
+              <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+                Пароль приложения Яндекс (НЕ основной пароль!)
+                <input type="password" name="smtp_password" value="" autocomplete="new-password" placeholder="{% if nv.smtp_has_password %}Оставьте пустым, чтобы сохранить текущий пароль{% else %}Одноразовый пароль приложения{% endif %}">
+              </label>
+            </div>
+            {% if nv.smtp_has_password %}
+              <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#b91c1c;margin-top:6px;">
+                <input type="checkbox" name="clear_smtp_password" value="1"> Очистить сохранённый пароль SMTP
+              </label>
+            {% endif %}
+            <details style="margin-top:8px;font-size:12.5px;color:#334155;background:#f8fafc;padding:8px 10px;border-radius:8px;">
+              <summary style="cursor:pointer;font-weight:600;">Инструкция: как подключить Яндекс Почту (SMTP)</summary>
+              <ol style="margin:6px 0 0 18px;padding:0;line-height:1.55;">
+                <li>Заведите отдельный ящик (например, <code>astro-notify@yandex.ru</code> или ящик Яндекс 360 на своём домене).</li>
+                <li>Зайдите в <strong>Яндекс ID → Безопасность → Пароли приложений</strong> (<code>id.yandex.ru/security/app-passwords</code>), выберите <em>Почта</em> и создайте пароль (например, «CMSAstro»).</li>
+                <li>В веб-интерфейсе <strong>Яндекс Почты → Все настройки → Почтовые программы</strong> включите галочку «С сервера imap.yandex.ru по протоколу IMAP» и «Пароль приложения и OAuth-токены».</li>
+                <li>Укажите <code>smtp.yandex.ru</code>, порт <code>465</code> (SSL), полный email в поле Логин и сгенерированный пароль приложения. Основной пароль аккаунта вводить <strong>не нужно</strong>.</li>
+              </ol>
+            </details>
+          </div>
+
+          <!-- VK Community Bot -->
+          <div style="border:1px solid var(--border);border-radius:10px;padding:12px;background:#fff;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+              <label style="display:flex;align-items:center;gap:8px;font-size:14px;font-weight:700;">
+                <input type="checkbox" name="vk_enabled" value="1" {% if nv.vk_enabled %}checked{% endif %}>
+                ВКонтакте — бот сообщества (Long Poll API)
+              </label>
+              {% if nv.vk_has_token %}
+                <span class="badge b-ok">Ключ сохранён ({{ nv.vk_token_hint }})</span>
+              {% else %}
+                <span class="badge b-muted">Ключ не задан</span>
+              {% endif %}
+            </div>
+            <div class="grid-2">
+              <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+                ID сообщества (только цифры)
+                <input type="text" name="vk_group_id" value="{{ nv.vk_group_id or '' }}" placeholder="123456789">
+              </label>
+              <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+                Ключ доступа сообщества (API Token)
+                <input type="password" name="vk_group_token" value="" autocomplete="new-password" placeholder="{% if nv.vk_has_token %}Оставьте пустым, чтобы сохранить текущий ключ{% else %}vk1.a.xxxxxx...{% endif %}">
+              </label>
+            </div>
+            {% if nv.vk_has_token %}
+              <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#b91c1c;margin-top:6px;">
+                <input type="checkbox" name="clear_vk_token" value="1"> Очистить сохранённый ключ ВКонтакте
+              </label>
+            {% endif %}
+            <details style="margin-top:8px;font-size:12.5px;color:#334155;background:#f8fafc;padding:8px 10px;border-radius:8px;">
+              <summary style="cursor:pointer;font-weight:600;">Инструкция: как подключить бота сообщества ВКонтакте</summary>
+              <ol style="margin:6px 0 0 18px;padding:0;line-height:1.55;">
+                <li>Откройте вашу группу сборной ВКонтакте → <strong>Управление → Сообщения</strong> → включите «Сообщения сообщества».</li>
+                <li>В <strong>Сообщения → Настройки для бота</strong> включите «Возможности ботов».</li>
+                <li>Перейдите в <strong>Управление → Дополнительно → Работа с API</strong>:
+                  <ul>
+                    <li>Вкладка <strong>Ключи доступа</strong> → «Создать ключ» → отметьте право <em>Разрешить приложению доступ к сообщениям сообщества</em> → скопируйте ключ в поле выше.</li>
+                    <li>Вкладка <strong>Long Poll API</strong> → включите Long Poll API, версия API <code>5.199</code> → в «Типы событий» отметьте <em>Входящее сообщение</em>.</li>
+                  </ul>
+                </li>
+                <li>Цифровой ID группы виден в адресной строке настроек (<code>vk.com/club123456789</code> → <code>123456789</code>). Ученик сможет нажать в ЛК «Привязать ВКонтакте» и написать группе <code>ПРИВЯЗАТЬ &lt;КОД&gt;</code>, а затем спрашивать <code>расписание</code> и <code>статус</code>.</li>
+              </ol>
+            </details>
+          </div>
+
+          <div>
+            <button type="submit" class="btn btn--primary">Сохранить настройки рассылатора</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Test Send & Queue Status -->
+      <div class="grid-2">
+        <div class="card">
+          <h3 style="margin:0 0 8px;">Проверить отправку (тест)</h3>
+          <form method="post" action="/admin/settings/notifier/test" style="display:flex;flex-direction:column;gap:8px;">
+            <select name="channel">
+              <option value="TG">Telegram (укажите числовой chat_id)</option>
+              <option value="EMAIL">Яндекс Почта (укажите Email)</option>
+              <option value="VK">ВКонтакте (укажите числовой user_id)</option>
+            </select>
+            <input type="text" name="target" placeholder="chat_id / email / vk user_id" required>
+            <button type="submit" class="btn btn--sm btn-outline">Отправить тестовое сообщение</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h3 style="margin:0 0 8px;">Состояние очереди доставки</h3>
+          {% set ts = ticket_stats if ticket_stats is defined else {} %}
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+            <span class="badge b-warn">Ожидают (PENDING): {{ ts.get('PENDING', 0) }}</span>
+            <span class="badge b-info">Повтор (RETRY): {{ ts.get('RETRY', 0) }}</span>
+            <span class="badge b-ok">Отправлено (SENT): {{ ts.get('SENT', 0) }}</span>
+            <span class="badge b-red">Ошибка (DEAD_LETTER): {{ ts.get('DEAD_LETTER', 0) }}</span>
+          </div>
+          <p class="muted" style="font-size:12px;margin:0;">Тикеты автоматически обрабатываются контейнером <code>notifier-worker</code>.</p>
+        </div>
+      </div>
+
+      {% if recent_tickets %}
+      <div class="card">
+        <h3 style="margin:0 0 8px;">Последние тикеты рассылки ({{ recent_tickets|length }})</h3>
+        <div class="table-wrap" style="overflow-x:auto;">
+          <table style="font-size:12.5px;">
+            <thead><tr><th>Время</th><th>Шаблон</th><th>Статус</th><th>Канал</th><th>Попыток</th><th>Ошибка</th></tr></thead>
+            <tbody>
+              {% for t in recent_tickets %}
+                <tr>
+                  <td style="white-space:nowrap;">{{ (t.created_at or '')[:16].replace('T', ' ') }}</td>
+                  <td><code>{{ t.template_id }}</code></td>
+                  <td>
+                    <span class="badge {% if t.status == 'SENT' %}b-ok{% elif t.status == 'DEAD_LETTER' %}b-red{% else %}b-warn{% endif %}">{{ t.status }}</span>
+                  </td>
+                  <td>{{ t.channel_used or '—' }}</td>
+                  <td>{{ t.attempts }}</td>
+                  <td style="color:#b91c1c;">{{ t.last_error or '—' }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      {% endif %}
     </div>
 
     <!-- Pane: Academic Year -->

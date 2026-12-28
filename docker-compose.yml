@@ -53,6 +53,23 @@ services:
     networks:
       - core_net
 
+  notifier-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Run python3 scripts/init_env.py to generate .env}
+      PII_MASTER_KEY_V1: ${PII_MASTER_KEY_V1:?Run python3 scripts/init_env.py to generate .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["python3", "-m", "src.drivers.notifier_worker"]
+    networks:
+      - core_net
+      - egress_net
+
 volumes:
   pg_data:
   log_data:
@@ -61,5 +78,6 @@ volumes:
 networks:
   core_net:
     internal: true
+  egress_net: {}
   caddy_net:
     external: true

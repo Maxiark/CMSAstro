@@ -133,6 +133,47 @@
   {% endif %}
 </div>
 
+{% if human.subject_gid and notifier_public is defined and (notifier_public.tg_enabled or notifier_public.vk_enabled) %}
+<div class="card">
+  <h2 style="margin-top:0;">Уведомления и боты</h2>
+  <p class="muted" style="font-size:12.5px;margin:0 0 10px;">
+    Подключите Telegram или ВКонтакте, чтобы мгновенно получать приглашения на сборы, объявления и запрашивать расписание прямо в чате.
+  </p>
+  <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+    {% if notifier_public.tg_enabled %}
+      {% if tg_bound %}
+        <span class="badge b-ok">Telegram подключён ✓</span>
+        <form method="post" action="/me/messenger/unbind" style="margin:0;display:inline;">
+          <input type="hidden" name="channel" value="TG">
+          <button type="submit" class="btn btn--sm btn-outline" style="color:#b91c1c;">Отвязать Telegram</button>
+        </form>
+      {% else %}
+        <button type="button" class="btn btn--sm btn--primary"
+                hx-post="/me/messenger/bind-token" hx-vals='{"channel":"TG"}' hx-target="#messenger-bind-box">
+          Привязать Telegram (@{{ notifier_public.tg_bot_username }})
+        </button>
+      {% endif %}
+    {% endif %}
+
+    {% if notifier_public.vk_enabled %}
+      {% if vk_bound %}
+        <span class="badge b-ok">ВКонтакте подключён ✓</span>
+        <form method="post" action="/me/messenger/unbind" style="margin:0;display:inline;">
+          <input type="hidden" name="channel" value="VK">
+          <button type="submit" class="btn btn--sm btn-outline" style="color:#b91c1c;">Отвязать ВК</button>
+        </form>
+      {% else %}
+        <button type="button" class="btn btn--sm btn-outline"
+                hx-post="/me/messenger/bind-token" hx-vals='{"channel":"VK"}' hx-target="#messenger-bind-box">
+          Привязать ВКонтакте
+        </button>
+      {% endif %}
+    {% endif %}
+  </div>
+  <div id="messenger-bind-box" style="margin-top:10px;"></div>
+</div>
+{% endif %}
+
 <div class="card">
   <h2>Мои мероприятия</h2>
   {% if my_events %}

@@ -5,7 +5,7 @@ display_name: "Сводный рейтинг (взвешенная сумма)"
 event_roles:
   - role_code: "EVENT_ORGANIZER"
     title: "Организатор рейтинга"
-    inherits_from_global: ["SYSTEM_ADMIN"]
+    inherits_from_global: ["SYSTEM_ADMIN", "SITE_ADMIN"]
     can_write_facts: true
     can_view_pii_files: false
   - role_code: "JURY_CHAIR"

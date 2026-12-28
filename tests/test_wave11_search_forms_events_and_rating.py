@@ -144,7 +144,11 @@ class Wave11Tests(unittest.TestCase):
             files={f_name: ("oms.pdf", pdf, "application/pdf")},
         )
         self.assertEqual(r_sub.status_code, 200)
-        self.assertIn("SU-100", adm.get(f"/admin/camps/{ev_camp}").text)
+        docs_html = adm.get(f"/admin/camps/{ev_camp}").text
+        self.assertNotIn("SU-100", docs_html)  # Wave 21: questionnaire hidden on Docs tab by default
+        m_dos = re.search(rf"/admin/camps/{ev_camp}/student/(loc_[a-f0-9]+)", docs_html)
+        self.assertIsNotNone(m_dos)
+        self.assertIn("SU-100", adm.get(f"/admin/camps/{ev_camp}/student/{m_dos.group(1)}").text)
 
     def test_layer3_manifest_registration_and_universal_event_page(self) -> None:
         adm = self._login("admin", "Adm1!")

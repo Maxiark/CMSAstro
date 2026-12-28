@@ -1,28 +1,28 @@
 <div class="card">
   <h2 style="margin:0 0 8px;">Даты, база и общая информация</h2>
-  <form method="post" action="/admin/camps/{{ event.event_id }}/info" style="display:grid;grid-template-columns:repeat(auto-fit, minmax(210px, 1fr));gap:10px;">
-    <div>
-      <label class="muted" style="font-size:12px;">Дата начала сборов</label>
-      <input type="date" name="start_date" value="{{ event_info.start_date or '' }}">
+  <form method="post" action="/admin/camps/{{ event.event_id }}/info" style="display:grid;grid-template-columns:repeat(3, minmax(180px, 1fr));gap:12px;align-items:end;">
+    <div style="display:flex;flex-direction:column;gap:4px;">
+      <label class="muted" style="font-size:12px;font-weight:600;">Дата начала сборов</label>
+      <input type="date" name="start_date" value="{{ event_info.start_date or '' }}" style="width:100%;">
     </div>
-    <div>
-      <label class="muted" style="font-size:12px;">Дата окончания сборов</label>
-      <input type="date" name="end_date" value="{{ event_info.end_date or '' }}">
+    <div style="display:flex;flex-direction:column;gap:4px;">
+      <label class="muted" style="font-size:12px;font-weight:600;">Дата окончания сборов</label>
+      <input type="date" name="end_date" value="{{ event_info.end_date or '' }}" style="width:100%;">
     </div>
-    <div>
-      <label class="muted" style="font-size:12px;">Место проведения / база</label>
-      <input type="text" name="location" value="{{ event_info.location or '' }}" placeholder="Напр. База МФТИ / Сириус">
+    <div style="display:flex;flex-direction:column;gap:4px;">
+      <label class="muted" style="font-size:12px;font-weight:600;">Контакт организатора</label>
+      <input type="text" name="contact" value="{{ event_info.contact or '' }}" placeholder="Telegram / телефон" style="width:100%;">
     </div>
-    <div>
-      <label class="muted" style="font-size:12px;">Контакт организатора</label>
-      <input type="text" name="contact" value="{{ event_info.contact or '' }}" placeholder="Telegram / телефон">
+    <div style="grid-column:1 / -1;display:flex;flex-direction:column;gap:4px;">
+      <label class="muted" style="font-size:12px;font-weight:600;">Место проведения / база</label>
+      <input type="text" name="location" value="{{ event_info.location or '' }}" placeholder="Напр. База МФТИ / Сириус" style="width:100%;">
+    </div>
+    <div style="grid-column:1 / -1;display:flex;flex-direction:column;gap:4px;">
+      <label class="muted" style="font-size:12px;font-weight:600;">Памятка для участников</label>
+      <textarea name="memo" rows="4" placeholder="Что взять с собой, время заезда, контакты кураторов..." style="width:100%;resize:vertical;">{{ event_info.memo or '' }}</textarea>
     </div>
     <div style="grid-column:1 / -1;">
-      <label class="muted" style="font-size:12px;">Памятка для участников</label>
-      <textarea name="memo" rows="2" placeholder="Что взять с собой, время заезда...">{{ event_info.memo or '' }}</textarea>
-    </div>
-    <div style="grid-column:1 / -1;">
-      <button type="submit" class="btn btn-sm">Сохранить настройки</button>
+      <button type="submit" class="btn btn--primary btn-sm">Сохранить настройки</button>
     </div>
   </form>
 </div>
@@ -103,7 +103,7 @@
             'docs_scans': 'Просмотр сканов документов',
             'docs_originals': 'Отметка сдачи оригиналов',
             'announcements': 'Объявления',
-            'forms': 'Конструктор анкет'
+            'forms': 'Анкеты и опросы'
           } %}
           {% for sec, lbl in sec_labels.items() %}
           {% set rmap = camp_perms_matrix.get(sec, {}) %}

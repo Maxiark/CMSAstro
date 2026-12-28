@@ -82,13 +82,13 @@ def create_app(
     cookie_secure: bool = True,
     cookie_domain: str | None = None,
     auto_sync_builtin_modules: bool | None = None,
+    pii_cipher: PiiCipher | None = None,
 ) -> FastAPI:
     """Assemble Minimal Core FastAPI app with explicit dependencies (testable without Postgres)."""
     emitter = log_port or LogPortEmitter()
     gate = ManifestGate(emitter)
 
     effective_cookie_domain = cookie_domain
-    pii_cipher: PiiCipher | None = None
     if store is None:
         settings = CoreSettings.from_env()
         emitter.host = settings.log_port_host
@@ -482,7 +482,7 @@ def create_app(
         human: HumanPrincipal = Depends(require_human),
     ) -> EventRoleEntry:
         """Assign a local role declared in the event module's manifest.yaml (ADMIN only)."""
-        if "SYSTEM_ADMIN" not in human.global_roles and human.role != "ADMIN":
+        if not ({"SYSTEM_ADMIN", "SITE_ADMIN"} & human.global_roles) and human.role != "ADMIN":
             emitter.emit(f"user:{human.user_id}", "events.assign_role", str(event_id), "DENY")
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="SYSTEM_ADMIN required")
         allowed_roles = await active_store.get_event_allowed_roles(event_id)
@@ -508,7 +508,7 @@ def create_app(
         q: str = "", human: HumanPrincipal = Depends(require_human)
     ) -> list[SubjectPickItem]:
         """Search subjects and return temporary session-bound pick_uid (never raw gid)."""
-        is_admin = "SYSTEM_ADMIN" in human.global_roles or human.role == "ADMIN"
+        is_admin = bool({"SYSTEM_ADMIN", "SITE_ADMIN"} & human.global_roles) or human.role == "ADMIN"
         is_support = "SUPPORT" in human.global_roles or human.role == "SUPPORT"
         if not (is_admin or is_support) or human.session_id is None:
             emitter.emit(f"user:{human.user_id}", "subjects.search", "core.subjects", "DENY")
@@ -532,7 +532,7 @@ def create_app(
         human: HumanPrincipal = Depends(require_human),
     ) -> ManualAddResponse:
         """Add a subject outside rating using temporary pick_uid + mandatory audited reason."""
-        if "SYSTEM_ADMIN" not in human.global_roles and human.role != "ADMIN":
+        if not ({"SYSTEM_ADMIN", "SITE_ADMIN"} & human.global_roles) and human.role != "ADMIN":
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="SYSTEM_ADMIN required")
         if human.session_id is None:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing session")
@@ -555,7 +555,7 @@ def create_app(
     ) -> SubjectMergeResponse:
         """Non-destructively merge duplicate accounts via session-bound pick_uid (ADMIN or SUPPORT)."""
         is_allowed = (
-            "SYSTEM_ADMIN" in human.global_roles
+            bool({"SYSTEM_ADMIN", "SITE_ADMIN"} & human.global_roles)
             or "SUPPORT" in human.global_roles
             or human.role in {"ADMIN", "SUPPORT"}
         )

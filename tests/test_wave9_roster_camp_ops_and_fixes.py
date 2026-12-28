@@ -175,10 +175,12 @@ class TestWave9RosterCampOpsAndFixes(unittest.TestCase):
 
         r_camp = self.client.get(f"/admin/camps/{ev_id}")
         self.assertEqual(r_camp.status_code, 200)
-        self.assertIn("DEPARTED", r_camp.text)
+        self.assertIn("Подтвердил", r_camp.text)
         self.assertIn("Уехал 18.12 по заявлению родителей", r_camp.text)
-        self.assertIn("43.5", r_camp.text)
         self.assertIn("teacher_1", r_camp.text)
+        from uuid import UUID as _UUID
+        scores = asyncio.run(self.store.list_camp_scores(_UUID(str(ev_id))))
+        self.assertAlmostEqual(scores[lid]["total"], 43.5)
 
 
 if __name__ == "__main__":

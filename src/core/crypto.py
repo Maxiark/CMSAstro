@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
@@ -41,6 +42,42 @@ class PiiCipher:
         """Compute deterministic HMAC-SHA256 for deduplication without exposing raw PII."""
         norm = normalized_identity.strip().lower().encode("utf-8")
         return hmac.new(self._hmac_key, norm, hashlib.sha256).digest()
+
+    def encrypt_secret(self, plaintext: str, purpose: str) -> str:
+        """Encrypt a single secret string with AES-256-GCM bound to its purpose via AAD."""
+        val = (plaintext or "").strip()
+        if not val:
+            return ""
+        nonce = secrets.token_bytes(12)
+        aad = f"secret:{purpose}".encode("utf-8")
+        ct = self._aes.encrypt(nonce, val.encode("utf-8"), aad)
+        n_b64 = base64.b64encode(nonce).decode("ascii")
+        c_b64 = base64.b64encode(ct).decode("ascii")
+        return f"enc:v{self.key_version}:{n_b64}:{c_b64}"
+
+    def decrypt_secret(self, token: str, purpose: str) -> str:
+        """Decrypt a secret string previously produced by encrypt_secret."""
+        raw = (token or "").strip()
+        if not raw:
+            return ""
+        parts = raw.split(":")
+        if len(parts) != 4 or parts[0] != "enc" or not parts[1].startswith("v"):
+            raise ValueError("Invalid encrypted secret format.")
+        nonce = base64.b64decode(parts[2])
+        ct = base64.b64decode(parts[3])
+        aad = f"secret:{purpose}".encode("utf-8")
+        return self._aes.decrypt(nonce, ct, aad).decode("utf-8")
+
+
+def mask_secret_hint(plaintext: str) -> str:
+    """Return a safe masked preview hint (last 4 chars) for UI display without exposing the secret."""
+    val = (plaintext or "").strip()
+    if not val:
+        return ""
+    if len(val) <= 6:
+        return "••••••"
+    return f"••••{val[-4:]}"
+
 
 
 def hash_api_key(raw_key: str) -> str:

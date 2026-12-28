@@ -183,8 +183,30 @@
 {% endif %}
 
 {% set fcfg = app.form_config or {'questions': [], 'documents': []} %}
+{% set form_is_collapsed = (app.status in ['DOCS_UPLOADED', 'CONFIRMED', 'CHECKED_IN', 'DEPARTED']) and not err %}
 <div class="card">
-  <h2>Анкета участника и комплект документов</h2>
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:{% if form_is_collapsed %}0{% else %}12px{% endif %};">
+    <div>
+      <h2 style="margin:0;">Регистрационная анкета и документы</h2>
+      {% if form_is_collapsed %}
+        <p class="muted" style="font-size:12.5px;margin:4px 0 0;">
+          {% if app.status in ['CONFIRMED', 'CHECKED_IN', 'DEPARTED'] %}
+            Анкета и документы проверены и одобрены. При необходимости вы можете внести изменения.
+          {% else %}
+            Анкета и документы отправлены на проверку организаторам.
+          {% endif %}
+        </p>
+      {% endif %}
+    </div>
+    {% if form_is_collapsed %}
+      <button type="button" id="me-camp-edit-btn" class="btn btn--sm btn-outline"
+              onclick="var b=document.getElementById('me-camp-form-wrap');var open=(b.style.display==='none');b.style.display=open?'block':'none';this.textContent=open?'Свернуть':'Редактировать';">
+        Редактировать
+      </button>
+    {% endif %}
+  </div>
+
+  <div id="me-camp-form-wrap" style="{% if form_is_collapsed %}display:none;margin-top:14px;padding-top:14px;border-top:1px solid var(--border);{% endif %}">
   <form method="post" action="/me/camps/{{ app.event_id }}/submit" enctype="multipart/form-data" style="display:flex;flex-direction:column;gap:12px;max-width:700px;">
     <input type="hidden" name="action" value="submit">
 
@@ -199,13 +221,16 @@
               {{ q.label }}{% if q.required %} <span style="color:var(--red);">*</span>{% endif %}
               {% if pkey %}<span class="badge b-core" style="font-size:10px;margin-left:4px;">Из карточки</span>{% endif %}
             </span>
-            {% if pkey and card_val %}
-              <div id="pf-ro-{{ q.key }}" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;background:var(--soft);border:1px solid var(--border);border-radius:8px;font-weight:400;">
-                <span>{{ cur_val }}</span>
-                <button type="button" class="btn btn--sm" onclick="document.getElementById('pf-ro-{{ q.key }}').style.display='none';document.getElementById('pf-ed-{{ q.key }}').style.display='block';">Изменить</button>
-              </div>
-              <div id="pf-ed-{{ q.key }}" style="display:none;">
-                <input type="text" name="q_{{ q.key }}" value="{{ cur_val }}" placeholder="{{ q.placeholder or '' }}" style="width:100%;" {% if q.required %}required{% endif %}>
+            {% if pkey %}
+              <div style="display:flex;align-items:center;gap:6px;">
+                <input type="text" id="pf-inp-{{ q.key }}" name="q_{{ q.key }}" value="{{ cur_val }}"
+                       {% if card_val %}readonly style="flex:1;background:#f1f5f9;color:#475569;border-color:#cbd5e1;"{% else %}style="flex:1;"{% endif %}
+                       placeholder="{{ q.placeholder or '' }}" {% if q.required %}required{% endif %}>
+                {% if card_val %}
+                  <button type="button" class="btn btn--sm btn-outline" title="Изменить (обновит личную карточку)"
+                          onclick="var el=document.getElementById('pf-inp-{{ q.key }}');el.readOnly=false;el.style.background='#fff';el.style.color='var(--ink)';el.focus();this.style.display='none';"
+                          style="padding:5px 9px;font-size:13px;">✎</button>
+                {% endif %}
               </div>
             {% elif q.type == 'select' and q.options %}
               <select name="q_{{ q.key }}" {% if q.required %}required{% endif %}>
@@ -216,7 +241,12 @@
             {% elif q.type == 'textarea' %}
               <textarea name="q_{{ q.key }}" rows="2" placeholder="{{ q.placeholder or '' }}" {% if q.required %}required{% endif %}>{{ cur_val }}</textarea>
             {% else %}
-              <input type="text" name="q_{{ q.key }}" value="{{ cur_val }}" placeholder="{{ q.placeholder or '' }}" {% if q.required %}required{% endif %}>
+              {% set vkind = q.validator or '' %}
+              <input type="{% if vkind == 'email' %}email{% elif vkind == 'phone' %}tel{% else %}text{% endif %}"
+                     name="q_{{ q.key }}" value="{{ cur_val }}"
+                     placeholder="{% if vkind == 'date' %}ДД.ММ.ГГГГ{% elif vkind == 'phone' %}+7 999 123-45-67{% elif vkind == 'email' %}name@example.com{% else %}{{ q.placeholder or '' }}{% endif %}"
+                     {% if vkind == 'date' %}pattern="^(\d{2}\.\d{2}\.\d{4}|\d{4}-\d{2}-\d{2})$" title="Формат: ДД.ММ.ГГГГ"{% elif vkind == 'phone' %}pattern="^[+\d][\d\s\-()]{8,24}$" title="10–15 цифр"{% endif %}
+                     {% if q.required %}required{% endif %}>
             {% endif %}
           </div>
         {% endfor %}
@@ -260,5 +290,6 @@
     <input type="hidden" name="action" value="decline">
     <button type="submit" class="btn btn--sm btn--danger">Отказаться от участия в сборах</button>
   </form>
+  </div>
 </div>
 {% endblock %}

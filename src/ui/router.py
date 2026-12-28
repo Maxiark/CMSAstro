@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+from html import escape as html_escape
 import json
 import re
 import secrets
@@ -18,7 +19,8 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Uplo
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
-from src.core.crypto import hash_api_key
+from src.core.crypto import hash_api_key, mask_secret_hint
+from src.drivers.notifier_worker import NotifierConfig, build_notifier_from_config
 from src.core.db import CoreStore, HumanPrincipal, PROFILE_LINKED_FIELDS
 from src.core.importer import (
     build_credentials_csv,
@@ -48,6 +50,7 @@ from src.ui.shared import (
     _flash_redirect,
     _human_role_label,
     _is_admin,
+    _is_sysadmin,
     _is_safe_app_url,
     _is_support,
     _module_display_name,
@@ -244,6 +247,14 @@ def build_ui_router(
         my_events = await store.list_my_events(human.subject_gid) if human.subject_gid else []
         my_announcements = await store.list_my_camp_announcements(human.subject_gid) if human.subject_gid else []
         field_descriptions = await store.get_field_descriptions()
+        _site_me = await store.get_site_settings()
+        _ns_me = _site_me.get("notifier_settings") if isinstance(_site_me.get("notifier_settings"), dict) else {}
+        notifier_public = {
+            "tg_enabled": bool(_ns_me.get("tg_enabled")) and bool(_ns_me.get("tg_bot_username")) and bool(_ns_me.get("tg_bot_token_enc")),
+            "tg_bot_username": str(_ns_me.get("tg_bot_username") or "").strip().lstrip("@"),
+            "vk_enabled": bool(_ns_me.get("vk_enabled")) and bool(_ns_me.get("vk_group_id")) and bool(_ns_me.get("vk_group_token_enc")),
+            "vk_group_id": str(_ns_me.get("vk_group_id") or "").strip(),
+        }
         return _render(
             "me.html",
             await _ctx(
@@ -257,6 +268,9 @@ def build_ui_router(
                 my_events=my_events,
                 my_announcements=my_announcements,
                 field_descriptions=field_descriptions,
+                notifier_public=notifier_public,
+                tg_bound=bool(my_pii.get("telegram_chat_id")),
+                vk_bound=bool(my_pii.get("vk_user_id")),
             ),
         )
 
@@ -326,6 +340,75 @@ def build_ui_router(
             f'<button type="button" class="btn btn--sm" onclick="copyInviteUrl(this, \'{inv_path}\')">Копировать</button>'
             f"</div>"
         )
+
+    @router.post("/me/messenger/bind-token", response_class=HTMLResponse)
+    async def me_create_messenger_bind_token(
+        channel: str = Form(...),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> HTMLResponse:
+        """Issue a short-lived (15 min) one-time bind token for Telegram or VK bot linking."""
+        if human.subject_gid is None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No subject profile")
+        ch = channel.strip().upper()
+        if ch not in {"TG", "VK"}:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported channel")
+        site = await store.get_site_settings()
+        ns = site.get("notifier_settings") if isinstance(site.get("notifier_settings"), dict) else {}
+        tok_map = dict(site.get("messenger_bind_tokens") or {})
+        now = datetime.now(timezone.utc)
+        now_iso = now.isoformat()
+        # Prune expired tokens
+        tok_map = {k: v for k, v in tok_map.items() if str(v.get("expires_at") or "") >= now_iso}
+        if ch == "TG":
+            code = secrets.token_urlsafe(12)
+        else:
+            alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+            code = "".join(secrets.choice(alphabet) for _ in range(6))
+        tok_map[code] = {
+            "gid": str(human.subject_gid),
+            "channel": ch,
+            "expires_at": (now + timedelta(minutes=15)).isoformat(),
+        }
+        await store.update_site_settings({"messenger_bind_tokens": tok_map})
+        log_port.emit(f"user:{human.user_id}", "me.messenger_bind_token", ch, "ALLOW")
+        if ch == "TG":
+            bot_user = html_escape(str(ns.get("tg_bot_username") or "").strip().lstrip("@"))
+            link = f"https://t.me/{bot_user}?start={code}"
+            return HTMLResponse(
+                f'<div style="padding:10px 12px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;font-size:13px;">'
+                f'<div>Нажмите на ссылку и нажмите <b>Start</b> в Telegram (действует 15 мин):</div>'
+                f'<div style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">'
+                f'<a class="btn btn--sm btn--primary" href="{link}" target="_blank" rel="noopener">Открыть @{bot_user} в Telegram ↗</a>'
+                f'<span class="muted" style="font-size:12px;">или отправьте боту: <code>/start {code}</code></span>'
+                f'</div></div>'
+            )
+        gid_vk = html_escape(str(ns.get("vk_group_id") or "").strip())
+        vk_link = f"https://vk.me/club{gid_vk}" if gid_vk.isdigit() else f"https://vk.me/{gid_vk}"
+        return HTMLResponse(
+            f'<div style="padding:10px 12px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;font-size:13px;">'
+            f'<div>Откройте сообщения сообщества ВКонтакте и отправьте команду (действует 15 мин):</div>'
+            f'<div style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">'
+            f'<a class="btn btn--sm btn--primary" href="{vk_link}" target="_blank" rel="noopener">Написать в группу ВК ↗</a>'
+            f'<code style="padding:4px 8px;background:#fff;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;">ПРИВЯЗАТЬ {code}</code>'
+            f'</div></div>'
+        )
+
+    @router.post("/me/messenger/unbind")
+    async def me_unbind_messenger(
+        channel: str = Form(...),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Clear bound Telegram chat_id or VK user_id from the student's PII card."""
+        if human.subject_gid is None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No subject profile")
+        ch = channel.strip().upper()
+        if ch == "TG":
+            await store.update_student_pii_card(human.subject_gid, {"telegram_chat_id": ""}, pii_cipher=pii_cipher)
+            return RedirectResponse("/me?msg=Telegram+%D0%BE%D1%82%D0%B2%D1%8F%D0%B7%D0%B0%D0%BD", status_code=status.HTTP_303_SEE_OTHER)
+        if ch == "VK":
+            await store.update_student_pii_card(human.subject_gid, {"vk_user_id": ""}, pii_cipher=pii_cipher)
+            return RedirectResponse("/me?msg=%D0%92%D0%9A%D0%BE%D0%BD%D1%82%D0%B0%D0%BA%D1%82%D0%B5+%D0%BE%D1%82%D0%B2%D1%8F%D0%B7%D0%B0%D0%BD", status_code=status.HTTP_303_SEE_OTHER)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported channel")
 
     @router.get("/staff/events", response_class=HTMLResponse)
     async def staff_events_page(
@@ -433,16 +516,39 @@ def build_ui_router(
         tab: str = "",
         human: HumanPrincipal | None = Depends(current_human_optional),
     ) -> Any:
-        """Render Site Settings & External Layer-3 Services console (ADMIN only)."""
+        """Render Site Settings & External Layer-3 Services console (SYSTEM_ADMIN only)."""
         if human is None:
             return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
-        if not _is_admin(human):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        if not _is_sysadmin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="SYSTEM_ADMIN required")
         _site_s = await store.get_site_settings()
         modules = await store.list_modules()
         for _m in modules:
             _m["ui_name"] = _module_display_name(str(_m["module_id"]), str(_m.get("display_name") or ""), site=_site_s)
         catalog = await store.list_field_catalog()
+        raw_ns = _site_s.get("notifier_settings") if isinstance(_site_s.get("notifier_settings"), dict) else {}
+        notifier_view = {
+            "dry_run": bool(raw_ns.get("dry_run", True)),
+            "channel_priority": ",".join(raw_ns.get("channel_priority") or ["TG", "VK", "EMAIL"]),
+            "portal_base_url": str(raw_ns.get("portal_base_url") or ""),
+            "tg_enabled": bool(raw_ns.get("tg_enabled", True)),
+            "tg_bot_username": str(raw_ns.get("tg_bot_username") or ""),
+            "tg_has_token": bool(raw_ns.get("tg_bot_token_enc")),
+            "tg_token_hint": str(raw_ns.get("tg_bot_token_hint") or ""),
+            "smtp_enabled": bool(raw_ns.get("smtp_enabled", True)),
+            "smtp_host": str(raw_ns.get("smtp_host") or "smtp.yandex.ru"),
+            "smtp_port": int(raw_ns.get("smtp_port") or 465),
+            "smtp_user": str(raw_ns.get("smtp_user") or ""),
+            "smtp_from": str(raw_ns.get("smtp_from") or ""),
+            "smtp_has_password": bool(raw_ns.get("smtp_password_enc")),
+            "smtp_password_hint": str(raw_ns.get("smtp_password_hint") or ""),
+            "vk_enabled": bool(raw_ns.get("vk_enabled", False)),
+            "vk_group_id": str(raw_ns.get("vk_group_id") or ""),
+            "vk_has_token": bool(raw_ns.get("vk_group_token_enc")),
+            "vk_token_hint": str(raw_ns.get("vk_group_token_hint") or ""),
+        }
+        ticket_stats = await store.get_delivery_ticket_stats()
+        recent_tickets = await store.list_delivery_tickets(limit=20)
         active_tab = tab.strip() or ("modules" if request.query_params.get("modules") else "portal")
         return _render(
             "admin_settings.html",
@@ -459,6 +565,9 @@ def build_ui_router(
                 modules=modules,
                 catalog=catalog,
                 known_roles=KNOWN_GLOBAL_ROLES,
+                notifier_view=notifier_view,
+                ticket_stats=ticket_stats,
+                recent_tickets=recent_tickets,
             ),
         )
 
@@ -468,9 +577,9 @@ def build_ui_router(
         display_name: str = Form(...),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
-        """Rename the UI display label of a registered module in site_settings."""
-        if not _is_admin(human):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        """Rename the UI display label of a registered module in site_settings (SYSTEM_ADMIN only)."""
+        if not _is_sysadmin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="SYSTEM_ADMIN required")
         mid = module_id.strip()
         dname = display_name.strip()
         if mid and dname:
@@ -485,9 +594,9 @@ def build_ui_router(
     async def admin_sync_builtin_modules(
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
-        """Register all built-in module manifests from src/modules/*/manifest.yaml (ADMIN only)."""
-        if not _is_admin(human):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        """Register all built-in module manifests from src/modules/*/manifest.yaml (SYSTEM_ADMIN only)."""
+        if not _is_sysadmin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="SYSTEM_ADMIN required")
         existing = {(m["module_id"], m["version"]) for m in await store.list_modules()}
         registered = 0
         modules_dir = REPO_ROOT / "src" / "modules"
@@ -512,9 +621,9 @@ def build_ui_router(
         manifest_file: UploadFile | None = File(default=None),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> HTMLResponse:
-        """Validate and register a custom module manifest.yaml from Settings (ADMIN only)."""
-        if not _is_admin(human):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        """Validate and register a custom module manifest.yaml from Settings (SYSTEM_ADMIN only)."""
+        if not _is_sysadmin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="SYSTEM_ADMIN required")
         raw_yaml = manifest_yaml.strip()
         if manifest_file is not None and manifest_file.filename:
             file_bytes = await manifest_file.read()
@@ -614,9 +723,9 @@ def build_ui_router(
         announcement_banner: str = Form(default=""),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
-        """Persist core portal settings (title, subtitle, registration mode, banner, support contact)."""
-        if not _is_admin(human):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        """Persist core portal settings (SYSTEM_ADMIN only)."""
+        if not _is_sysadmin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="SYSTEM_ADMIN required")
         if registration_mode not in {"closed", "invite_only", "open"}:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid registration_mode")
         await store.update_site_settings(
@@ -637,6 +746,135 @@ def build_ui_router(
         )
         return RedirectResponse("/admin/settings?saved=1", status_code=status.HTTP_303_SEE_OTHER)
 
+    @router.post("/admin/settings/notifier")
+    async def admin_settings_notifier_save(
+        dry_run: str = Form(default=""),
+        channel_priority: str = Form(default="TG,VK,EMAIL"),
+        portal_base_url: str = Form(default=""),
+        tg_enabled: str = Form(default=""),
+        tg_bot_username: str = Form(default=""),
+        tg_bot_token: str = Form(default=""),
+        clear_tg_token: str = Form(default=""),
+        smtp_enabled: str = Form(default=""),
+        smtp_host: str = Form(default="smtp.yandex.ru"),
+        smtp_port: str = Form(default="465"),
+        smtp_user: str = Form(default=""),
+        smtp_from: str = Form(default=""),
+        smtp_password: str = Form(default=""),
+        clear_smtp_password: str = Form(default=""),
+        vk_enabled: str = Form(default=""),
+        vk_group_id: str = Form(default=""),
+        vk_group_token: str = Form(default=""),
+        clear_vk_token: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Save notifier channels with AEAD AES-256-GCM encryption for all tokens and passwords (SYSTEM_ADMIN only)."""
+        if not _is_sysadmin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="SYSTEM_ADMIN required")
+        site = await store.get_site_settings()
+        cur = dict(site.get("notifier_settings") or {})
+
+        prio_list = [c.strip().upper() for c in channel_priority.split(",") if c.strip().upper() in {"TG", "VK", "EMAIL", "MAX"}]
+        if not prio_list:
+            prio_list = ["TG", "VK", "EMAIL"]
+        try:
+            port_int = max(1, min(65535, int(smtp_port.strip() or "465")))
+        except ValueError:
+            port_int = 465
+
+        updated = dict(cur)
+        updated.update({
+            "dry_run": bool(dry_run),
+            "channel_priority": prio_list,
+            "portal_base_url": portal_base_url.strip().rstrip("/"),
+            "tg_enabled": bool(tg_enabled),
+            "tg_bot_username": tg_bot_username.strip().lstrip("@"),
+            "smtp_enabled": bool(smtp_enabled),
+            "smtp_host": smtp_host.strip() or "smtp.yandex.ru",
+            "smtp_port": port_int,
+            "smtp_user": smtp_user.strip(),
+            "smtp_from": smtp_from.strip() or smtp_user.strip(),
+            "vk_enabled": bool(vk_enabled),
+            "vk_group_id": vk_group_id.strip().lstrip("-"),
+        })
+
+        # Encrypt secrets with AES-256-GCM (never store plaintext, preserve existing when field left empty)
+        if clear_tg_token:
+            updated["tg_bot_token_enc"] = ""
+            updated["tg_bot_token_hint"] = ""
+        elif tg_bot_token.strip():
+            updated["tg_bot_token_enc"] = pii_cipher.encrypt_secret(tg_bot_token.strip(), "notifier:telegram_bot_token")
+            updated["tg_bot_token_hint"] = mask_secret_hint(tg_bot_token.strip())
+
+        if clear_smtp_password:
+            updated["smtp_password_enc"] = ""
+            updated["smtp_password_hint"] = ""
+        elif smtp_password.strip():
+            updated["smtp_password_enc"] = pii_cipher.encrypt_secret(smtp_password.strip(), "notifier:smtp_password")
+            updated["smtp_password_hint"] = mask_secret_hint(smtp_password.strip())
+
+        if clear_vk_token:
+            updated["vk_group_token_enc"] = ""
+            updated["vk_group_token_hint"] = ""
+        elif vk_group_token.strip():
+            updated["vk_group_token_enc"] = pii_cipher.encrypt_secret(vk_group_token.strip(), "notifier:vk_group_token")
+            updated["vk_group_token_hint"] = mask_secret_hint(vk_group_token.strip())
+
+        await store.update_site_settings({"notifier_settings": updated})
+        log_port.emit(
+            f"user:{human.user_id}",
+            "settings.notifier_update",
+            "notifier",
+            "ALLOW",
+            {"tg": updated["tg_enabled"], "smtp": updated["smtp_enabled"], "vk": updated["vk_enabled"], "dry_run": updated["dry_run"]},
+        )
+        return RedirectResponse(
+            "/admin/settings?tab=notifier&msg=%D0%9D%D0%B0%D1%81%D1%82%D1%80%D0%BE%D0%B9%D0%BA%D0%B8+%D1%80%D0%B0%D1%81%D1%81%D1%8B%D0%BB%D0%B0%D1%82%D0%BE%D1%80%D0%B0+%D1%81%D0%BE%D1%85%D1%80%D0%B0%D0%BD%D0%B5%D0%BD%D1%8B+(%D0%BA%D0%BB%D1%8E%D1%87%D0%B8+%D0%B7%D0%B0%D1%88%D0%B8%D1%84%D1%80%D0%BE%D0%B2%D0%B0%D0%BD%D1%8B)",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+
+    @router.post("/admin/settings/notifier/test")
+    async def admin_settings_notifier_test(
+        channel: str = Form(...),
+        target: str = Form(...),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Send a test notification through the selected configured channel (SYSTEM_ADMIN only)."""
+        if not _is_sysadmin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="SYSTEM_ADMIN required")
+        ch = channel.strip().upper()
+        addr = target.strip()
+        if ch not in {"EMAIL", "TG", "VK"} or not addr:
+            return RedirectResponse(
+                f"/admin/settings?tab=notifier&error={quote_plus('Укажите канал и адрес получателя для теста')}",
+                status_code=status.HTTP_303_SEE_OTHER,
+            )
+        site = await store.get_site_settings()
+        cfg = NotifierConfig.from_db_settings(site.get("notifier_settings"), pii_cipher, fallback_env=True)
+        driver, transports = build_notifier_from_config(cfg)
+        if ch not in transports:
+            return RedirectResponse(
+                f"/admin/settings?tab=notifier&error={quote_plus(f'Канал {ch} не включён или не задан ключ/пароль')}",
+                status_code=status.HTTP_303_SEE_OTHER,
+            )
+        outcome = await driver.dispatch_ticket(
+            contact_map={ch: addr},
+            channel_priority=[ch],
+            template_id="test_message",
+            flat_vars={"site_title": site.get("site_title", "CMSAstro"), "channel": ch},
+            attempt=1,
+        )
+        if outcome.status == "SENT":
+            mode = " (тестовый режим Dry-Run)" if cfg.dry_run else ""
+            return RedirectResponse(
+                f"/admin/settings?tab=notifier&msg={quote_plus(f'Тестовое сообщение отправлено через {ch}{mode}')}",
+                status_code=status.HTTP_303_SEE_OTHER,
+            )
+        return RedirectResponse(
+            f"/admin/settings?tab=notifier&error={quote_plus(f'Ошибка отправки через {ch}: {outcome.error}')}",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+
     @router.post("/admin/settings/apps/add")
     async def admin_add_external_app(
         app_id: str = Form(...),
@@ -646,9 +884,9 @@ def build_ui_router(
         open_in_new_tab: str = Form(default=""),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
-        """Add or update an external Layer-3 service link in the portal navbar."""
-        if not _is_admin(human):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        """Add or update an external Layer-3 service link in the portal navbar (SYSTEM_ADMIN only)."""
+        if not _is_sysadmin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="SYSTEM_ADMIN required")
         clean_id = app_id.strip()
         clean_url = url.strip()
         if not clean_id or not _is_safe_app_url(clean_url):
@@ -674,9 +912,9 @@ def build_ui_router(
         app_id: str,
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
-        """Remove an external service link from the portal navbar."""
-        if not _is_admin(human):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        """Remove an external service link from the portal navbar (SYSTEM_ADMIN only)."""
+        if not _is_sysadmin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="SYSTEM_ADMIN required")
         site = await store.get_site_settings()
         apps = [a for a in (site.get("nav_apps") or []) if a.get("app_id") != app_id]
         await store.update_site_settings({"nav_apps": apps})
@@ -737,7 +975,7 @@ def build_ui_router(
                 blocked_count=blocked_count,
                 total_users_count=len(all_users),
                 events=events,
-                known_roles=KNOWN_GLOBAL_ROLES,
+                known_roles=(KNOWN_GLOBAL_ROLES if _is_sysadmin(human) else [r for r in KNOWN_GLOBAL_ROLES if r != 'SYSTEM_ADMIN']),
                 q=q.strip(),
                 role_filter=role_filter.strip().upper(),
                 status_filter=status_filter.strip().upper(),
@@ -786,7 +1024,7 @@ def build_ui_router(
                 request,
                 human,
                 users=users,
-                known_roles=KNOWN_GLOBAL_ROLES,
+                known_roles=(KNOWN_GLOBAL_ROLES if _is_sysadmin(human) else [r for r in KNOWN_GLOBAL_ROLES if r != 'SYSTEM_ADMIN']),
                 search_q=q.strip(),
                 status_filter=status_filter.strip().upper(),
                 role_filter=role_filter.strip().upper(),
@@ -806,6 +1044,9 @@ def build_ui_router(
         """Create a single-use or multi-use invite link (ADMIN only)."""
         if not _is_admin(human):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        clean_preset_role = (preset_global_role.strip() or "STUDENT").upper()
+        if clean_preset_role == "SYSTEM_ADMIN" and not _is_sysadmin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only SYSTEM_ADMIN can create SYSTEM_ADMIN invites")
         ev_uuid = UUID(preset_event_id) if preset_event_id.strip() else None
         max_u = int(max_uses.strip()) if max_uses.strip() else None
         exp_h = int(expires_hours.strip()) if expires_hours.strip() else None
@@ -850,6 +1091,10 @@ def build_ui_router(
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid status")
         if user_id == human.user_id and status_val != "ACTIVE":
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot block yourself")
+        if not _is_sysadmin(human):
+            target_u = next((u for u in await store.list_users_admin() if u["user_id"] == user_id), None)
+            if target_u and ("SYSTEM_ADMIN" in (target_u.get("global_roles") or []) or target_u.get("role") == "ADMIN"):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only SYSTEM_ADMIN can modify SYSTEM_ADMIN status")
         await store.set_user_status(user_id, status_val)
         log_port.emit(f"user:{human.user_id}", "users.status", str(user_id), "ALLOW", {"status": status_val})
         return _flash_redirect("/admin/users", "Статус обновлён")
@@ -865,6 +1110,8 @@ def build_ui_router(
         if not _is_admin(human):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
         clean_role = role_code.strip().upper()
+        if clean_role == "SYSTEM_ADMIN" and not _is_sysadmin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only SYSTEM_ADMIN can grant or revoke SYSTEM_ADMIN")
         if action == "remove" and user_id == human.user_id and clean_role == "SYSTEM_ADMIN":
             return _flash_redirect("/admin/users", "Нельзя снять с себя роль SYSTEM_ADMIN")
         await store.set_user_global_role(user_id, clean_role, action)
@@ -887,6 +1134,10 @@ def build_ui_router(
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
         if user_id == human.user_id:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot delete yourself")
+        if not _is_sysadmin(human):
+            target_u = next((u for u in await store.list_users_admin() if u["user_id"] == user_id), None)
+            if target_u and ("SYSTEM_ADMIN" in (target_u.get("global_roles") or []) or target_u.get("role") == "ADMIN"):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only SYSTEM_ADMIN can delete SYSTEM_ADMIN")
         ok, info = await store.delete_user_if_clean(user_id)
         log_port.emit(f"user:{human.user_id}", "users.delete", str(user_id), "ALLOW" if ok else "DENY")
         return _flash_redirect("/admin/users", info)
@@ -1363,7 +1614,7 @@ def build_ui_router(
         rt = role_tab if role_tab in {"admin", "curator", "teacher", "counselor"} else "admin"
         return _render(
             "help_portal.html",
-            await _ctx(request, human, active_nav="help", role_tab=rt, is_sysadmin=_is_admin(human)),
+            await _ctx(request, human, active_nav="help", role_tab=rt),
         )
 
     @router.get("/help/sysadmin", response_class=HTMLResponse)
@@ -1374,7 +1625,7 @@ def build_ui_router(
         """Hidden technical security & sysadmin documentation (SYSTEM_ADMIN only)."""
         if human is None:
             return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
-        if not _is_admin(human):
+        if not _is_sysadmin(human):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="SYSTEM_ADMIN required")
         return _render(
             "help_sysadmin.html",
@@ -1425,9 +1676,9 @@ def build_ui_router(
         confirm_text: str = Form(...),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
-        """Advance active student grades (+1) and graduate 11th graders (requires confirmation word)."""
-        if not _is_admin(human):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        """Advance active student grades (+1) and graduate 11th graders (SYSTEM_ADMIN only)."""
+        if not _is_sysadmin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="SYSTEM_ADMIN required")
         if confirm_text.strip().upper() != "PROMOTE":
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Type PROMOTE to confirm")
         res = await store.promote_academic_year()
@@ -1469,6 +1720,41 @@ def build_ui_router(
         dossier = await store.get_student_dossier(gid, pii_cipher=pii_cipher, include_full=False)
         if dossier is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found")
+        camp_questionnaires: list[dict[str, Any]] = []
+        for ev_item in dossier.get("events_history", []):
+            ev_id_raw = ev_item.get("event_id")
+            if not ev_id_raw:
+                continue
+            try:
+                ev_uuid = UUID(str(ev_id_raw))
+                app_rec = await store.get_my_camp_application(ev_uuid, gid)
+            except Exception:
+                app_rec = None
+            if not app_rec:
+                continue
+            ans_dict = app_rec.get("questionnaire") or app_rec.get("answers") or {}
+            if not isinstance(ans_dict, dict) or not any(str(v or "").strip() for v in ans_dict.values()):
+                continue
+            fcfg = app_rec.get("form_config") or {}
+            q_labels = {
+                str(q.get("key") or ""): str(q.get("label") or q.get("key") or "")
+                for q in (fcfg.get("questions") or [])
+                if isinstance(q, dict)
+            }
+            pairs = [
+                {"key": k, "label": q_labels.get(k, k), "value": str(v)}
+                for k, v in ans_dict.items()
+                if str(v or "").strip()
+            ]
+            if pairs:
+                camp_questionnaires.append(
+                    {
+                        "event_id": str(ev_id_raw),
+                        "event_title": str(ev_item.get("title") or app_rec.get("event_title") or "Сборы"),
+                        "status": str(app_rec.get("status") or ""),
+                        "answers": pairs,
+                    }
+                )
         log_port.emit(f"user:{human.user_id}", "dossier.brief_view", str(gid), "ALLOW")
         return _render(
             "admin_student_dossier.html",
@@ -1477,6 +1763,7 @@ def build_ui_router(
                 human,
                 active_nav="admin" if _is_admin(human) else "staff_events",
                 dossier=dossier,
+                camp_questionnaires=camp_questionnaires,
                 active_tab=tab if tab in {"profile", "achievements"} else "profile",
                 can_full_dossier=_can_view_full_dossier(human),
                 back_url=(back if (back.startswith("/") and not back.startswith("//")) else ("/admin" if _is_admin(human) else "/staff/events")),

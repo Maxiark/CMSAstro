@@ -5,12 +5,12 @@ display_name: "Учебные сборы (отбор, анкета, докуме
 event_roles:
   - role_code: "EVENT_ORGANIZER"
     title: "Организатор сборов"
-    inherits_from_global: ["SYSTEM_ADMIN"]
+    inherits_from_global: ["SYSTEM_ADMIN", "SITE_ADMIN"]
     can_write_facts: true
     can_view_pii_files: true
   - role_code: "DOC_MODERATOR"
     title: "Модератор документов сборов"
-    inherits_from_global: ["STAFF_MODERATOR", "SYSTEM_ADMIN"]
+    inherits_from_global: ["STAFF_MODERATOR", "SYSTEM_ADMIN", "SITE_ADMIN"]
     can_write_facts: true
     can_view_pii_files: true
   - role_code: "TEAM_LEADER"

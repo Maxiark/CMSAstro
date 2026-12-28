@@ -14,7 +14,7 @@ Layer 1: Minimal Core (Auth, Manifest Gate, gid<->local_id, SQL Gate, Log Port).
 FastAPI entrypoint for Minimal Core (9 narrow endpoints + Log Port).
 
 - **`sync_builtin_modules(store: CoreStore, modules_dir: Path | None) -> int`** — Idempotently register all built-in module manifests from src/modules/*/manifest.yaml.
-- **`create_app(store: CoreStore | None, log_port: LogPortEmitter | None, start_tcp_log_port: bool, cookie_secure: bool, cookie_domain: str | None, auto_sync_builtin_modules: bool | None) -> FastAPI`** — Assemble Minimal Core FastAPI app with explicit dependencies (testable without Postgres).
+- **`create_app(store: CoreStore | None, log_port: LogPortEmitter | None, start_tcp_log_port: bool, cookie_secure: bool, cookie_domain: str | None, auto_sync_builtin_modules: bool | None, pii_cipher: PiiCipher | None) -> FastAPI`** — Assemble Minimal Core FastAPI app with explicit dependencies (testable without Postgres).
 
 ## `src/core/cli.py`
 SSH-only Admin CLI for bootstrapping ADMIN user, registering modules, and offline DB export.
@@ -74,6 +74,9 @@ AEAD encryption for pii_vault, password scrypt hashing, and API key digests.
   - `encrypt_pii(self, payload: dict[str, Any], aad_gid: str) -> tuple[bytes, bytes]` — Encrypt a PII dictionary bound to its subject gid via AAD; return (ciphertext, nonce).
   - `decrypt_pii(self, ciphertext: bytes, nonce: bytes, aad_gid: str) -> dict[str, Any]` — Decrypt a pii_vault record and verify integrity against its subject gid AAD.
   - `identity_hash(self, normalized_identity: str) -> bytes` — Compute deterministic HMAC-SHA256 for deduplication without exposing raw PII.
+  - `encrypt_secret(self, plaintext: str, purpose: str) -> str` — Encrypt a single secret string with AES-256-GCM bound to its purpose via AAD.
+  - `decrypt_secret(self, token: str, purpose: str) -> str` — Decrypt a secret string previously produced by encrypt_secret.
+- **`mask_secret_hint(plaintext: str) -> str`** — Return a safe masked preview hint (last 4 chars) for UI display without exposing the secret.
 - **`hash_api_key(raw_key: str) -> str`** — Return hex SHA-256 digest of a high-entropy module API key.
 - **`verify_api_key(raw_key: str, expected_hash: str) -> bool`** — Constant-time verification of a module API key against its stored SHA-256 hash.
 - **`hash_password(password: str) -> str`** — Hash a human user password using stdlib scrypt with a random 16-byte salt.
@@ -82,6 +85,7 @@ AEAD encryption for pii_vault, password scrypt hashing, and API key digests.
 ## `src/core/db.py`
 Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for testing.
 
+- **`compute_camp_social_scores(entries: list[dict[str, Any]], base_score: int) -> dict[str, int]`** — Compute social rating score per local_id starting from base_score (default 100) using active entries.
 - **class `HumanPrincipal`** — Authenticated human user identity resolved from session or credentials.
 - **class `CoreStore`** — Minimal data-access interface separating Core HTTP routes from storage details.
   - `authenticate_human(self, login: str, password: str) -> tuple[HumanPrincipal, UUID, datetime] | None` — Verify credentials and create a new session.
@@ -198,6 +202,16 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `update_camp_survey_questions(self, event_id: UUID, survey_id: str, questions: list[dict[str, Any]]) -> dict[str, Any] | None` — Wave 16 store method.
   - `send_camp_survey(self, event_id: UUID, survey_id: str) -> int` — Wave 16 store method.
   - `submit_camp_survey_response(self, event_id: UUID, survey_id: str, local_id: str, answers: dict[str, Any]) -> bool` — Wave 16 store method.
+  - `list_camp_social_entries(self, event_id: UUID, local_id: str | None) -> list[dict[str, Any]]` — List camp social rating and remarks entries.
+  - `add_camp_social_entry(self, event_id: UUID, local_id: str, kind: str, delta: int, reason: str, author_id: str, author_login: str) -> dict[str, Any]` — Append a new social rating or remark entry for a camp participant.
+  - `cancel_camp_social_entry(self, event_id: UUID, entry_id: str, actor_login: str, restore: bool) -> bool` — Soft-cancel or restore a social rating entry.
+  - `update_camp_social_delta(self, event_id: UUID, entry_id: str, delta: int) -> bool` — Update numeric delta on an existing social rating or remark entry.
+  - `list_delivery_tickets(self, limit: int) -> list[dict[str, Any]]` — List recent notification delivery tickets for admin monitoring.
+  - `get_delivery_ticket_stats(self) -> dict[str, int]` — Return counts of delivery tickets grouped by status.
+  - `fetch_due_delivery_tickets(self, limit: int) -> list[dict[str, Any]]` — Fetch PENDING or RETRY delivery tickets whose next_retry_at <= NOW().
+  - `update_delivery_ticket_status(self, ticket_id: UUID, status: str, channel_used: str | None, error: str | None, backoff_sec: int) -> None` — Update delivery ticket status, attempts, next_retry_at, and diagnostic metadata.
+  - `get_subject_contacts(self, gid: UUID, pii_cipher: Any) -> dict[str, str]` — Decrypt subject PII card and return channel contact map (EMAIL, TG, VK, MAX).
+  - `find_subject_by_messenger_id(self, channel: str, external_chat_id: str, pii_cipher: Any) -> dict[str, Any] | None` — Find subject record matching a bound Telegram chat_id or VK user_id.
   - `get_camp_permissions(self, event_id: UUID) -> dict[str, dict[str, str]]` — Wave 16 store method.
   - `update_camp_permissions(self, event_id: UUID, perms: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]` — Wave 16 store method.
   - `get_camp_base_token(self, event_id: UUID) -> str` — Wave 16 store method.
@@ -339,6 +353,16 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `update_camp_survey_questions(self, event_id: UUID, survey_id: str, questions: list[dict[str, Any]]) -> dict[str, Any] | None` — Replace questions list in an additional camp survey in Postgres config_json.
   - `send_camp_survey(self, event_id: UUID, survey_id: str) -> int` — Publish an additional camp survey to target participants and mark sent_at in Postgres.
   - `submit_camp_survey_response(self, event_id: UUID, survey_id: str, local_id: str, answers: dict[str, Any]) -> bool` — Save a participant's response to an additional camp survey in Postgres.
+  - `list_camp_social_entries(self, event_id: UUID, local_id: str | None) -> list[dict[str, Any]]` — List camp social rating and remarks entries from Postgres config_json.
+  - `add_camp_social_entry(self, event_id: UUID, local_id: str, kind: str, delta: int, reason: str, author_id: str, author_login: str) -> dict[str, Any]` — Append a new social rating or remark entry in Postgres config_json.
+  - `cancel_camp_social_entry(self, event_id: UUID, entry_id: str, actor_login: str, restore: bool) -> bool` — Soft-cancel or restore a social rating entry in Postgres config_json.
+  - `update_camp_social_delta(self, event_id: UUID, entry_id: str, delta: int) -> bool` — Update numeric delta on an existing social rating/remark entry in Postgres.
+  - `list_delivery_tickets(self, limit: int) -> list[dict[str, Any]]` — List recent notification delivery tickets from Postgres.
+  - `get_delivery_ticket_stats(self) -> dict[str, int]` — Return counts of delivery tickets grouped by status in Postgres.
+  - `fetch_due_delivery_tickets(self, limit: int) -> list[dict[str, Any]]` — Fetch due PENDING/RETRY delivery tickets from Postgres.
+  - `update_delivery_ticket_status(self, ticket_id: UUID, status: str, channel_used: str | None, error: str | None, backoff_sec: int) -> None` — Update delivery ticket status and diagnostic metadata in Postgres.
+  - `get_subject_contacts(self, gid: UUID, pii_cipher: Any) -> dict[str, str]` — Decrypt subject PII card from Postgres and return channel contact map.
+  - `find_subject_by_messenger_id(self, channel: str, external_chat_id: str, pii_cipher: Any) -> dict[str, Any] | None` — Scan active subjects in Postgres to locate one bound to a Telegram chat_id or VK user_id.
   - `get_camp_permissions(self, event_id: UUID) -> dict[str, dict[str, str]]` — Return camp section-by-role permissions matrix from Postgres config_json.
   - `update_camp_permissions(self, event_id: UUID, perms: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]` — Save updated camp section-by-role permissions matrix in Postgres config_json.
   - `get_camp_base_token(self, event_id: UUID) -> str` — Return active anonymous base-view share token for camp meals & housing in Postgres.
@@ -478,6 +502,16 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `update_camp_survey_questions(self, event_id: UUID, survey_id: str, questions: list[dict[str, Any]]) -> dict[str, Any] | None` — Replace questions list in an additional camp survey in memory.
   - `send_camp_survey(self, event_id: UUID, survey_id: str) -> int` — Publish an additional camp survey to target participants in memory.
   - `submit_camp_survey_response(self, event_id: UUID, survey_id: str, local_id: str, answers: dict[str, Any]) -> bool` — Save a participant's response to an additional camp survey in memory.
+  - `list_camp_social_entries(self, event_id: UUID, local_id: str | None) -> list[dict[str, Any]]` — List camp social rating and remarks entries in memory.
+  - `add_camp_social_entry(self, event_id: UUID, local_id: str, kind: str, delta: int, reason: str, author_id: str, author_login: str) -> dict[str, Any]` — Append a new social rating or remark entry in memory.
+  - `cancel_camp_social_entry(self, event_id: UUID, entry_id: str, actor_login: str, restore: bool) -> bool` — Soft-cancel or restore a social rating entry in memory.
+  - `update_camp_social_delta(self, event_id: UUID, entry_id: str, delta: int) -> bool` — Update numeric delta on an existing social rating/remark entry in memory.
+  - `list_delivery_tickets(self, limit: int) -> list[dict[str, Any]]` — List recent notification delivery tickets in memory.
+  - `get_delivery_ticket_stats(self) -> dict[str, int]` — Return counts of delivery tickets grouped by status in memory.
+  - `fetch_due_delivery_tickets(self, limit: int) -> list[dict[str, Any]]` — Fetch due PENDING/RETRY delivery tickets in memory.
+  - `update_delivery_ticket_status(self, ticket_id: UUID, status: str, channel_used: str | None, error: str | None, backoff_sec: int) -> None` — Update delivery ticket status and diagnostic metadata in memory.
+  - `get_subject_contacts(self, gid: UUID, pii_cipher: Any) -> dict[str, str]` — Decrypt subject PII card in memory and return channel contact map.
+  - `find_subject_by_messenger_id(self, channel: str, external_chat_id: str, pii_cipher: Any) -> dict[str, Any] | None` — Find subject record in memory matching a bound Telegram chat_id or VK user_id.
   - `get_camp_permissions(self, event_id: UUID) -> dict[str, dict[str, str]]` — Return camp section-by-role permissions matrix in memory.
   - `update_camp_permissions(self, event_id: UUID, perms: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]` — Save updated camp section-by-role permissions matrix in memory.
   - `get_camp_base_token(self, event_id: UUID) -> str` — Return active anonymous base-view share token for camp meals & housing in memory.
@@ -588,20 +622,28 @@ Privileged Notifier Driver: flat {{var}} templates, channel fallback (TG/MAX/Ema
   - `dispatch_ticket(self, contact_map: dict[str, str], channel_priority: list[str], template_id: str, flat_vars: dict[str, Any], attempt: int) -> DeliveryOutcome` — Render flat template and try available channels in order without logging raw contacts.
 
 ## `src/drivers/notifier_worker.py`
-Production Notifier Worker & Transports: Priority 1) Yandex SMTP -> 2) Telegram -> 3) MAX.
+Production Notifier Worker, Transports (TG / VK / Yandex SMTP / MAX) & Interactive Bot Polling.
 
-- **class `NotifierConfig`** — Environment configuration for the privileged Notifier Driver worker.
+- **class `NotifierConfig`** — Configuration for the privileged Notifier Driver worker (from encrypted DB settings or env).
   - `from_env(cls) -> NotifierConfig` — Load channel credentials and priority from environment variables.
+  - `from_db_settings(cls, raw: dict[str, Any] | None, pii_cipher: Any, fallback_env: bool) -> NotifierConfig` — Build NotifierConfig from encrypted DB site_settings['notifier_settings'] with optional env fallback.
 - **class `DryRunTransport`** — Safe transport that records rendered messages in memory without touching external APIs.
   - `send(self, recipient_address: str, text: str) -> None` — Record rendered message in memory without sending externally.
-- **class `YandexSmtpTransport`** — Priority 1 transport: sends UTF-8 plain-text email via Yandex SMTP SSL (465) or STARTTLS (587).
+- **class `YandexSmtpTransport`** — Sends UTF-8 plain-text email via Yandex SMTP SSL (465) or STARTTLS (587).
   - `send(self, recipient_address: str, text: str) -> None` — Send UTF-8 email asynchronously via Yandex SMTP.
-- **class `TelegramBotTransport`** — Priority 2 transport: sends message via official Telegram Bot API sendMessage.
+- **class `TelegramBotTransport`** — Sends message via official Telegram Bot API sendMessage.
   - `send(self, recipient_address: str, text: str) -> None` — Deliver message to Telegram chat_id via Bot API.
-- **class `MaxBotTransport`** — Priority 3 transport: sends message via MAX Bot HTTP API.
+- **class `VkBotTransport`** — Sends message to a VK user via VK Community Bot API (messages.send v5.199).
+  - `send(self, recipient_address: str, text: str) -> None` — Deliver message to VK user_id / peer_id via VK API messages.send.
+- **class `MaxBotTransport`** — Optional transport: sends message via MAX Bot HTTP API.
   - `send(self, recipient_address: str, text: str) -> None` — Deliver message to MAX user_id via MAX Bot HTTP API.
-- **`build_notifier_from_config(cfg: NotifierConfig, extra_templates: dict[str, str] | None) -> tuple[NotifierDriver, dict[str, ChannelTransport]]`** — Assemble NotifierDriver with configured transports in EMAIL -> TG -> MAX priority.
-- **`dispatch_with_priority(driver: NotifierDriver, contact_map: dict[str, str], template_id: str, flat_vars: dict[str, Any], priority: list[str] | None, attempt: int) -> DeliveryOutcome`** — Dispatch a single notification ticket following EMAIL -> TG -> MAX cascade.
+- **`build_notifier_from_config(cfg: NotifierConfig, extra_templates: dict[str, str] | None) -> tuple[NotifierDriver, dict[str, ChannelTransport]]`** — Assemble NotifierDriver with configured transports (TG / VK / Yandex SMTP / MAX).
+- **`dispatch_with_priority(driver: NotifierDriver, contact_map: dict[str, str], template_id: str, flat_vars: dict[str, Any], priority: list[str] | None, attempt: int) -> DeliveryOutcome`** — Dispatch a single notification ticket following configured channel priority.
+- **`format_student_schedule_text(store: Any, gid: UUID) -> str`** — Build a concise plain-text schedule message for a student's active camp(s) respecting visibility rules.
+- **`format_student_status_text(store: Any, gid: UUID) -> str`** — Build a concise plain-text summary of a student's active events and camp statuses.
+- **`handle_bot_command(store: Any, pii_cipher: Any, channel: str, chat_id: str, text: str) -> str`** — Process an incoming Telegram or VK message/command and return the reply text.
+- **`process_due_tickets_once(store: Any, pii_cipher: Any, cfg: NotifierConfig | None) -> int`** — Fetch due delivery tickets from store and dispatch them using current NotifierConfig.
+- **`run_notifier_worker() -> None`** — Main entrypoint for the standalone notifier-worker Docker container.
 
 ## `src/modules/__init__.py`
 Layer 3: Independent Event Modules (zero direct DB or PII access).
@@ -689,3 +731,4 @@ Shared UI portal dependencies, constants, auth helpers, and Jinja2 context build
   - `can_manage_event(self, human: HumanPrincipal, event_id: UUID) -> bool` — Return True if human is global admin or assigned event staff with management rights.
   - `ctx(self, request: Request, human: HumanPrincipal | None, active_nav: str) -> dict[str, Any]` — Build common Jinja2 template context shared across Core and all module UI pages.
 - **`validate_profile_fields(updates: dict[str, Any], grade_raw: str) -> list[str]`** — Validate format of student profile fields (email, phone, birth_date, telegram, grade); return Russian error list.
+- **`validate_question_value(value: str, validator: str, label: str) -> str | None`** — Validate a custom camp questionnaire answer against an optional format filter (email, phone, date).

@@ -20,6 +20,9 @@
 {% if camp_perms.get('groups', 'edit') != 'none' %}
   {% set _ = sec_part.append({'label': 'Учебные группы', 'href': '/admin/camps/' ~ event.event_id ~ '?tab=groups', 'active': active_tab == 'groups', 'badge': group_names|length}) %}
 {% endif %}
+{% if is_counselor_or_curator %}
+  {% set _ = sec_part.append({'label': ('Соцрейтинг и замечания' if is_curator_or_admin else 'Замечания'), 'href': '/admin/camps/' ~ event.event_id ~ '?tab=social', 'active': active_tab == 'social', 'badge': social_entries|length}) %}
+{% endif %}
 
 {% set sec_study = [] %}
 {% if camp_perms.get('schedule', 'edit') != 'none' %}
@@ -50,7 +53,7 @@
   {% set _ = sec_mgmt.append({'label': 'Объявления', 'href': '/admin/camps/' ~ event.event_id ~ '?tab=announcements', 'active': active_tab == 'announcements', 'badge': announcements|length}) %}
 {% endif %}
 {% if camp_perms.get('forms', 'edit') != 'none' %}
-  {% set _ = sec_mgmt.append({'label': 'Конструктор анкет', 'href': '/admin/camps/' ~ event.event_id ~ '?tab=form', 'active': active_tab == 'form'}) %}
+  {% set _ = sec_mgmt.append({'label': 'Анкеты и опросы', 'href': '/admin/camps/' ~ event.event_id ~ '?tab=form', 'active': active_tab == 'form'}) %}
 {% endif %}
 {% set _ = sec_mgmt.append({'label': 'Настройки и доступы', 'href': '/admin/camps/' ~ event.event_id ~ '?tab=settings', 'active': active_tab == 'settings'}) %}
 
@@ -115,6 +118,8 @@
       {% include "partials/camp_announcements.html" %}
     {% elif active_tab == 'form' %}
       {% include "partials/camp_form_builder.html" %}
+    {% elif active_tab == 'social' and is_counselor_or_curator %}
+      {% include "partials/camp_tab_social.html" %}
     {% elif active_tab == 'settings' %}
       {% include "partials/camp_tab_settings.html" %}
     {% else %}

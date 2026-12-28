@@ -1,0 +1,181 @@
+{% if is_curator_or_admin %}
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
+    <div>
+      <h2 style="margin:0;">Соцрейтинг и замечания (закрытый раздел)</h2>
+      <p class="muted" style="font-size:12.5px;margin:2px 0 0;">
+        Стартовый рейтинг каждого участника — <strong>100</strong>. Доступен строго куратору и администратору, ученикам не публикуется.
+        Вожатые могут добавлять и просматривать только текстовые замечания без доступа к баллам.
+      </p>
+    </div>
+  </div>
+
+  <form method="post" action="/admin/camps/{{ event.event_id }}/social/add" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px;margin-bottom:14px;display:flex;flex-direction:column;gap:8px;">
+    <input type="hidden" name="next_tab" value="social">
+    <div style="display:grid;grid-template-columns:1.5fr 1fr 0.7fr;gap:8px;align-items:end;">
+      <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;">
+        Участник
+        <select name="local_id" required style="padding:6px 8px;font-size:13px;">
+          {% for a in apps %}
+            <option value="{{ a.local_id }}">{{ a.full_name or a.display_label or a.login }} ({{ social_scores.get(a.local_id, 100) }})</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;">
+        Быстрый пресет
+        <select id="social-preset" onchange="if(this.value!=='custom'){document.getElementById('social-delta-inp').value=this.value;}" style="padding:6px 8px;font-size:13px;">
+          <option value="-5">Замечание (−5)</option>
+          <option value="-15">Выговор (−15)</option>
+          <option value="-30">Строгий выговор (−30)</option>
+          <option value="5">Поощрение (+5)</option>
+          <option value="10">Особое поощрение (+10)</option>
+          <option value="0">Только замечание (0)</option>
+          <option value="custom">Своё значение</option>
+        </select>
+      </label>
+      <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;">
+        Балл (+ / −)
+        <input id="social-delta-inp" type="number" name="delta" value="-5" min="-100" max="100" required style="padding:6px 8px;font-size:13px;">
+      </label>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;">
+      <input type="text" name="reason" placeholder="Причина / описание ситуации (обязательно)..." required style="flex:1;padding:6px 10px;font-size:13px;">
+      <button type="submit" class="btn btn--primary btn--sm">Занести запись</button>
+    </div>
+  </form>
+
+  <details open style="margin-bottom:14px;">
+    <summary style="cursor:pointer;font-weight:700;font-size:14px;margin-bottom:8px;">Текущий соцрейтинг участников ({{ apps|length }})</summary>
+    <div class="table-wrap" style="overflow-x:auto;">
+      <table>
+        <thead>
+          <tr>
+            <th>Участник</th>
+            <th>Класс</th>
+            <th>Группа</th>
+            <th style="text-align:center;">Соцрейтинг</th>
+            <th style="text-align:center;">Активных записей</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for a in apps %}
+            {% set sc = social_scores.get(a.local_id, 100) %}
+            {% set active_cnt = social_entries | selectattr('local_id', 'equalto', a.local_id) | rejectattr('cancelled_at') | list | length %}
+            <tr>
+              <td><strong>{{ a.full_name or a.display_label or a.login }}</strong></td>
+              <td>{{ a.grade or '—' }}</td>
+              <td>{{ a.study_group or '—' }}</td>
+              <td style="text-align:center;">
+                <span class="badge {% if sc >= 100 %}b-ok{% elif sc >= 80 %}b-warn{% else %}b-red{% endif %}" style="font-size:13px;">{{ sc }}</span>
+              </td>
+              <td style="text-align:center;">{{ active_cnt }}</td>
+            </tr>
+          {% else %}
+            <tr><td colspan="5" class="muted" style="text-align:center;">Участников пока нет.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+
+  <h3 style="margin:0 0 8px;font-size:14.5px;">Журнал записей и замечаний ({{ social_entries|length }})</h3>
+  <div class="table-wrap" style="overflow-x:auto;">
+    <table>
+      <thead>
+        <tr>
+          <th>Дата</th>
+          <th>Участник</th>
+          <th>Балл</th>
+          <th>Причина / замечание</th>
+          <th>Автор</th>
+          <th style="width:1%;white-space:nowrap;">Управление</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for e in social_entries %}
+          {% set is_canc = (e.cancelled_at or '') != '' %}
+          <tr style="{% if is_canc %}opacity:0.55;text-decoration:line-through;{% endif %}">
+            <td style="white-space:nowrap;font-size:12px;">{{ (e.created_at or '')[:16].replace('T', ' ') }}</td>
+            <td><strong>{{ name_by_local_id.get(e.local_id, e.local_id) }}</strong></td>
+            <td style="white-space:nowrap;">
+              {% if e.delta < 0 %}
+                <span class="badge b-red">{{ e.delta }}</span>
+              {% elif e.delta > 0 %}
+                <span class="badge b-ok">+{{ e.delta }}</span>
+              {% else %}
+                <span class="badge b-core">0 (замечание)</span>
+              {% endif %}
+            </td>
+            <td style="font-size:13px;">{{ e.reason }}</td>
+            <td style="font-size:12px;color:var(--muted);">{{ e.author_login or '—' }}</td>
+            <td style="white-space:nowrap;">
+              <div style="display:flex;gap:4px;align-items:center;">
+                {% if not is_canc %}
+                  <form method="post" action="/admin/camps/{{ event.event_id }}/social/set-delta" style="display:inline-flex;gap:3px;margin:0;align-items:center;">
+                    <input type="hidden" name="entry_id" value="{{ e.entry_id }}">
+                    <input type="number" name="delta" value="{{ e.delta }}" min="-100" max="100" style="width:58px;padding:2px 4px;font-size:11.5px;">
+                    <button type="submit" class="btn btn--sm btn-outline" title="Обновить балл">✓</button>
+                  </form>
+                {% endif %}
+                <form method="post" action="/admin/camps/{{ event.event_id }}/social/cancel" style="margin:0;">
+                  <input type="hidden" name="entry_id" value="{{ e.entry_id }}">
+                  <input type="hidden" name="restore" value="{% if is_canc %}1{% else %}0{% endif %}">
+                  <button type="submit" class="btn btn--sm {% if is_canc %}btn-outline{% else %}btn--danger{% endif %}">
+                    {% if is_canc %}Восстановить{% else %}Отменить{% endif %}
+                  </button>
+                </form>
+              </div>
+            </td>
+          </tr>
+        {% else %}
+          <tr><td colspan="6" class="muted" style="text-align:center;">Записей пока нет.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% else %}
+<!-- Counselor view: strictly remarks only, no numeric social rating -->
+<div class="card">
+  <h2 style="margin:0 0 4px;">Замечания по участникам</h2>
+  <p class="muted" style="font-size:12.5px;margin:0 0 12px;">
+    Вы можете добавлять и просматривать замечания по дисциплине и поведению. Они видны вожатым и куратору сборов.
+  </p>
+
+  <form method="post" action="/admin/camps/{{ event.event_id }}/social/add" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px;margin-bottom:14px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+    <input type="hidden" name="next_tab" value="social">
+    <select name="local_id" required style="min-width:220px;padding:6px 8px;font-size:13px;">
+      {% for a in apps %}
+        <option value="{{ a.local_id }}">{{ a.full_name or a.display_label or a.login }}</option>
+      {% endfor %}
+    </select>
+    <input type="text" name="reason" placeholder="Текст замечания..." required style="flex:1;min-width:240px;padding:6px 10px;font-size:13px;">
+    <button type="submit" class="btn btn--primary btn--sm">+ Добавить замечание</button>
+  </form>
+
+  <div class="table-wrap" style="overflow-x:auto;">
+    <table>
+      <thead>
+        <tr>
+          <th>Дата</th>
+          <th>Участник</th>
+          <th>Замечание</th>
+          <th>Автор</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for e in social_entries %}
+          <tr>
+            <td style="white-space:nowrap;font-size:12px;">{{ (e.created_at or '')[:16].replace('T', ' ') }}</td>
+            <td><strong>{{ name_by_local_id.get(e.local_id, e.local_id) }}</strong></td>
+            <td style="font-size:13px;">{{ e.reason }}</td>
+            <td style="font-size:12px;color:var(--muted);">{{ e.author_login or '—' }}</td>
+          </tr>
+        {% else %}
+          <tr><td colspan="4" class="muted" style="text-align:center;">Замечаний пока нет.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
