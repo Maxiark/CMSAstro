@@ -4,7 +4,7 @@
     <div>
       <h2 style="margin:0;">Сводная ведомость</h2>
       <p class="muted" style="font-size:12.5px;margin:2px 0 0;">
-        Информационная таблица (только чтение): данные собираются автоматически из Учебных групп, Расселения и Плюсника (включая суммы по группам листиков).
+        Автоматически собирает Учебные группы, Расселение, Плюсник и подключённые столбцы прошлых испытаний (пробников, рейтингов, прошлых сборов).
       </p>
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -14,6 +14,19 @@
       <a href="/admin/camps/{{ event.event_id }}/export.csv" class="btn btn-outline btn-sm">⬇ Экспорт CSV</a>
     </div>
   </div>
+
+  {% if can_edit_summary and rating_metrics %}
+  <form method="post" action="/admin/camps/{{ event.event_id }}/sheet/add-column?next_tab=summary" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:10px 12px;background:var(--soft);border:1px solid var(--border);border-radius:8px;margin-bottom:12px;">
+    <span style="font-size:12.5px;font-weight:700;">+ Добавить столбец из прошлых испытаний:</span>
+    <select name="source_metric_key" required style="flex:1;min-width:240px;">
+      <option value="">— Выберите пробник / рейтинг / прошлые сборы —</option>
+      {% for rm in rating_metrics %}
+        <option value="{{ rm.field_key }}">{{ rm.label }}</option>
+      {% endfor %}
+    </select>
+    <button type="submit" class="btn btn--sm btn--primary">+ Подключить</button>
+  </form>
+  {% endif %}
 
   <div class="table-wrap">
     <table>
@@ -26,7 +39,10 @@
           {% endfor %}
           <th style="background:#dbeafe;color:#1e40af;">Листики (сумма)</th>
           {% for col in camp_sheet.columns %}
-            <th>{{ col.label }}</th>
+            <th>
+              {{ col.label }}
+              {% if col.source_metric_key %}<span class="badge b-core" title="Подтянуто из прошлых испытаний: {{ col.source_metric_key }}" style="font-size:10px;">🔗</span>{% endif %}
+            </th>
           {% endfor %}
         </tr>
       </thead>

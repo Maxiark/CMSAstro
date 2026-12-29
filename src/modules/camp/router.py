@@ -128,7 +128,7 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         mapped_roles = await _camp_mapped_roles(human, event_id)
         is_curator_or_admin = bool(mapped_roles & {"ADMIN", "CURATOR"})
         is_counselor_or_curator = bool(mapped_roles & {"ADMIN", "CURATOR", "COUNSELOR"})
-        active_tab = tab if tab in {"participants", "docs", "schedule", "groups", "grades", "housing", "headcount", "summary", "selection", "announcements", "form", "settings", "social"} else "docs"
+        active_tab = tab if tab in {"participants", "docs", "schedule", "groups", "grades", "housing", "headcount", "summary", "selection", "mailings", "announcements", "form", "settings", "social"} else "docs"
         if active_tab == "social" and not is_counselor_or_curator:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Social rating and remarks are restricted to curators and counselors")
         apps = await store.list_camp_applications(event_id, pii_cipher=pii_cipher)
@@ -372,6 +372,32 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
             social_entries_view = []
             social_scores_view = {}
 
+        delivery_tickets: list[dict[str, Any]] = []
+        selected_recipients: list[dict[str, Any]] = []
+        invited_recipients: list[dict[str, Any]] = []
+        mailing_stats: dict[str, int] = {"PENDING": 0, "RETRY": 0, "SENT": 0, "DEAD_LETTER": 0, "CANCELLED": 0}
+        if active_tab == "mailings":
+            delivery_tickets = await store.list_event_delivery_tickets(event_id, pii_cipher=pii_cipher, limit=250)
+            for dt in delivery_tickets:
+                st_key = str(dt.get("status") or "PENDING")
+                mailing_stats[st_key] = mailing_stats.get(st_key, 0) + 1
+            for a in apps:
+                st_a = str(a.get("status") or "")
+                if st_a in {"SELECTED", "INVITED", "REMINDED"}:
+                    agid = a.get("gid") or await store.resolve_local_id_to_gid(event_id, a["local_id"])
+                    contacts = await store.get_subject_contacts(agid, pii_cipher=pii_cipher) if agid else {}
+                    rec = {
+                        "local_id": a["local_id"],
+                        "display_label": a.get("full_name") or a.get("display_label") or a.get("login") or a["local_id"],
+                        "grade": a.get("grade"),
+                        "status": st_a,
+                        "channels": [ch for ch in ("TG", "VK", "EMAIL", "MAX") if contacts.get(ch)],
+                    }
+                    if st_a == "SELECTED":
+                        selected_recipients.append(rec)
+                    else:
+                        invited_recipients.append(rec)
+
         staff_roles = ["TEAM_LEADER", "CAMP_CURATOR", "JURY", "JURY_CHAIR", "VENUE_ADMIN", "EVENT_ORGANIZER"]
         return _render(
             "admin_camp.html",
@@ -439,6 +465,10 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
                 name_by_local_id={str(a["local_id"]): (a.get("full_name") or a.get("display_label") or a.get("login") or str(a["local_id"])) for a in apps},
                 social_entries=social_entries_view,
                 social_scores=social_scores_view,
+                delivery_tickets=delivery_tickets,
+                selected_recipients=selected_recipients,
+                invited_recipients=invited_recipients,
+                mailing_stats=mailing_stats,
                 msg=msg,
             ),
         )
@@ -1754,6 +1784,7 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         if ev is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found")
         sheet = await store.get_camp_sheet(event_id, pii_cipher=pii_cipher)
+        rating_metrics = await store.list_available_rating_metrics()
         return _render(
             "admin_camp_sheet.html",
             await _ctx(
@@ -1762,6 +1793,7 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
                 active_nav="admin" if _is_admin(human) else "staff_events",
                 event=ev,
                 sheet=sheet,
+                rating_metrics=rating_metrics,
                 msg=msg,
             ),
         )
@@ -1769,20 +1801,44 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
     @router.post("/admin/camps/{event_id}/sheet/add-column")
     async def admin_camp_sheet_add_column(
         event_id: UUID,
-        label: str = Form(...),
+        next_tab: str = "",
+        label: str = Form(default=""),
         col_type: str = Form(default="text"),
         visible_to_student: str = Form(default=""),
+        source_metric_key: str = Form(default=""),
+        next_url: str = Form(default=""),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
+        """Add a custom or past-trial linked column to the camp summary sheet."""
         if not await _can_manage_event(human, event_id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
+        src_metric = source_metric_key.strip()
         clean_label = label.strip()
+        eff_type = "number" if src_metric else col_type
+        if src_metric and not clean_label:
+            metrics = await store.list_available_rating_metrics()
+            matched = next((m for m in metrics if m.get("field_key") == src_metric), None)
+            clean_label = str(matched["label"]).split(" (")[0].strip() if matched else src_metric
+        target_redir = (f"/admin/camps/{event_id}?tab={next_tab}" if next_tab == "summary" else (next_url if next_url.startswith(f"/admin/camps/{event_id}") else f"/admin/camps/{event_id}/sheet"))
         if not clean_label:
-            return _flash_redirect(f"/admin/camps/{event_id}/sheet", "Укажите название столбца")
+            return _flash_redirect(target_redir, "Укажите название столбца")
         col_key = _slugify_key(clean_label, "col")
-        await store.add_camp_sheet_column(event_id, col_key, clean_label, col_type, bool(visible_to_student))
-        log_port.emit(f"user:{human.user_id}", "camp.sheet_add_col", str(event_id), "ALLOW", {"col_key": col_key})
-        return _flash_redirect(f"/admin/camps/{event_id}/sheet", f"Столбец добавлен: {clean_label}")
+        await store.add_camp_sheet_column(
+            event_id,
+            col_key,
+            clean_label,
+            eff_type,
+            bool(visible_to_student),
+            source_metric_key=src_metric,
+        )
+        log_port.emit(
+            f"user:{human.user_id}",
+            "camp.sheet_add_col",
+            str(event_id),
+            "ALLOW",
+            {"col_key": col_key, "source_metric_key": src_metric},
+        )
+        return _flash_redirect(target_redir, f"Столбец добавлен: {clean_label}")
 
     @router.post("/admin/camps/{event_id}/sheet/remove-column")
     async def admin_camp_sheet_remove_column(
@@ -2165,6 +2221,7 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
                 metric_key=metric_key.strip(),
                 min_score=min_score,
                 candidates=candidates,
+                camp_admin_status_labels=CAMP_ADMIN_STATUS_LABELS,
             ),
         )
 
@@ -2208,7 +2265,30 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
             {"metric_key": metric_key, "added": added, "excluded": excluded},
         )
         msg = f"Подтверждён набор: добавлено {added}" + (f", исключено {excluded} (причины в аудите)" if excluded else "")
-        return _flash_redirect(f"/admin/camps/{event_id}", msg)
+        return _flash_redirect(f"/admin/camps/{event_id}?tab=selection", msg)
+
+    @router.post("/admin/camps/{event_id}/select-single", response_class=HTMLResponse)
+    async def admin_camp_select_single(
+        event_id: UUID,
+        pick_uid: str = Form(...),
+        metric_key: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> HTMLResponse:
+        """HTMX endpoint: add one previewed candidate to SELECTED immediately."""
+        if human.session_id is None or not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
+        gid = await store.resolve_pick_uid(human.session_id, pick_uid.strip())
+        if gid is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Candidate session handle expired")
+        await store.add_camp_application(event_id, gid, source="rating")
+        log_port.emit(
+            f"user:{human.user_id}",
+            "camp.select_single",
+            str(event_id),
+            "ALLOW",
+            {"metric_key": metric_key, "pick_uid": pick_uid},
+        )
+        return HTMLResponse('<span class="badge b-ok">✓ Добавлен в сборы</span>')
 
     @router.post("/admin/camps/{event_id}/invite")
     async def admin_camp_send_invites(
@@ -2223,7 +2303,7 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         portal_url = f"{str(request.base_url).rstrip('/')}/me/camps/{event_id}"
         count = await store.send_camp_invitations(event_id, portal_url, deadline_text.strip())
         log_port.emit(f"user:{human.user_id}", "camp.invite", str(event_id), "ALLOW", {"count": count})
-        return _flash_redirect(f"/admin/camps/{event_id}", f"Приглашений поставлено в очередь: {count}")
+        return _flash_redirect(f"/admin/camps/{event_id}?tab=mailings", f"Приглашений поставлено в очередь: {count}")
 
     @router.post("/admin/camps/{event_id}/remind")
     async def admin_camp_send_reminders(
@@ -2238,7 +2318,65 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         portal_url = f"{str(request.base_url).rstrip('/')}/me/camps/{event_id}"
         count = await store.send_camp_reminders(event_id, stale_hours, portal_url)
         log_port.emit(f"user:{human.user_id}", "camp.remind", str(event_id), "ALLOW", {"count": count, "stale_hours": stale_hours})
-        return _flash_redirect(f"/admin/camps/{event_id}", f"Напоминаний поставлено в очередь: {count}")
+        return _flash_redirect(f"/admin/camps/{event_id}?tab=mailings", f"Напоминаний поставлено в очередь: {count}")
+
+    @router.post("/admin/camps/{event_id}/mailings/custom")
+    async def admin_camp_custom_mailing(
+        request: Request,
+        event_id: UUID,
+        title: str = Form(...),
+        body: str = Form(...),
+        audience: str = Form(default="active"),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Enqueue a custom mailing to selected camp participants."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
+        if not title.strip() or not body.strip():
+            return _flash_redirect(f"/admin/camps/{event_id}?tab=mailings", "Укажите тему и текст рассылки")
+        portal_url = f"{str(request.base_url).rstrip('/')}/me/camps/{event_id}"
+        count = await store.enqueue_camp_custom_mailing(
+            event_id, title=title.strip(), body=body.strip(), audience=audience.strip(), portal_url=portal_url
+        )
+        log_port.emit(
+            f"user:{human.user_id}",
+            "camp.mailing.custom",
+            str(event_id),
+            "ALLOW",
+            {"audience": audience, "count": count},
+        )
+        return _flash_redirect(
+            f"/admin/camps/{event_id}?tab=mailings",
+            f"Произвольная рассылка поставлена в очередь: {count} получателей",
+        )
+
+    @router.post("/admin/camps/{event_id}/mailings/{ticket_id}/cancel")
+    async def admin_camp_cancel_mailing_ticket(
+        event_id: UUID,
+        ticket_id: UUID,
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Cancel an unsent (PENDING/RETRY) delivery ticket for this camp."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
+        ok = await store.cancel_delivery_ticket(event_id, ticket_id)
+        log_port.emit(f"user:{human.user_id}", "camp.mailing.cancel", str(ticket_id), "ALLOW" if ok else "DENY")
+        msg_txt = "Отправка отменена" if ok else "Не удалось отменить (возможно, сообщение уже отправлено)"
+        return _flash_redirect(f"/admin/camps/{event_id}?tab=mailings", msg_txt)
+
+    @router.post("/admin/camps/{event_id}/mailings/{ticket_id}/retry")
+    async def admin_camp_retry_mailing_ticket(
+        event_id: UUID,
+        ticket_id: UUID,
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Re-enqueue a single delivery ticket for selective re-delivery."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
+        ok = await store.retry_delivery_ticket(event_id, ticket_id)
+        log_port.emit(f"user:{human.user_id}", "camp.mailing.retry", str(ticket_id), "ALLOW" if ok else "DENY")
+        msg_txt = "Сообщение повторно поставлено в очередь" if ok else "Запись рассылки не найдена"
+        return _flash_redirect(f"/admin/camps/{event_id}?tab=mailings", msg_txt)
 
     @router.post("/admin/camps/{event_id}/moderate")
     async def admin_camp_moderate(

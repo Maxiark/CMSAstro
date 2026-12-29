@@ -48,7 +48,8 @@
 {% endif %}
 
 {% set sec_mgmt = [] %}
-{% set _ = sec_mgmt.append({'label': 'Отбор и рассылка', 'href': '/admin/camps/' ~ event.event_id ~ '?tab=selection', 'active': active_tab == 'selection'}) %}
+{% set _ = sec_mgmt.append({'label': 'Отбор участников', 'href': '/admin/camps/' ~ event.event_id ~ '?tab=selection', 'active': active_tab == 'selection'}) %}
+{% set _ = sec_mgmt.append({'label': 'Приглашения и рассылки', 'href': '/admin/camps/' ~ event.event_id ~ '?tab=mailings', 'active': active_tab == 'mailings', 'badge': counts.SELECTED if counts.SELECTED else ''}) %}
 {% if camp_perms.get('announcements', 'edit') != 'none' %}
   {% set _ = sec_mgmt.append({'label': 'Объявления', 'href': '/admin/camps/' ~ event.event_id ~ '?tab=announcements', 'active': active_tab == 'announcements', 'badge': announcements|length}) %}
 {% endif %}
@@ -58,10 +59,10 @@
 {% set _ = sec_mgmt.append({'label': 'Настройки и доступы', 'href': '/admin/camps/' ~ event.event_id ~ '?tab=settings', 'active': active_tab == 'settings'}) %}
 
 {% set sidebar_sections = [] %}
-{% if sec_part %}{% set _ = sidebar_sections.append({'title': 'Участники', 'items': sec_part}) %}{% endif %}
 {% if sec_study %}{% set _ = sidebar_sections.append({'title': 'Учебный процесс', 'items': sec_study}) %}{% endif %}
 {% if sec_base %}{% set _ = sidebar_sections.append({'title': 'База и логистика', 'items': sec_base}) %}{% endif %}
-{% if sec_mgmt %}{% set _ = sidebar_sections.append({'title': 'Управление', 'items': sec_mgmt}) %}{% endif %}
+{% if sec_part %}{% set _ = sidebar_sections.append({'title': 'Участники и документы', 'items': sec_part}) %}{% endif %}
+{% if sec_mgmt %}{% set _ = sidebar_sections.append({'title': 'Управление сборами', 'items': sec_mgmt}) %}{% endif %}
 
 <div class="ws-shell" id="{{ sidebar_shell_id }}">
   {% include "partials/workspace_sidebar.html" %}
@@ -114,6 +115,8 @@
       {% include "partials/camp_tab_summary.html" %}
     {% elif active_tab == 'selection' %}
       {% include "partials/camp_tab_selection.html" %}
+    {% elif active_tab == 'mailings' %}
+      {% include "partials/camp_tab_mailings.html" %}
     {% elif active_tab == 'announcements' %}
       {% include "partials/camp_announcements.html" %}
     {% elif active_tab == 'form' %}

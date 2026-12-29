@@ -151,9 +151,9 @@
           {% if score_metric %}
           <td><strong>{{ a.metric_score if a.metric_score is not none else '—' }}</strong></td>
           {% endif %}
-          <td>
+          <td data-sort-val="{{ a.study_group or '' }}">
             {% if can_edit_groups %}
-            <select name="group_name"
+            <select name="group_name" onchange="this.parentElement.setAttribute('data-sort-val', this.value)"
                     hx-post="/admin/camps/{{ event.event_id }}/groups/assign"
                     hx-vals='{"local_id": "{{ a.local_id }}", "grade_filter": "{{ grade_filter }}", "sort_by": "{{ sort_by }}"}'
                     hx-target="#camp-groups-board"

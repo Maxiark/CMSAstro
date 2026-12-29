@@ -16,6 +16,9 @@
         <td>{{ h.grade or "—" }} кл. · {{ h.region or "—" }}</td>
         {% if can_add %}
           <td>
+            {% if h.already_in_camp %}
+              <span class="badge b-ok">Уже в сборах</span>
+            {% else %}
             <form hx-post="/admin/manual-add" hx-target="#manual-add-status" style="display:flex;gap:4px;flex-wrap:wrap;margin:0;align-items:center;">
               <input type="hidden" name="pick_uid" value="{{ h.pick_uid }}">
               {% if fixed_event_id %}
@@ -28,6 +31,7 @@
               <input type="text" name="reason" placeholder="Причина добавления" required style="padding:4px 6px;font-size:12px;width:150px;">
               <button type="submit" class="btn btn--sm btn--primary">+ Добавить</button>
             </form>
+            {% endif %}
           </td>
         {% endif %}
       </tr>

@@ -127,14 +127,16 @@
     .ws-shell.is-collapsed .ws-sidebar-body,
     .ws-shell--3col.is-collapsed .ws-sidebar-body { display: none; }
     .ws-sidebar-sec {
-      font-size: 11px;
-      font-weight: 700;
+      font-size: 11.5px;
+      font-weight: 800;
       text-transform: uppercase;
-      letter-spacing: 0.04em;
-      color: #64748b;
-      padding: 10px 8px 3px;
+      letter-spacing: 0.045em;
+      color: #1e293b;
+      border-top: 1px solid #e2e8f0;
+      margin-top: 8px;
+      padding: 10px 8px 4px;
     }
-    .ws-sidebar-sec:first-child { padding-top: 4px; }
+    .ws-sidebar-sec:first-child { border-top: none; margin-top: 0; padding-top: 4px; }
     .ws-sidebar-item {
       display: flex;
       align-items: center;
@@ -312,6 +314,7 @@
     pre.yaml-out { background: #0f172a; color: #e2e8f0; padding: 14px; border-radius: 10px; font-size: 12px; overflow-x: auto; margin: 10px 0 0; }
     .alert-err { background: var(--red-bg); color: var(--red); border: 1px solid #fecaca; padding: 10px 12px; border-radius: 8px; font-size: 13px; margin-bottom: 12px; }
     .alert-ok { background: var(--green-bg); color: var(--green); border: 1px solid #bbf7d0; padding: 10px 12px; border-radius: 8px; font-size: 13px; margin-bottom: 12px; }
+    .alert-warn { background: var(--amber-bg); color: var(--amber); border: 1px solid #fde68a; padding: 10px 12px; border-radius: 8px; font-size: 13px; margin-bottom: 12px; }
     .footer { max-width: 1280px; margin: 16px auto 28px; padding: 0 16px; font-size: 12.5px; color: var(--muted); text-align: center; }
   </style>
 </head>
@@ -368,6 +371,7 @@
     <footer class="footer">Поддержка: {{ site.support_contact }}</footer>
   {% endif %}
   <script>
+    window.normRu = function (s) { return String(s || "").toLowerCase().replace(/ё/g, "е"); };
     function copyInviteUrl(btn, path) {
       const fullUrl = window.location.origin + path;
       const done = () => {
@@ -537,11 +541,23 @@
               const rows = Array.from(tbody.rows).filter(function (r) {
                 return !(r.cells.length === 1 && r.cells[0].colSpan > 1);
               });
+              function extractCellSortRaw(cell) {
+                if (!cell) return "";
+                if (cell.hasAttribute("data-sort-val")) return cell.getAttribute("data-sort-val") || "";
+                if (cell.hasAttribute("data-sort")) return cell.getAttribute("data-sort") || "";
+                const sel = cell.querySelector("select");
+                if (sel) {
+                  if (!sel.value) return "";
+                  const opt = sel.options[sel.selectedIndex];
+                  return opt ? opt.text : sel.value;
+                }
+                const inp = cell.querySelector("input:not([type='hidden']):not([type='checkbox'])");
+                if (inp) return inp.value || "";
+                return cell.textContent || "";
+              }
               rows.sort(function (r1, r2) {
-                const c1 = r1.cells[colIdx];
-                const c2 = r2.cells[colIdx];
-                const v1 = parseSortValue((c1 && (c1.getAttribute("data-sort-val") || c1.textContent)) || "");
-                const v2 = parseSortValue((c2 && (c2.getAttribute("data-sort-val") || c2.textContent)) || "");
+                const v1 = parseSortValue(extractCellSortRaw(r1.cells[colIdx]));
+                const v2 = parseSortValue(extractCellSortRaw(r2.cells[colIdx]));
                 return compareSortValues(v1, v2, nextDir);
               });
               rows.forEach(function (r) { tbody.appendChild(r); });

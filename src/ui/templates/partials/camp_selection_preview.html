@@ -1,44 +1,79 @@
 {% if candidates %}
+{% set new_candidates = candidates | rejectattr('already_in_camp') | list %}
+{% set existing_candidates = candidates | selectattr('already_in_camp') | list %}
 <form method="post" action="/admin/camps/{{ event_id }}/select-rating/confirm" style="margin-top:12px;">
   <input type="hidden" name="metric_key" value="{{ metric_key }}">
-  <div style="font-size:13px;margin-bottom:8px;">
-    Найдено кандидатов по порогу ≥ <strong>{{ min_score }}</strong>: <strong>{{ candidates|length }}</strong>.
-    Снимите галочку, если нужно исключить участника из набора (причина исключения записывается только в аудит и не видна ученику).
+  <div style="font-size:13px;margin-bottom:8px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;align-items:center;">
+    <div>
+      Найдено по порогу ≥ <strong>{{ min_score }}</strong>: <strong>{{ candidates|length }}</strong>
+      (новых: <strong>{{ new_candidates|length }}</strong>, уже в сборах: <strong>{{ existing_candidates|length }}</strong>).
+    </div>
+    {% if new_candidates %}
+      <button type="submit" class="btn btn--primary btn--sm">Подтвердить отбор выбранных ({{ new_candidates|length }})</button>
+    {% endif %}
   </div>
-  <table>
-    <thead>
-      <tr>
-        <th style="width:44px;">Взять</th>
-        <th>Участник (ФИО / логин)</th>
-        <th>Класс / Регион</th>
-        <th>Балл</th>
-        <th>Причина исключения (если снята галочка)</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for c in candidates %}
+  <div class="table-wrap">
+    <table>
+      <thead>
         <tr>
-          <td>
-            <input type="hidden" name="candidate_pick_uids" value="{{ c.pick_uid }}">
-            <input type="checkbox" name="selected_pick_uids" value="{{ c.pick_uid }}" checked>
-          </td>
-          <td><strong>{{ c.display_label }}</strong></td>
-          <td>{{ c.grade or "—" }} / {{ c.region or "—" }}</td>
-          <td><span class="badge b-core">{{ c.score }}</span></td>
-          <td>
-            <input type="text" name="exclude_reason_{{ c.pick_uid }}" placeholder="Только для админов..." style="width:100%;padding:4px 6px;font-size:12px;">
-          </td>
+          <th style="width:44px;">Взять</th>
+          <th>Участник (ФИО / логин)</th>
+          <th>Класс / Регион</th>
+          <th>Балл</th>
+          <th>Статус / Действие</th>
+          <th>Причина исключения (если снята галочка)</th>
         </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  <div style="margin-top:10px;display:flex;gap:8px;align-items:center;">
-    <button type="submit" class="btn btn--primary">Подтвердить отбор выбранных</button>
-    <span style="font-size:12px;color:var(--muted);">Участники попадут в статус «Отобраны» (приглашения уйдут только после нажатия «Разослать приглашения»).</span>
+      </thead>
+      <tbody>
+        {% for c in candidates %}
+          <tr {% if c.already_in_camp %}style="background:#f8fafc;color:#475569;"{% endif %}>
+            <td>
+              {% if c.already_in_camp %}
+                <span title="Уже в сборах" style="color:var(--green);font-weight:700;">✓</span>
+              {% else %}
+                <input type="hidden" name="candidate_pick_uids" value="{{ c.pick_uid }}">
+                <input type="checkbox" name="selected_pick_uids" value="{{ c.pick_uid }}" checked>
+              {% endif %}
+            </td>
+            <td><strong>{{ c.display_label }}</strong></td>
+            <td>{{ c.grade or "—" }} / {{ c.region or "—" }}</td>
+            <td><span class="badge b-core">{{ c.score }}</span></td>
+            <td style="white-space:nowrap;">
+              {% if c.already_in_camp %}
+                <span class="badge b-ok">Уже в сборах</span>
+                {% if c.camp_status %}
+                  <span style="font-size:11.5px;color:var(--muted);">{{ camp_admin_status_labels.get(c.camp_status, c.camp_status) }}</span>
+                {% endif %}
+              {% else %}
+                <button type="button" class="btn btn--sm"
+                  hx-post="/admin/camps/{{ event_id }}/select-single"
+                  hx-vals='{"pick_uid": "{{ c.pick_uid }}", "metric_key": "{{ metric_key }}"}'
+                  hx-swap="outerHTML">
+                  + Добавить
+                </button>
+              {% endif %}
+            </td>
+            <td>
+              {% if c.already_in_camp %}
+                <span style="font-size:12px;color:var(--muted);">—</span>
+              {% else %}
+                <input type="text" name="exclude_reason_{{ c.pick_uid }}" placeholder="Только для админов..." style="width:100%;padding:4px 6px;font-size:12px;">
+              {% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
   </div>
+  {% if new_candidates %}
+  <div style="margin-top:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+    <button type="submit" class="btn btn--primary btn--sm">Подтвердить отбор выбранных</button>
+    <span style="font-size:12px;color:var(--muted);">Участники попадут в статус «Отобраны». Отправить им приглашения можно на вкладке «Приглашения и рассылки».</span>
+  </div>
+  {% endif %}
 </form>
 {% else %}
 <div class="alert-err" style="margin-top:10px;">
-  Новых кандидатов по порогу ≥ {{ min_score }} не найдено (либо все подходящие уже добавлены на эти сборы).
+  Участников с баллом ≥ {{ min_score }} по выбранному испытанию не найдено.
 </div>
 {% endif %}

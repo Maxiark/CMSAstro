@@ -208,6 +208,10 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `update_camp_social_delta(self, event_id: UUID, entry_id: str, delta: int) -> bool` — Update numeric delta on an existing social rating or remark entry.
   - `list_delivery_tickets(self, limit: int) -> list[dict[str, Any]]` — List recent notification delivery tickets for admin monitoring.
   - `get_delivery_ticket_stats(self) -> dict[str, int]` — Return counts of delivery tickets grouped by status.
+  - `list_event_delivery_tickets(self, event_id: UUID, pii_cipher: Any, limit: int) -> list[dict[str, Any]]` — List delivery tickets (mailings log) for a specific event with recipient labels.
+  - `cancel_delivery_ticket(self, event_id: UUID, ticket_id: UUID) -> bool` — Cancel a pending/retry delivery ticket so it will not be sent.
+  - `retry_delivery_ticket(self, event_id: UUID, ticket_id: UUID) -> bool` — Reset a delivery ticket to PENDING for selective re-delivery.
+  - `enqueue_camp_custom_mailing(self, event_id: UUID, title: str, body: str, audience: str, portal_url: str) -> int` — Enqueue custom announcement delivery tickets for matching camp participants.
   - `fetch_due_delivery_tickets(self, limit: int) -> list[dict[str, Any]]` — Fetch PENDING or RETRY delivery tickets whose next_retry_at <= NOW().
   - `update_delivery_ticket_status(self, ticket_id: UUID, status: str, channel_used: str | None, error: str | None, backoff_sec: int) -> None` — Update delivery ticket status, attempts, next_retry_at, and diagnostic metadata.
   - `get_subject_contacts(self, gid: UUID, pii_cipher: Any) -> dict[str, str]` — Decrypt subject PII card and return channel contact map (EMAIL, TG, VK, MAX).
@@ -219,7 +223,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `resolve_camp_by_base_token(self, token: str) -> dict[str, Any] | None` — Wave 16 store method.
   - `search_staff_candidates(self, query: str) -> list[dict[str, Any]]` — Wave 16 store method.
   - `get_camp_sheet(self, event_id: UUID, pii_cipher: Any) -> dict[str, Any]` — Return camp spreadsheet columns and participant rows with cells.
-  - `add_camp_sheet_column(self, event_id: UUID, col_key: str, label: str, col_type: str, visible_to_student: bool) -> dict[str, Any] | None` — Add a custom column to the camp sheet.
+  - `add_camp_sheet_column(self, event_id: UUID, col_key: str, label: str, col_type: str, visible_to_student: bool, source_metric_key: str) -> dict[str, Any] | None` — Add a custom column to the camp sheet.
   - `remove_camp_sheet_column(self, event_id: UUID, col_key: str) -> bool` — Remove a custom column from the camp sheet.
   - `set_camp_sheet_cell(self, event_id: UUID, local_id: str, col_key: str, raw_value: str) -> dict[str, Any] | None` — Update a single cell in the camp sheet (and sync numeric cells to core.facts).
   - `bulk_import_camp_sheet(self, event_id: UUID, rows: list[dict[str, str]], pii_cipher: Any) -> dict[str, Any]` — Import pasted TSV/CSV or uploaded table rows into the camp sheet by FIO, login, or local_id.
@@ -358,6 +362,10 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `cancel_camp_social_entry(self, event_id: UUID, entry_id: str, actor_login: str, restore: bool) -> bool` — Soft-cancel or restore a social rating entry in Postgres config_json.
   - `update_camp_social_delta(self, event_id: UUID, entry_id: str, delta: int) -> bool` — Update numeric delta on an existing social rating/remark entry in Postgres.
   - `list_delivery_tickets(self, limit: int) -> list[dict[str, Any]]` — List recent notification delivery tickets from Postgres.
+  - `list_event_delivery_tickets(self, event_id: UUID, pii_cipher: Any, limit: int) -> list[dict[str, Any]]` — List delivery tickets (mailings log) for an event in Postgres.
+  - `cancel_delivery_ticket(self, event_id: UUID, ticket_id: UUID) -> bool` — Cancel a PENDING/RETRY delivery ticket in Postgres.
+  - `retry_delivery_ticket(self, event_id: UUID, ticket_id: UUID) -> bool` — Reset a delivery ticket back to PENDING for re-delivery in Postgres.
+  - `enqueue_camp_custom_mailing(self, event_id: UUID, title: str, body: str, audience: str, portal_url: str) -> int` — Enqueue custom camp_announcement delivery tickets for matching participants in Postgres.
   - `get_delivery_ticket_stats(self) -> dict[str, int]` — Return counts of delivery tickets grouped by status in Postgres.
   - `fetch_due_delivery_tickets(self, limit: int) -> list[dict[str, Any]]` — Fetch due PENDING/RETRY delivery tickets from Postgres.
   - `update_delivery_ticket_status(self, ticket_id: UUID, status: str, channel_used: str | None, error: str | None, backoff_sec: int) -> None` — Update delivery ticket status and diagnostic metadata in Postgres.
@@ -370,7 +378,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `resolve_camp_by_base_token(self, token: str) -> dict[str, Any] | None` — Resolve camp event metadata by anonymous base_share_token in Postgres.
   - `search_staff_candidates(self, query: str) -> list[dict[str, Any]]` — Search users eligible for camp staff roles, strictly excluding users whose sole role is STUDENT.
   - `get_camp_sheet(self, event_id: UUID, pii_cipher: Any) -> dict[str, Any]` — Return camp spreadsheet columns, plusnik sheet-group totals, and participant rows.
-  - `add_camp_sheet_column(self, event_id: UUID, col_key: str, label: str, col_type: str, visible_to_student: bool) -> dict[str, Any] | None` — Add a custom column to the camp spreadsheet schema.
+  - `add_camp_sheet_column(self, event_id: UUID, col_key: str, label: str, col_type: str, visible_to_student: bool, source_metric_key: str) -> dict[str, Any] | None` — Add a custom column to the camp spreadsheet schema.
   - `remove_camp_sheet_column(self, event_id: UUID, col_key: str) -> bool` — Remove a custom column from the camp spreadsheet schema.
   - `set_camp_sheet_cell(self, event_id: UUID, local_id: str, col_key: str, raw_value: str) -> dict[str, Any] | None` — Set a cell in the camp spreadsheet and sync numeric columns to core.facts.
   - `bulk_import_camp_sheet(self, event_id: UUID, rows: list[dict[str, str]], pii_cipher: Any) -> dict[str, Any]` — Bulk-import pasted TSV/CSV or table rows into the camp spreadsheet.
@@ -507,6 +515,10 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `cancel_camp_social_entry(self, event_id: UUID, entry_id: str, actor_login: str, restore: bool) -> bool` — Soft-cancel or restore a social rating entry in memory.
   - `update_camp_social_delta(self, event_id: UUID, entry_id: str, delta: int) -> bool` — Update numeric delta on an existing social rating/remark entry in memory.
   - `list_delivery_tickets(self, limit: int) -> list[dict[str, Any]]` — List recent notification delivery tickets in memory.
+  - `list_event_delivery_tickets(self, event_id: UUID, pii_cipher: Any, limit: int) -> list[dict[str, Any]]` — List delivery tickets (mailings log) for an event in memory.
+  - `cancel_delivery_ticket(self, event_id: UUID, ticket_id: UUID) -> bool` — Cancel a PENDING/RETRY delivery ticket in memory.
+  - `retry_delivery_ticket(self, event_id: UUID, ticket_id: UUID) -> bool` — Reset a delivery ticket back to PENDING for re-delivery in memory.
+  - `enqueue_camp_custom_mailing(self, event_id: UUID, title: str, body: str, audience: str, portal_url: str) -> int` — Enqueue custom camp_announcement delivery tickets for matching participants in memory.
   - `get_delivery_ticket_stats(self) -> dict[str, int]` — Return counts of delivery tickets grouped by status in memory.
   - `fetch_due_delivery_tickets(self, limit: int) -> list[dict[str, Any]]` — Fetch due PENDING/RETRY delivery tickets in memory.
   - `update_delivery_ticket_status(self, ticket_id: UUID, status: str, channel_used: str | None, error: str | None, backoff_sec: int) -> None` — Update delivery ticket status and diagnostic metadata in memory.
@@ -519,7 +531,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `resolve_camp_by_base_token(self, token: str) -> dict[str, Any] | None` — Resolve camp event metadata by anonymous base_share_token in memory.
   - `search_staff_candidates(self, query: str) -> list[dict[str, Any]]` — Search users eligible for camp staff roles in memory, excluding users whose sole role is STUDENT.
   - `get_camp_sheet(self, event_id: UUID, pii_cipher: Any) -> dict[str, Any]` — Return camp spreadsheet columns, plusnik sheet-group totals, and participant rows in memory.
-  - `add_camp_sheet_column(self, event_id: UUID, col_key: str, label: str, col_type: str, visible_to_student: bool) -> dict[str, Any] | None` — Add a custom column to the camp spreadsheet schema.
+  - `add_camp_sheet_column(self, event_id: UUID, col_key: str, label: str, col_type: str, visible_to_student: bool, source_metric_key: str) -> dict[str, Any] | None` — Add a custom column to the camp spreadsheet schema.
   - `remove_camp_sheet_column(self, event_id: UUID, col_key: str) -> bool` — Remove a custom column from the camp spreadsheet schema.
   - `set_camp_sheet_cell(self, event_id: UUID, local_id: str, col_key: str, raw_value: str) -> dict[str, Any] | None` — Set a cell in the camp spreadsheet and sync numeric columns to core.facts.
   - `bulk_import_camp_sheet(self, event_id: UUID, rows: list[dict[str, str]], pii_cipher: Any) -> dict[str, Any]` — Bulk-import pasted TSV/CSV or table rows into the camp spreadsheet.

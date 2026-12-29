@@ -1,0 +1,216 @@
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+    <div>
+      <h2 style="margin:0;">Приглашения и рассылки</h2>
+      <p class="muted" style="font-size:12.5px;margin:3px 0 0;">
+        Управление очередью уведомлений (Telegram / VK / Email): отправка приглашений отобранным, напоминания молчащим, произвольные рассылки и журнал доставки.
+      </p>
+    </div>
+    <a href="/admin/camps/{{ event.event_id }}?tab=selection" class="btn btn--sm">← К отбору участников</a>
+  </div>
+
+  <div class="camp-kpi-strip" style="padding:8px 12px;background:var(--soft);border:1px solid var(--border);border-radius:8px;margin-bottom:14px;">
+    <span>Ждут приглашения (Отобраны): <b>{{ selected_recipients|length }}</b></span>
+    <span>· Ждут ответа (Приглашены): <b>{{ invited_recipients|length }}</b></span>
+    <span>· В очереди: <b>{{ mailing_stats.get('PENDING', 0) + mailing_stats.get('RETRY', 0) }}</b></span>
+    <span>· Отправлено: <b style="color:var(--green);">{{ mailing_stats.get('SENT', 0) }}</b></span>
+    <span>· Ошибки: <b style="color:#dc2626;">{{ mailing_stats.get('DEAD_LETTER', 0) }}</b></span>
+    <span>· Отменено: <b>{{ mailing_stats.get('CANCELLED', 0) }}</b></span>
+  </div>
+
+  <div class="grid-2">
+    <div style="border:1px solid var(--border);border-radius:10px;padding:14px;">
+      <h3 style="margin:0 0 6px;font-size:14.5px;">1. Разослать приглашения ({{ selected_recipients|length }})</h3>
+      <p class="muted" style="font-size:12px;margin:0 0 10px;">
+        Уйдут всем участникам в статусе <b>«Отобраны»</b>. Их статус автоматически сменится на «Приглашён».
+      </p>
+      <form method="post" action="/admin/camps/{{ event.event_id }}/invite" style="display:flex;flex-direction:column;gap:8px;">
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;">
+          Текст срока ответа (вставляется в письмо/сообщение)
+          <input type="text" name="deadline_text" value="в течение 72 часов" placeholder="напр. до 25 декабря 18:00">
+        </label>
+        <button type="submit" class="btn btn--primary btn--sm" {% if not selected_recipients %}disabled{% endif %}>
+          Разослать приглашения ({{ selected_recipients|length }})
+        </button>
+      </form>
+      {% if selected_recipients %}
+        <details style="margin-top:10px;">
+          <summary style="cursor:pointer;font-size:12.5px;font-weight:600;color:var(--primary);">Показать получателей и их каналы ({{ selected_recipients|length }})</summary>
+          <div style="margin-top:6px;max-height:180px;overflow-y:auto;font-size:12px;display:flex;flex-direction:column;gap:4px;">
+            {% for r in selected_recipients %}
+              <div style="display:flex;justify-content:space-between;gap:6px;padding:3px 0;border-bottom:1px solid #f1f5f9;">
+                <span>{{ r.display_label }}{% if r.grade %} ({{ r.grade }} кл.){% endif %}</span>
+                <span>
+                  {% if r.channels %}
+                    {% for ch in r.channels %}<span class="badge b-core" style="font-size:10.5px;">{{ ch }}</span>{% endfor %}
+                  {% else %}
+                    <span class="badge b-red" style="font-size:10.5px;">нет контактов</span>
+                  {% endif %}
+                </span>
+              </div>
+            {% endfor %}
+          </div>
+        </details>
+      {% endif %}
+    </div>
+
+    <div style="border:1px solid var(--border);border-radius:10px;padding:14px;">
+      <h3 style="margin:0 0 6px;font-size:14.5px;">2. Напомнить молчащим ({{ invited_recipients|length }})</h3>
+      <p class="muted" style="font-size:12px;margin:0 0 10px;">
+        Отправит повторное напоминание тем, кто в статусе <b>«Приглашён»</b> и не загрузил документы дольше указанного времени.
+      </p>
+      <form method="post" action="/admin/camps/{{ event.event_id }}/remind" style="display:flex;flex-direction:column;gap:8px;">
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;">
+          Молчат более (часов)
+          <input type="number" name="stale_hours" value="48" min="0" style="max-width:140px;">
+        </label>
+        <button type="submit" class="btn btn--sm" {% if not invited_recipients %}disabled{% endif %}>
+          Отправить напоминания
+        </button>
+      </form>
+      {% if invited_recipients %}
+        <details style="margin-top:10px;">
+          <summary style="cursor:pointer;font-size:12.5px;font-weight:600;color:var(--primary);">Кто сейчас ждёт ответа ({{ invited_recipients|length }})</summary>
+          <div style="margin-top:6px;max-height:180px;overflow-y:auto;font-size:12px;display:flex;flex-direction:column;gap:4px;">
+            {% for r in invited_recipients %}
+              <div style="display:flex;justify-content:space-between;gap:6px;padding:3px 0;border-bottom:1px solid #f1f5f9;">
+                <span>{{ r.display_label }}</span>
+                <span>
+                  {% if r.channels %}
+                    {% for ch in r.channels %}<span class="badge b-core" style="font-size:10.5px;">{{ ch }}</span>{% endfor %}
+                  {% else %}
+                    <span class="badge b-red" style="font-size:10.5px;">нет контактов</span>
+                  {% endif %}
+                </span>
+              </div>
+            {% endfor %}
+          </div>
+        </details>
+      {% endif %}
+    </div>
+  </div>
+
+  <div style="border:1px solid var(--border);border-radius:10px;padding:14px;margin-top:14px;">
+    <details>
+      <summary style="cursor:pointer;font-weight:700;font-size:14.5px;">3. Произвольная рассылка участникам сборов</summary>
+      <form method="post" action="/admin/camps/{{ event.event_id }}/mailings/custom" style="margin-top:10px;display:flex;flex-direction:column;gap:8px;max-width:680px;">
+        <div class="grid-2">
+          <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;">
+            Получатели
+            <select name="audience">
+              <option value="active">Все активные (кроме отказавшихся)</option>
+              <option value="confirmed">Только подтверждённые и заехавшие</option>
+              <option value="selected">Только отобранные (SELECTED)</option>
+              <option value="invited">Только приглашённые (INVITED)</option>
+              <option value="all">Все участники сборов</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;">
+            Тема сообщения
+            <input type="text" name="title" placeholder="Напр. Сбор у автобуса в 08:30" required>
+          </label>
+        </div>
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;">
+          Текст рассылки
+          <textarea name="body" rows="3" placeholder="Текст уведомления для Telegram / VK / Email..." required></textarea>
+        </label>
+        <div>
+          <button type="submit" class="btn btn--primary btn--sm">Поставить в очередь рассылки</button>
+        </div>
+      </form>
+    </details>
+  </div>
+</div>
+
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+    <h2 style="margin:0;">Журнал рассылок ({{ delivery_tickets|length }})</h2>
+    <input type="text" id="mailing-log-filter" placeholder="Фильтр по получателю, статусу, теме..." style="min-width:240px;" oninput="filterMailingLog()">
+  </div>
+  {% if delivery_tickets %}
+    <div class="table-wrap">
+      <table id="mailing-log-table">
+        <thead>
+          <tr>
+            <th>Время</th>
+            <th>Получатель</th>
+            <th>Тип / Тема</th>
+            <th>Канал</th>
+            <th>Статус</th>
+            <th data-nosort="1">Действия</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% set tpl_labels = {
+            'camp_invite': 'Приглашение на сборы',
+            'camp_invitation': 'Приглашение на сборы',
+            'camp_reminder': 'Напоминание',
+            'camp_announcement': 'Объявление / рассылка',
+            'camp_docs_approved': 'Документы одобрены',
+            'camp_docs_rejected': 'Замечания по документам'
+          } %}
+          {% for t in delivery_tickets %}
+            <tr>
+              <td style="white-space:nowrap;font-size:12px;color:var(--muted);">
+                {{ t.created_at.strftime('%d.%m.%Y %H:%M') if t.created_at is not string else t.created_at[:16] }}
+              </td>
+              <td><strong>{{ t.recipient_name }}</strong></td>
+              <td>
+                <div>{{ tpl_labels.get(t.template_id, t.template_id) }}</div>
+                {% if t.flat_vars.get('title') %}
+                  <div style="font-size:11.5px;color:var(--muted);">{{ t.flat_vars.get('title') }}</div>
+                {% endif %}
+              </td>
+              <td>
+                {% if t.channel_used %}
+                  <span class="badge b-core">{{ t.channel_used }}</span>
+                {% else %}
+                  <span class="muted" style="font-size:12px;">авто</span>
+                {% endif %}
+              </td>
+              <td>
+                {% if t.status == 'SENT' %}
+                  <span class="badge b-ok">Отправлено</span>
+                {% elif t.status in ('PENDING', 'RETRY') %}
+                  <span class="badge b-core">{{ 'В очереди' if t.status == 'PENDING' else 'Повтор (' ~ t.attempts ~ ')' }}</span>
+                {% elif t.status == 'CANCELLED' %}
+                  <span class="badge b-muted">Отменено</span>
+                {% else %}
+                  <span class="badge b-red">Ошибка</span>
+                {% endif %}
+                {% if t.last_error %}
+                  <div style="font-size:11px;color:#b91c1c;margin-top:2px;max-width:260px;">{{ t.last_error }}</div>
+                {% endif %}
+              </td>
+              <td style="white-space:nowrap;">
+                {% if t.status in ('PENDING', 'RETRY') %}
+                  <form method="post" action="/admin/camps/{{ event.event_id }}/mailings/{{ t.ticket_id }}/cancel" style="display:inline;margin:0;">
+                    <button type="submit" class="btn btn--sm">Отменить</button>
+                  </form>
+                {% else %}
+                  <form method="post" action="/admin/camps/{{ event.event_id }}/mailings/{{ t.ticket_id }}/retry" style="display:inline;margin:0;">
+                    <button type="submit" class="btn btn--sm">Повторить</button>
+                  </form>
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="muted" style="margin:0;font-size:13px;">По этим сборам ещё не было отправок. После нажатия «Разослать приглашения» или «Поставить в очередь рассылки» здесь появится журнал каждого сообщения.</p>
+  {% endif %}
+</div>
+
+<script>
+function filterMailingLog() {
+  const q = window.normRu(document.getElementById("mailing-log-filter")?.value || "");
+  const tbl = document.getElementById("mailing-log-table");
+  if (!tbl || !tbl.tBodies[0]) return;
+  for (const row of tbl.tBodies[0].rows) {
+    const txt = window.normRu(row.innerText || "");
+    row.style.display = (!q || txt.includes(q)) ? "" : "none";
+  }
+}
+</script>

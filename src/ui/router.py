@@ -11,7 +11,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlencode
 from uuid import UUID, uuid4
 
 import yaml
@@ -1221,6 +1221,19 @@ def build_ui_router(
         hits = await store.search_subjects_pick(
             human.session_id, q, masked=masked, limit=15, pii_cipher=pii_cipher
         )
+        if fixed_uuid and hits:
+            existing_apps = await store.list_camp_applications(fixed_uuid, pii_cipher=None)
+            existing_gids: set[UUID] = set()
+            for a in existing_apps:
+                agid = a.get("gid") or await store.resolve_local_id_to_gid(fixed_uuid, a["local_id"])
+                if agid:
+                    existing_gids.add(agid)
+            for h in hits:
+                h_gid = await store.resolve_pick_uid(human.session_id, h["pick_uid"])
+                h["already_in_camp"] = bool(h_gid and h_gid in existing_gids)
+        else:
+            for h in hits:
+                h["already_in_camp"] = False
         events = [] if fixed_uuid else await store.list_events()
         can_add = _is_admin(human) or can_manage_fixed
         return _render(
@@ -1709,6 +1722,7 @@ def build_ui_router(
         tab: str = "profile",
         back: str = "",
         msg: str = "",
+        warn: str = "",
         human: HumanPrincipal | None = Depends(current_human_optional),
     ) -> Any:
         """Render Brief Student Dossier (profile, contacts, parents, achievements/events)."""
@@ -1768,6 +1782,7 @@ def build_ui_router(
                 can_full_dossier=_can_view_full_dossier(human),
                 back_url=(back if (back.startswith("/") and not back.startswith("//")) else ("/admin" if _is_admin(human) else "/staff/events")),
                 msg=msg,
+                warn=warn,
             ),
         )
 
@@ -1801,13 +1816,21 @@ def build_ui_router(
             "parent_phone": parent_phone,
             "_updated_at": datetime.now(timezone.utc).strftime("%d.%m.%Y %H:%M"),
         }
+        val_warnings = validate_profile_fields(updates, grade_raw=grade)
         ok = await store.update_student_pii_card(
             gid, updates=updates, grade=grade_int, region=region.strip() or None, pii_cipher=pii_cipher
         )
         if not ok:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found")
-        log_port.emit(f"user:{human.user_id}", "dossier.edit", str(gid), "ALLOW")
-        return RedirectResponse(f"/admin/students/gid/{gid}?msg=Карточка+обновлена", status_code=status.HTTP_303_SEE_OTHER)
+        log_port.emit(
+            f"user:{human.user_id}",
+            "dossier.edit",
+            str(gid),
+            "ALLOW",
+            {"format_warnings": val_warnings} if val_warnings else {},
+        )
+        qs = urlencode({"msg": "Карточка обновлена", **({"warn": "; ".join(val_warnings)} if val_warnings else {})})
+        return RedirectResponse(f"/admin/students/gid/{gid}?{qs}", status_code=status.HTTP_303_SEE_OTHER)
 
     @router.get("/admin/students/gid/{gid}/full-dossier", response_class=HTMLResponse)
     async def admin_student_full_dossier_gate(

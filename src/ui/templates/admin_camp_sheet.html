@@ -23,9 +23,17 @@
 <!-- Управление столбцами и быстрый фильтр -->
 <div class="grid-2">
   <div class="card">
-    <h3 style="margin-top:0;font-size:15px;">+ Добавить столбец</h3>
+    <h3 style="margin-top:0;font-size:15px;">+ Добавить столбец (новый или из прошлых испытаний)</h3>
     <form method="post" action="/admin/camps/{{ event.event_id }}/sheet/add-column" style="display:flex;flex-direction:column;gap:8px;">
-      <input type="text" name="label" placeholder="Название столбца (напр. Тур 1, Группа, Практика)" required>
+      {% if rating_metrics %}
+        <select name="source_metric_key" onchange="if(this.value){const l=this.form.querySelector('input[name=label]'); if(!l.value) l.placeholder='Авто: '+this.options[this.selectedIndex].text.split(' (')[0];}">
+          <option value="">— Новый ручной столбец (своё поле) —</option>
+          {% for rm in rating_metrics %}
+            <option value="{{ rm.field_key }}">🔗 Из прошлых испытаний: {{ rm.label }}</option>
+          {% endfor %}
+        </select>
+      {% endif %}
+      <input type="text" name="label" placeholder="Название столбца (для ручного — обязательно; для прошлого испытания — опционально)">
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
         <select name="col_type">
           <option value="text">Текст (группа, комната, замечание)</option>
@@ -78,7 +86,7 @@
               <th style="white-space:nowrap;">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
                   <span style="cursor:pointer;" onclick="sortCampSheet({{ loop.index + 2 }}, '{{ col.type }}')">
-                    {{ col.label }} {% if col.type == 'number' %}<span class="badge b-core" title="Числовой столбец">№</span>{% endif %}
+                    {{ col.label }} {% if col.source_metric_key %}<span class="badge b-core" title="Автоподстановка из прошлых испытаний ({{ col.source_metric_key }})">🔗</span>{% elif col.type == 'number' %}<span class="badge b-core" title="Числовой столбец">№</span>{% endif %}
                     {% if col.visible_to_student %}<span class="badge b-ok" title="Видно ученику">👁</span>{% endif %}
                     ⇅
                   </span>
@@ -106,19 +114,23 @@
               </td>
               {% for col in sheet.columns %}
                 {% set cell_val = r.cells.get(col.key, '') %}
-                <td data-sort="{{ cell_val }}" style="padding:4px 6px;">
-                  <input
-                    type="{% if col.type == 'number' %}number{% else %}text{% endif %}"
-                    {% if col.type == 'number' %}step="any"{% endif %}
-                    name="value"
-                    value="{{ cell_val }}"
-                    hx-post="/admin/camps/{{ event.event_id }}/sheet/cell"
-                    hx-trigger="change"
-                    hx-swap="none"
-                    hx-vals='{"local_id": "{{ r.local_id }}", "col_key": "{{ col.key }}"}'
-                    oninput="this.parentElement.dataset.sort = this.value;"
-                    style="width:100%;min-width:{% if col.type == 'number' %}76px{% else %}110px{% endif %};padding:5px 7px;font-size:13px;"
-                  >
+                <td data-sort="{{ cell_val }}" style="padding:4px 6px;{% if col.source_metric_key %}background:#f8fafc;text-align:center;{% endif %}">
+                  {% if col.source_metric_key %}
+                    <span style="font-weight:600;color:#1e3a8a;">{{ cell_val if cell_val != '' else '—' }}</span>
+                  {% else %}
+                    <input
+                      type="{% if col.type == 'number' %}number{% else %}text{% endif %}"
+                      {% if col.type == 'number' %}step="any"{% endif %}
+                      name="value"
+                      value="{{ cell_val }}"
+                      hx-post="/admin/camps/{{ event.event_id }}/sheet/cell"
+                      hx-trigger="change"
+                      hx-swap="none"
+                      hx-vals='{"local_id": "{{ r.local_id }}", "col_key": "{{ col.key }}"}'
+                      oninput="this.parentElement.dataset.sort = this.value;"
+                      style="width:100%;min-width:{% if col.type == 'number' %}76px{% else %}110px{% endif %};padding:5px 7px;font-size:13px;"
+                    >
+                  {% endif %}
                 </td>
               {% endfor %}
             </tr>
@@ -155,13 +167,13 @@ function sortCampSheet(colIdx, colType) {
 }
 
 function filterCampSheet() {
-  const q = (document.getElementById("sheet-filter")?.value || "").trim().toLowerCase();
+  const q = window.normRu(document.getElementById("sheet-filter")?.value || "");
   const table = document.getElementById("camp-sheet-table");
   if (!table) return;
   for (const row of table.tBodies[0].rows) {
-    let text = row.innerText.toLowerCase();
+    let text = window.normRu(row.innerText || "");
     for (const inp of row.querySelectorAll("input")) {
-      text += " " + (inp.value || "").toLowerCase();
+      text += " " + window.normRu(inp.value || "");
     }
     row.style.display = (!q || text.includes(q)) ? "" : "none";
   }

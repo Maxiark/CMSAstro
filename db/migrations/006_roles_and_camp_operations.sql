@@ -66,3 +66,27 @@ BEGIN
             )
         );
 END $$;
+
+-- 3. Native Russian е/ё-insensitive normalization helper for SQL searches.
+CREATE OR REPLACE FUNCTION core.norm_ru(val TEXT) RETURNS TEXT
+LANGUAGE SQL IMMUTABLE AS $$
+    SELECT replace(lower(COALESCE(val, '')), 'ё', 'е');
+$$;
+
+-- 4. Allow CANCELLED status on core.delivery_tickets for selective mailing cancellation.
+DO $$
+DECLARE
+    cname TEXT;
+BEGIN
+    SELECT conname INTO cname
+    FROM pg_constraint
+    WHERE conrelid = 'core.delivery_tickets'::regclass
+      AND contype = 'c';
+    IF cname IS NOT NULL THEN
+        EXECUTE format('ALTER TABLE core.delivery_tickets DROP CONSTRAINT %I', cname);
+    END IF;
+    ALTER TABLE core.delivery_tickets
+        ADD CONSTRAINT chk_delivery_tickets_status CHECK (
+            status IN ('PENDING', 'SENT', 'RETRY', 'DEAD_LETTER', 'CANCELLED')
+        );
+END $$;

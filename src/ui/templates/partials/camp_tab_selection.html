@@ -1,9 +1,21 @@
 <div class="card">
-  <h2 style="margin-bottom:12px;">Набор участников, авто-отбор и приглашения</h2>
-  <div class="grid-2">
-    <div style="border:1px solid var(--border);border-radius:10px;padding:12px;">
-      <h3 style="margin:0 0 8px;font-size:14px;">Авто-отбор по рейтингу / работе</h3>
-      <form hx-post="/admin/camps/{{ event.event_id }}/select-rating/preview" hx-target="#selection-preview-box" style="display:flex;flex-direction:column;gap:8px;">
+  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+    <div>
+      <h2 style="margin:0;">Отбор участников на сборы</h2>
+      <p class="muted" style="font-size:12.5px;margin:3px 0 0;">
+        Подберите участников по результатам прошлых испытаний / рейтингов или добавьте вручную. Отправка приглашений и контроль рассылок вынесены в отдельный раздел.
+      </p>
+    </div>
+    <a href="/admin/camps/{{ event.event_id }}?tab=mailings" class="btn btn--sm btn--primary">
+      ✉ Приглашения и рассылки{% if counts.SELECTED %} ({{ counts.SELECTED }} ждут){% endif %} →
+    </a>
+  </div>
+
+  <div style="border:1px solid var(--border);border-radius:10px;padding:14px;background:var(--soft);">
+    <h3 style="margin:0 0 8px;font-size:14.5px;">Авто-отбор по рейтингу или прошлой работе</h3>
+    <form hx-post="/admin/camps/{{ event.event_id }}/select-rating/preview" hx-target="#selection-preview-box" style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;">
+      <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;flex:2;min-width:240px;">
+        Источник (рейтинг / пробник / прошлые сборы)
         {% if rating_metrics %}
           <select name="metric_key" required>
             {% for rm in rating_metrics %}
@@ -13,35 +25,26 @@
         {% else %}
           <input type="text" name="metric_key" value="mod.works.score" required>
         {% endif %}
-        <div class="grid-2">
-          <input type="number" step="0.1" name="min_score" value="40" placeholder="Мин. балл" required>
-          <input type="number" name="grade_filter" min="1" max="11" placeholder="Класс (все)">
-        </div>
-        <button type="submit" class="btn btn--primary btn--sm">Показать прошедших по порогу</button>
-      </form>
-    </div>
-
-    <div style="border:1px solid var(--border);border-radius:10px;padding:12px;">
-      <h3 style="margin:0 0 8px;font-size:14px;">Приглашения и напоминания</h3>
-      <form method="post" action="/admin/camps/{{ event.event_id }}/invite" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
-        <input type="text" name="deadline_text" value="в течение 72 часов" style="flex:1;min-width:140px;">
-        <button type="submit" class="btn btn--primary btn--sm">Разослать приглашения ({{ counts.SELECTED }})</button>
-      </form>
-      <form method="post" action="/admin/camps/{{ event.event_id }}/remind" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-        <span style="font-size:12.5px;">Молчат &gt;</span>
-        <input type="number" name="stale_hours" value="48" min="0" style="width:65px;">
-        <span style="font-size:12.5px;">ч.</span>
-        <button type="submit" class="btn btn--sm">Напомнить</button>
-      </form>
-    </div>
+      </label>
+      <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;width:120px;">
+        Мин. балл (≥)
+        <input type="number" step="0.1" name="min_score" value="40" required>
+      </label>
+      <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;width:120px;">
+        Класс (все)
+        <input type="number" name="grade_filter" min="1" max="11" placeholder="Все">
+      </label>
+      <button type="submit" class="btn btn--primary btn--sm">Показать прошедших по порогу</button>
+    </form>
   </div>
 
-  <div id="selection-preview-box" style="margin-top:10px;"></div>
+  <div id="selection-preview-box" style="margin-top:12px;"></div>
 
-  <div style="border-top:1px solid var(--border);margin-top:14px;padding-top:12px;">
-    <h3 style="margin:0 0 6px;font-size:14px;">Ручной поиск и добавление ученика на эти сборы</h3>
+  <div style="border-top:1px solid var(--border);margin-top:16px;padding-top:14px;">
+    <h3 style="margin:0 0 6px;font-size:14.5px;">Ручной поиск и добавление ученика на эти сборы</h3>
+    <p class="muted" style="font-size:12px;margin:0 0 8px;">Поиск поддерживает «е» и «ё» одинаково (например, «Федорова» найдёт «Фёдорову»). Уже добавленные отмечены бейджем.</p>
     <input type="text" name="q" placeholder="Введите фамилию, логин или регион..."
-      style="width:100%;max-width:440px;"
+      style="width:100%;max-width:460px;"
       hx-get="/admin/search?fixed_event_id={{ event.event_id }}"
       hx-trigger="keyup changed delay:350ms"
       hx-target="#camp-search-results">

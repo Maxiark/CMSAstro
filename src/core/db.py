@@ -610,6 +610,7 @@ def _normalize_sheet_columns(raw: Any) -> list[dict[str, Any]]:
                 "label": str(c.get("label") or k).strip(),
                 "type": ctype,
                 "visible_to_student": bool(c.get("visible_to_student", False)),
+                "source_metric_key": str(c.get("source_metric_key") or "").strip(),
             }
         )
     return out
@@ -1369,6 +1370,22 @@ class CoreStore(Protocol):
     async def get_delivery_ticket_stats(self) -> dict[str, int]:
         """Return counts of delivery tickets grouped by status."""
 
+    async def list_event_delivery_tickets(
+        self, event_id: UUID, pii_cipher: Any = None, limit: int = 200
+    ) -> list[dict[str, Any]]:
+        """List delivery tickets (mailings log) for a specific event with recipient labels."""
+
+    async def cancel_delivery_ticket(self, event_id: UUID, ticket_id: UUID) -> bool:
+        """Cancel a pending/retry delivery ticket so it will not be sent."""
+
+    async def retry_delivery_ticket(self, event_id: UUID, ticket_id: UUID) -> bool:
+        """Reset a delivery ticket to PENDING for selective re-delivery."""
+
+    async def enqueue_camp_custom_mailing(
+        self, event_id: UUID, title: str, body: str, audience: str, portal_url: str
+    ) -> int:
+        """Enqueue custom announcement delivery tickets for matching camp participants."""
+
     async def fetch_due_delivery_tickets(self, limit: int = 20) -> list[dict[str, Any]]:
         """Fetch PENDING or RETRY delivery tickets whose next_retry_at <= NOW()."""
 
@@ -1414,7 +1431,13 @@ class CoreStore(Protocol):
         """Return camp spreadsheet columns and participant rows with cells."""
 
     async def add_camp_sheet_column(
-        self, event_id: UUID, col_key: str, label: str, col_type: str, visible_to_student: bool
+        self,
+        event_id: UUID,
+        col_key: str,
+        label: str,
+        col_type: str,
+        visible_to_student: bool,
+        source_metric_key: str = "",
     ) -> dict[str, Any] | None:
         """Add a custom column to the camp sheet."""
 
@@ -1533,7 +1556,20 @@ class PostgresCoreStore:
                                     'DOSSIER_VIEWER', 'FULL_DOSSIER_ACCESS'
                                 )
                             );
+                        SELECT conname INTO cname FROM pg_constraint
+                        WHERE conrelid = 'core.delivery_tickets'::regclass AND contype = 'c';
+                        IF cname IS NOT NULL THEN
+                            EXECUTE format('ALTER TABLE core.delivery_tickets DROP CONSTRAINT %I', cname);
+                        END IF;
+                        ALTER TABLE core.delivery_tickets
+                            ADD CONSTRAINT chk_delivery_tickets_status CHECK (
+                                status IN ('PENDING', 'SENT', 'RETRY', 'DEAD_LETTER', 'CANCELLED')
+                            );
                     END $$;
+                    CREATE OR REPLACE FUNCTION core.norm_ru(val TEXT) RETURNS TEXT
+                    LANGUAGE SQL IMMUTABLE AS $fn$
+                        SELECT replace(lower(COALESCE(val, '')), 'ё', 'е');
+                    $fn$;
                     """
                 )
         except Exception:
@@ -2336,12 +2372,12 @@ class PostgresCoreStore:
         region_filter: str = "",
     ) -> list[dict[str, Any]]:
         """Search human accounts by login, FIO, status, role, school, grade, or region."""
-        needle = (query or "").strip().lower()
+        needle = _norm_search(query or "")
         st_f = (status_filter or "").strip().upper()
         role_f = (role_filter or "").strip().upper()
-        sch_f = (school_filter or "").strip().lower()
+        sch_f = _norm_search(school_filter or "")
         grd_f = (grade_filter or "").strip()
-        reg_f = (region_filter or "").strip().lower()
+        reg_f = _norm_search(region_filter or "")
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
                 "SELECT u.user_id, u.login, u.role, u.status, u.is_active, u.invited_by_code, "
@@ -2368,7 +2404,7 @@ class PostgresCoreStore:
                 continue
             if grd_f and str(r["grade"] or "") != grd_f:
                 continue
-            if reg_f and reg_f not in str(r["region"] or "").lower():
+            if reg_f and reg_f not in _norm_search(str(r["region"] or "")):
                 continue
             display_name = ""
             school = ""
@@ -2382,11 +2418,11 @@ class PostgresCoreStore:
                 except Exception:
                     display_name = ""
                     school = ""
-            if sch_f and sch_f not in school.lower():
+            if sch_f and sch_f not in _norm_search(school):
                 continue
             login = str(r["login"] or "")
             if needle:
-                hay = f"{login} {display_name} {r['region'] or ''} {school}".lower()
+                hay = _norm_search(f"{login} {display_name} {r['region'] or ''} {school}")
                 if needle not in hay:
                     continue
             out.append(
@@ -3319,13 +3355,13 @@ class PostgresCoreStore:
         """Preview candidates meeting metric_key >= min_score (excluding existing camp members)."""
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
-                "SELECT DISTINCT ON (f.gid) f.gid, f.value_json, s.grade, s.region, u.login, p.ciphertext, p.nonce "
+                "SELECT DISTINCT ON (f.gid) f.gid, f.value_json, s.grade, s.region, u.login, p.ciphertext, p.nonce, ca.status AS camp_status "
                 "FROM core.facts f "
                 "JOIN core.subjects s ON s.gid = f.gid "
                 "LEFT JOIN core.users u ON u.subject_gid = s.gid "
                 "LEFT JOIN pii_vault.subject_pii p ON p.gid = s.gid "
+                "LEFT JOIN core.camp_applications ca ON ca.event_id = $2 AND ca.gid = f.gid "
                 "WHERE f.field_key = $1 AND s.merged_into_gid IS NULL "
-                "AND NOT EXISTS (SELECT 1 FROM core.camp_applications ca WHERE ca.event_id = $2 AND ca.gid = f.gid) "
                 "ORDER BY f.gid, f.created_at DESC",
                 metric_key,
                 event_id,
@@ -3358,6 +3394,8 @@ class PostgresCoreStore:
                         "grade": r["grade"],
                         "region": r["region"],
                         "score": score,
+                        "already_in_camp": bool(r["camp_status"]),
+                        "camp_status": str(r["camp_status"] or ""),
                     }
                 )
             candidates.sort(key=lambda x: (-x["score"], x["display_label"]))
@@ -4769,9 +4807,119 @@ class PostgresCoreStore:
             })
         return out
 
+    async def list_event_delivery_tickets(
+        self, event_id: UUID, pii_cipher: Any = None, limit: int = 200
+    ) -> list[dict[str, Any]]:
+        """List delivery tickets (mailings log) for an event in Postgres."""
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT t.ticket_id, t.gid, t.template_id, t.flat_vars, t.status, t.attempts, "
+                "t.created_at, t.consumed_at, u.login, p.ciphertext, p.nonce "
+                "FROM core.delivery_tickets t "
+                "LEFT JOIN core.users u ON u.subject_gid = t.gid "
+                "LEFT JOIN pii_vault.subject_pii p ON p.gid = t.gid "
+                "WHERE t.event_id = $1 "
+                "ORDER BY t.created_at DESC LIMIT $2",
+                event_id,
+                int(limit),
+            )
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            fv = json.loads(r["flat_vars"]) if isinstance(r["flat_vars"], str) else (dict(r["flat_vars"]) if isinstance(r["flat_vars"], dict) else {})
+            name = ""
+            if pii_cipher is not None and r["ciphertext"] is not None and r["nonce"] is not None:
+                try:
+                    pd = pii_cipher.decrypt_pii(bytes(r["ciphertext"]), bytes(r["nonce"]), str(r["gid"]))
+                    name = str(pd.get("full_name") or "").strip()
+                except Exception:
+                    pass
+            login = str(r["login"] or "").strip()
+            label = f"{name} ({login})" if (name and login) else (name or login or str(r["gid"])[:8])
+            out.append(
+                {
+                    "ticket_id": r["ticket_id"],
+                    "gid": r["gid"],
+                    "recipient_name": label,
+                    "template_id": r["template_id"],
+                    "status": str(r["status"]),
+                    "attempts": int(r["attempts"] or 0),
+                    "channel_used": str(fv.get("_channel_used") or ""),
+                    "last_error": str(fv.get("_last_error") or ""),
+                    "flat_vars": fv,
+                    "created_at": r["created_at"],
+                }
+            )
+        return out
+
+    async def cancel_delivery_ticket(self, event_id: UUID, ticket_id: UUID) -> bool:
+        """Cancel a PENDING/RETRY delivery ticket in Postgres."""
+        async with self._pool.acquire() as conn:
+            res = await conn.execute(
+                "UPDATE core.delivery_tickets SET status = 'CANCELLED' "
+                "WHERE ticket_id = $1 AND event_id = $2 AND status IN ('PENDING', 'RETRY')",
+                ticket_id,
+                event_id,
+            )
+            return res.endswith("1")
+
+    async def retry_delivery_ticket(self, event_id: UUID, ticket_id: UUID) -> bool:
+        """Reset a delivery ticket back to PENDING for re-delivery in Postgres."""
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT flat_vars FROM core.delivery_tickets WHERE ticket_id = $1 AND event_id = $2",
+                ticket_id,
+                event_id,
+            )
+            if not row:
+                return False
+            fv = json.loads(row["flat_vars"]) if isinstance(row["flat_vars"], str) else (dict(row["flat_vars"]) if isinstance(row["flat_vars"], dict) else {})
+            fv.pop("_last_error", None)
+            await conn.execute(
+                "UPDATE core.delivery_tickets SET status = 'PENDING', next_retry_at = NOW(), flat_vars = $1::jsonb "
+                "WHERE ticket_id = $2 AND event_id = $3",
+                json.dumps(fv, ensure_ascii=False),
+                ticket_id,
+                event_id,
+            )
+            return True
+
+    async def enqueue_camp_custom_mailing(
+        self, event_id: UUID, title: str, body: str, audience: str, portal_url: str
+    ) -> int:
+        """Enqueue custom camp_announcement delivery tickets for matching participants in Postgres."""
+        apps = await self.list_camp_applications(event_id, pii_cipher=None)
+        ev_title = ""
+        async with self._pool.acquire() as conn:
+            ev_title = str(await conn.fetchval("SELECT title FROM core.events WHERE event_id = $1", event_id) or "Сборы")
+        aud = (audience or "all").strip().lower()
+        stamp = secrets.token_hex(4)
+        cnt = 0
+        for a in apps:
+            st = str(a.get("status") or "")
+            if aud == "confirmed" and st not in {"CONFIRMED", "CHECKED_IN", "DEPARTED"}:
+                continue
+            if aud == "selected" and st != "SELECTED":
+                continue
+            if aud == "invited" and st not in {"INVITED", "REMINDED"}:
+                continue
+            if aud == "active" and st == "DECLINED":
+                continue
+            gid = a.get("gid") or await self.resolve_local_id_to_gid(event_id, a["local_id"])
+            if not gid:
+                continue
+            await self.enqueue_delivery_ticket(
+                gid=gid,
+                event_id=event_id,
+                template_id="camp_announcement",
+                flat_vars={"event_title": ev_title, "title": title.strip(), "body": body.strip(), "portal_url": portal_url},
+                idempotency_key=f"camp_custom:{event_id}:{stamp}:{gid}",
+            )
+            cnt += 1
+        return cnt
+
     async def get_delivery_ticket_stats(self) -> dict[str, int]:
         """Return counts of delivery tickets grouped by status in Postgres."""
-        stats = {"PENDING": 0, "RETRY": 0, "SENT": 0, "DEAD_LETTER": 0}
+        stats = {"PENDING": 0, "RETRY": 0, "SENT": 0, "DEAD_LETTER": 0, "CANCELLED": 0}
         async with self._pool.acquire() as conn:
             rows = await conn.fetch("SELECT status, COUNT(*) AS cnt FROM core.delivery_tickets GROUP BY status")
         for r in rows:
@@ -4925,7 +5073,7 @@ class PostgresCoreStore:
     async def search_staff_candidates(self, query: str = "") -> list[dict[str, Any]]:
         """Search users eligible for camp staff roles, strictly excluding users whose sole role is STUDENT."""
         all_u = await self.list_users_admin()
-        q = query.strip().lower()
+        q = _norm_search(query)
         out: list[dict[str, Any]] = []
         for u in all_u:
             roles = set(u.get("global_roles") or [])
@@ -4935,7 +5083,7 @@ class PostgresCoreStore:
             if roles == {"STUDENT"}:
                 continue
             login = str(u.get("login") or "")
-            if q and q not in login.lower() and not any(q in r.lower() for r in roles):
+            if q and q not in _norm_search(f"{login} {u.get('display_name') or ''}") and not any(q in _norm_search(r) for r in roles):
                 continue
             out.append(u)
         return out[:30]
@@ -4951,14 +5099,49 @@ class PostgresCoreStore:
         det_pl = _compute_plusnik_totals_detailed(cfg.get("plusnik"))
         pl_totals = det_pl["totals"]
         pl_by_grp = det_pl["by_group"]
+        lid_to_gid: dict[str, UUID] = {}
+        for a in apps:
+            agid = a.get("gid") or await self.resolve_local_id_to_gid(event_id, a["local_id"])
+            if agid:
+                lid_to_gid[str(a["local_id"])] = agid
+        linked_vals: dict[str, dict[UUID, Any]] = {}
+        linked_keys = [c["source_metric_key"] for c in cols if c.get("source_metric_key")]
+        if linked_keys:
+            app_gids = list(lid_to_gid.values())
+            for mk in set(linked_keys):
+                if mk.startswith("camp_plusnik_group:"):
+                    parts_mk = mk.split(":")
+                    if len(parts_mk) == 3:
+                        try:
+                            src_eid = UUID(parts_mk[1])
+                            src_sg = parts_mk[2]
+                            src_sheet = await self.get_camp_sheet(src_eid, pii_cipher=None) if src_eid != event_id else None
+                            if src_sheet:
+                                linked_vals[mk] = {
+                                    r["gid"]: r["plusnik_by_group"].get(src_sg, 0)
+                                    for r in src_sheet["rows"]
+                                    if r.get("gid")
+                                }
+                        except Exception:
+                            pass
+                elif app_gids:
+                    linked_vals[mk] = await self.get_metric_scores_by_gid(mk)
         rows_out: list[dict[str, Any]] = []
         for a in apps:
             lid = str(a["local_id"])
             row_cells = vals.get(lid) if isinstance(vals.get(lid), dict) else {}
+            resolved_cells: dict[str, Any] = {}
+            for c in cols:
+                mk = str(c.get("source_metric_key") or "").strip()
+                if mk:
+                    v = (linked_vals.get(mk) or {}).get(lid_to_gid.get(lid))
+                    resolved_cells[c["key"]] = ("" if v is None else f"{v:g}" if isinstance(v, (int, float)) else str(v))
+                else:
+                    resolved_cells[c["key"]] = row_cells.get(c["key"], "")
             rows_out.append(
                 {
                     "local_id": lid,
-                    "gid": a.get("gid"),
+                    "gid": lid_to_gid.get(lid),
                     "full_name": a.get("full_name") or a.get("display_label") or "",
                     "login": a.get("login") or "",
                     "grade": a.get("grade"),
@@ -4966,13 +5149,19 @@ class PostgresCoreStore:
                     "status": a.get("status") or "",
                     "plusnik_total": pl_totals.get(lid, 0.0),
                     "plusnik_by_group": pl_by_grp.get(lid, {}),
-                    "cells": {c["key"]: row_cells.get(c["key"], "") for c in cols},
+                    "cells": resolved_cells,
                 }
             )
         return {"columns": cols, "plusnik_groups": det_pl["sheet_groups"], "rows": rows_out}
 
     async def add_camp_sheet_column(
-        self, event_id: UUID, col_key: str, label: str, col_type: str, visible_to_student: bool
+        self,
+        event_id: UUID,
+        col_key: str,
+        label: str,
+        col_type: str,
+        visible_to_student: bool,
+        source_metric_key: str = "",
     ) -> dict[str, Any] | None:
         """Add a custom column to the camp spreadsheet schema."""
         ctype = col_type if col_type in {"text", "number"} else "text"
@@ -4989,7 +5178,7 @@ class PostgresCoreStore:
             while key in existing_keys:
                 key = f"{col_key}_{idx}"
                 idx += 1
-            col = {"key": key, "label": label.strip(), "type": ctype, "visible_to_student": bool(visible_to_student)}
+            col = {"key": key, "label": label.strip(), "type": ctype, "visible_to_student": bool(visible_to_student), "source_metric_key": str(source_metric_key or "").strip()}
             cols.append(col)
             cfg["sheet_columns"] = cols
             await conn.execute(
@@ -6218,12 +6407,12 @@ class InMemoryCoreStore:
         region_filter: str = "",
     ) -> list[dict[str, Any]]:
         """Search in-memory human accounts by login, FIO, status, role, school, grade, or region."""
-        needle = (query or "").strip().lower()
+        needle = _norm_search(query or "")
         st_f = (status_filter or "").strip().upper()
         role_f = (role_filter or "").strip().upper()
-        sch_f = (school_filter or "").strip().lower()
+        sch_f = _norm_search(school_filter or "")
         grd_f = (grade_filter or "").strip()
-        reg_f = (region_filter or "").strip().lower()
+        reg_f = _norm_search(region_filter or "")
         out: list[dict[str, Any]] = []
         for login, u in self.users.items():
             st = str(u.get("status", "ACTIVE"))
@@ -6245,12 +6434,12 @@ class InMemoryCoreStore:
             region = (subj or {}).get("region")
             if grd_f and str(grade or "") != grd_f:
                 continue
-            if reg_f and reg_f not in str(region or "").lower():
+            if reg_f and reg_f not in _norm_search(str(region or "")):
                 continue
-            if sch_f and sch_f not in school.lower():
+            if sch_f and sch_f not in _norm_search(school):
                 continue
             if needle:
-                hay = f"{login} {display_name} {region or ''} {school}".lower()
+                hay = _norm_search(f"{login} {display_name} {region or ''} {school}")
                 if needle not in hay:
                     continue
             out.append(
@@ -6571,13 +6760,21 @@ class InMemoryCoreStore:
                 app["status"] = "INVITED"
                 app["invited_at"] = datetime.now(timezone.utc)
                 app["updated_at"] = datetime.now(timezone.utc)
+                fv = {"event_title": ev_title, "portal_url": portal_url, "deadline_text": deadline_text}
                 self.delivery_ticket_rows.append(
                     {
                         "gid": gid,
                         "event_id": event_id,
                         "template_id": "camp_invite",
-                        "flat_vars": {"event_title": ev_title, "portal_url": portal_url, "deadline_text": deadline_text},
+                        "flat_vars": fv,
                     }
+                )
+                await self.enqueue_delivery_ticket(
+                    gid=gid,
+                    event_id=event_id,
+                    template_id="camp_invite",
+                    flat_vars=fv,
+                    idempotency_key=f"camp_invite:{event_id}:{gid}",
                 )
                 sent += 1
         return sent
@@ -6592,13 +6789,21 @@ class InMemoryCoreStore:
                 app["status"] = "REMINDED"
                 app["reminded_at"] = datetime.now(timezone.utc)
                 app["updated_at"] = datetime.now(timezone.utc)
+                fv = {"event_title": ev_title, "portal_url": portal_url, "hours_left": f"{stale_hours} ч."}
                 self.delivery_ticket_rows.append(
                     {
                         "gid": gid,
                         "event_id": event_id,
                         "template_id": "camp_reminder",
-                        "flat_vars": {"event_title": ev_title, "portal_url": portal_url, "hours_left": f"{stale_hours} ч."},
+                        "flat_vars": fv,
                     }
+                )
+                await self.enqueue_delivery_ticket(
+                    gid=gid,
+                    event_id=event_id,
+                    template_id="camp_reminder",
+                    flat_vars=fv,
+                    idempotency_key=f"camp_reminder:{event_id}:{gid}:{secrets.token_hex(3)}",
                 )
                 sent += 1
         return sent
@@ -6980,8 +7185,7 @@ class InMemoryCoreStore:
         gid_to_login = {u.get("subject_gid"): login for login, u in self.users.items() if u.get("subject_gid")}
         candidates: list[dict[str, Any]] = []
         for gid, val in latest_by_gid.items():
-            if (event_id, gid) in self.camp_applications:
-                continue
+            existing_app = self.camp_applications.get((event_id, gid))
             subj = self.subjects.get(gid)
             if not subj or subj.get("merged_into_gid") or subj.get("status") == "MERGED":
                 continue
@@ -7003,6 +7207,8 @@ class InMemoryCoreStore:
                     "grade": subj.get("grade"),
                     "region": subj.get("region"),
                     "score": score,
+                    "already_in_camp": existing_app is not None,
+                    "camp_status": str(existing_app.get("status") or "") if existing_app else "",
                 }
             )
         candidates.sort(key=lambda x: (-x["score"], x["display_label"]))
@@ -8193,9 +8399,95 @@ class InMemoryCoreStore:
             })
         return out
 
+    async def list_event_delivery_tickets(
+        self, event_id: UUID, pii_cipher: Any = None, limit: int = 200
+    ) -> list[dict[str, Any]]:
+        """List delivery tickets (mailings log) for an event in memory."""
+        gid_to_login = {u.get("subject_gid"): login for login, u in self.users.items() if u.get("subject_gid")}
+        out: list[dict[str, Any]] = []
+        for t in self.delivery_tickets.values():
+            if t.get("event_id") != event_id:
+                continue
+            gid = t["gid"]
+            subj = self.subjects.get(gid) or {}
+            pii_d = subj.get("pii") if isinstance(subj.get("pii"), dict) else {}
+            name = str(pii_d.get("full_name") or subj.get("full_name") or "").strip()
+            login = str(gid_to_login.get(gid) or "").strip()
+            label = f"{name} ({login})" if (name and login) else (name or login or str(gid)[:8])
+            fv = dict(t.get("flat_vars") or {})
+            out.append(
+                {
+                    "ticket_id": t["ticket_id"],
+                    "gid": gid,
+                    "recipient_name": label,
+                    "template_id": t["template_id"],
+                    "status": str(t.get("status") or "PENDING"),
+                    "attempts": int(t.get("attempts") or 0),
+                    "channel_used": str(fv.get("_channel_used") or ""),
+                    "last_error": str(fv.get("_last_error") or ""),
+                    "flat_vars": fv,
+                    "created_at": t.get("created_at") or datetime.now(timezone.utc),
+                }
+            )
+        out.sort(key=lambda x: str(x["created_at"]), reverse=True)
+        return out[: int(limit)]
+
+    async def cancel_delivery_ticket(self, event_id: UUID, ticket_id: UUID) -> bool:
+        """Cancel a PENDING/RETRY delivery ticket in memory."""
+        for t in self.delivery_tickets.values():
+            if t.get("ticket_id") == ticket_id and t.get("event_id") == event_id:
+                if str(t.get("status") or "PENDING") in {"PENDING", "RETRY"}:
+                    t["status"] = "CANCELLED"
+                    return True
+                return False
+        return False
+
+    async def retry_delivery_ticket(self, event_id: UUID, ticket_id: UUID) -> bool:
+        """Reset a delivery ticket back to PENDING for re-delivery in memory."""
+        for t in self.delivery_tickets.values():
+            if t.get("ticket_id") == ticket_id and t.get("event_id") == event_id:
+                t["status"] = "PENDING"
+                t["next_retry_at"] = datetime.now(timezone.utc).isoformat()
+                fv = t.setdefault("flat_vars", {})
+                fv.pop("_last_error", None)
+                return True
+        return False
+
+    async def enqueue_camp_custom_mailing(
+        self, event_id: UUID, title: str, body: str, audience: str, portal_url: str
+    ) -> int:
+        """Enqueue custom camp_announcement delivery tickets for matching participants in memory."""
+        apps = await self.list_camp_applications(event_id, pii_cipher=None)
+        ev_title = str((self.events.get(event_id) or {}).get("title") or "Сборы")
+        aud = (audience or "all").strip().lower()
+        stamp = secrets.token_hex(4)
+        cnt = 0
+        for a in apps:
+            st = str(a.get("status") or "")
+            if aud == "confirmed" and st not in {"CONFIRMED", "CHECKED_IN", "DEPARTED"}:
+                continue
+            if aud == "selected" and st != "SELECTED":
+                continue
+            if aud == "invited" and st not in {"INVITED", "REMINDED"}:
+                continue
+            if aud == "active" and st == "DECLINED":
+                continue
+            gid = a.get("gid") or await self.resolve_local_id_to_gid(event_id, a["local_id"])
+            if not gid:
+                continue
+            await self.enqueue_delivery_ticket(
+                gid=gid,
+                event_id=event_id,
+                template_id="camp_announcement",
+                flat_vars={"event_title": ev_title, "title": title.strip(), "body": body.strip(), "portal_url": portal_url},
+                idempotency_key=f"camp_custom:{event_id}:{stamp}:{gid}",
+            )
+            cnt += 1
+        return cnt
+
     async def get_delivery_ticket_stats(self) -> dict[str, int]:
         """Return counts of delivery tickets grouped by status in memory."""
-        stats = {"PENDING": 0, "RETRY": 0, "SENT": 0, "DEAD_LETTER": 0}
+        stats = {"PENDING": 0, "RETRY": 0, "SENT": 0, "DEAD_LETTER": 0, "CANCELLED": 0}
         for t in self.delivery_tickets.values():
             st = str(t.get("status") or "PENDING")
             if st in stats:
@@ -8316,7 +8608,7 @@ class InMemoryCoreStore:
     async def search_staff_candidates(self, query: str = "") -> list[dict[str, Any]]:
         """Search users eligible for camp staff roles in memory, excluding users whose sole role is STUDENT."""
         all_u = await self.list_users_admin()
-        q = query.strip().lower()
+        q = _norm_search(query)
         out: list[dict[str, Any]] = []
         for u in all_u:
             roles = set(u.get("global_roles") or [])
@@ -8325,7 +8617,7 @@ class InMemoryCoreStore:
             if roles == {"STUDENT"}:
                 continue
             login = str(u.get("login") or "")
-            if q and q not in login.lower() and not any(q in r.lower() for r in roles):
+            if q and q not in _norm_search(f"{login} {u.get('display_name') or ''}") and not any(q in _norm_search(r) for r in roles):
                 continue
             out.append(u)
         return out[:30]
@@ -8340,14 +8632,49 @@ class InMemoryCoreStore:
         det_pl = _compute_plusnik_totals_detailed(cfg.get("plusnik"))
         pl_totals = det_pl["totals"]
         pl_by_grp = det_pl["by_group"]
+        lid_to_gid: dict[str, UUID] = {}
+        for a in apps:
+            agid = a.get("gid") or await self.resolve_local_id_to_gid(event_id, a["local_id"])
+            if agid:
+                lid_to_gid[str(a["local_id"])] = agid
+        linked_vals: dict[str, dict[UUID, Any]] = {}
+        linked_keys = [c["source_metric_key"] for c in cols if c.get("source_metric_key")]
+        if linked_keys:
+            app_gids = list(lid_to_gid.values())
+            for mk in set(linked_keys):
+                if mk.startswith("camp_plusnik_group:"):
+                    parts_mk = mk.split(":")
+                    if len(parts_mk) == 3:
+                        try:
+                            src_eid = UUID(parts_mk[1])
+                            src_sg = parts_mk[2]
+                            src_sheet = await self.get_camp_sheet(src_eid, pii_cipher=None) if src_eid != event_id else None
+                            if src_sheet:
+                                linked_vals[mk] = {
+                                    r["gid"]: r["plusnik_by_group"].get(src_sg, 0)
+                                    for r in src_sheet["rows"]
+                                    if r.get("gid")
+                                }
+                        except Exception:
+                            pass
+                elif app_gids:
+                    linked_vals[mk] = await self.get_metric_scores_by_gid(mk)
         rows_out: list[dict[str, Any]] = []
         for a in apps:
             lid = str(a["local_id"])
             row_cells = vals.get(lid) if isinstance(vals.get(lid), dict) else {}
+            resolved_cells: dict[str, Any] = {}
+            for c in cols:
+                mk = str(c.get("source_metric_key") or "").strip()
+                if mk:
+                    v = (linked_vals.get(mk) or {}).get(lid_to_gid.get(lid))
+                    resolved_cells[c["key"]] = ("" if v is None else f"{v:g}" if isinstance(v, (int, float)) else str(v))
+                else:
+                    resolved_cells[c["key"]] = row_cells.get(c["key"], "")
             rows_out.append(
                 {
                     "local_id": lid,
-                    "gid": a.get("gid"),
+                    "gid": lid_to_gid.get(lid),
                     "full_name": a.get("full_name") or a.get("display_label") or "",
                     "login": a.get("login") or "",
                     "grade": a.get("grade"),
@@ -8355,13 +8682,19 @@ class InMemoryCoreStore:
                     "status": a.get("status") or "",
                     "plusnik_total": pl_totals.get(lid, 0.0),
                     "plusnik_by_group": pl_by_grp.get(lid, {}),
-                    "cells": {c["key"]: row_cells.get(c["key"], "") for c in cols},
+                    "cells": resolved_cells,
                 }
             )
         return {"columns": cols, "plusnik_groups": det_pl["sheet_groups"], "rows": rows_out}
 
     async def add_camp_sheet_column(
-        self, event_id: UUID, col_key: str, label: str, col_type: str, visible_to_student: bool
+        self,
+        event_id: UUID,
+        col_key: str,
+        label: str,
+        col_type: str,
+        visible_to_student: bool,
+        source_metric_key: str = "",
     ) -> dict[str, Any] | None:
         """Add a custom column to the camp spreadsheet schema."""
         ev = self.events.get(event_id)
@@ -8376,7 +8709,7 @@ class InMemoryCoreStore:
         while key in existing_keys:
             key = f"{col_key}_{idx}"
             idx += 1
-        col = {"key": key, "label": label.strip(), "type": ctype, "visible_to_student": bool(visible_to_student)}
+        col = {"key": key, "label": label.strip(), "type": ctype, "visible_to_student": bool(visible_to_student), "source_metric_key": str(source_metric_key or "").strip()}
         cols.append(col)
         cfg["sheet_columns"] = cols
         ev["config_json"] = cfg

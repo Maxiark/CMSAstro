@@ -94,9 +94,9 @@
 </div>
 <script>
 function filterCampParticipants(q) {
-  var needle = (q || '').trim().toLowerCase();
+  var needle = window.normRu((q || '').trim());
   document.querySelectorAll('#camp-part-table tbody tr[data-search]').forEach(function(tr) {
-    tr.style.display = (!needle || tr.getAttribute('data-search').indexOf(needle) !== -1) ? '' : 'none';
+    tr.style.display = (!needle || window.normRu(tr.getAttribute('data-search')).indexOf(needle) !== -1) ? '' : 'none';
   });
 }
 </script>

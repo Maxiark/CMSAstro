@@ -4,6 +4,9 @@
 {% if msg %}
   <div class="alert-ok">{{ msg }}</div>
 {% endif %}
+{% if warn %}
+  <div class="alert-warn"><strong>⚠ Нестандартный формат данных (изменения сохранены):</strong> {{ warn }}</div>
+{% endif %}
 
 <div class="card">
   <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px;">
@@ -133,7 +136,7 @@
 <div class="card">
   <details>
     <summary style="cursor:pointer;font-weight:700;font-size:14.5px;">Редактировать карточку ученика</summary>
-    <form method="post" action="/admin/students/gid/{{ dossier.gid }}/edit" style="margin-top:12px;display:flex;flex-direction:column;gap:10px;max-width:740px;">
+    <form id="admin-dossier-edit-form" method="post" action="/admin/students/gid/{{ dossier.gid }}/edit" style="margin-top:12px;display:flex;flex-direction:column;gap:10px;max-width:740px;">
       <div class="grid-2">
         <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
           ФИО
@@ -176,10 +179,46 @@
           <input type="text" name="parent_phone" value="{{ dossier.pii.parent_phone or '' }}">
         </label>
       </div>
-      <div><button type="submit" class="btn btn--primary btn--sm">Сохранить изменения</button></div>
+      <div id="admin-dossier-format-warn" class="alert-warn" style="display:none;margin:0;font-size:12.5px;"></div>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <button type="submit" class="btn btn--primary btn--sm">Сохранить изменения</button>
+        <span style="font-size:12px;color:var(--muted);">Администратор может сохранить нестандартное значение — при несоответствии формату появится предупреждение.</span>
+      </div>
     </form>
   </details>
 </div>
 {% endif %}
 {% endif %}
+
+<script>
+(function() {
+  const form = document.getElementById("admin-dossier-edit-form");
+  const warnBox = document.getElementById("admin-dossier-format-warn");
+  if (!form || !warnBox) return;
+  function checkFormats() {
+    const warns = [];
+    const phone = (form.querySelector('input[name="phone"]')?.value || "").trim();
+    const pphone = (form.querySelector('input[name="parent_phone"]')?.value || "").trim();
+    const email = (form.querySelector('input[name="email"]')?.value || "").trim();
+    const bdate = (form.querySelector('input[name="birth_date"]')?.value || "").trim();
+    const tg = (form.querySelector('input[name="telegram"]')?.value || "").trim();
+    const phoneOk = (v) => { const d = v.replace(/\D/g, ""); return /^[\d+()\s\-.]+$/.test(v) && d.length >= 10 && d.length <= 15; };
+    if (phone && !phoneOk(phone)) warns.push("Телефон ученика не похож на номер (ожидается +7 (999) 123-45-67)");
+    if (pphone && !phoneOk(pphone)) warns.push("Телефон родителя не похож на номер");
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) warns.push("Email имеет нестандартный формат");
+    if (bdate && !(/^\d{2}\.\d{2}\.\d{4}$/.test(bdate) || /^\d{4}-\d{2}-\d{2}$/.test(bdate))) warns.push("Дата рождения ожидается в формате ДД.ММ.ГГГГ");
+    if (tg && !/^@?[A-Za-z0-9_]{3,32}$/.test(tg)) warns.push("Telegram ожидается в формате @username (3–32 лат. символа/цифры)");
+    if (warns.length) {
+      warnBox.textContent = "⚠ Предупреждение о формате (сохранение не блокируется): " + warns.join("; ");
+      warnBox.style.display = "block";
+    } else {
+      warnBox.style.display = "none";
+      warnBox.textContent = "";
+    }
+  }
+  form.addEventListener("input", checkFormats);
+  form.addEventListener("change", checkFormats);
+  checkFormats();
+})();
+</script>
 {% endblock %}
