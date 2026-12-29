@@ -51,6 +51,7 @@
               "type": "string",
               "enum": [
                 "SYSTEM_ADMIN",
+                "SITE_ADMIN",
                 "SUPPORT",
                 "STAFF_MODERATOR"
               ]

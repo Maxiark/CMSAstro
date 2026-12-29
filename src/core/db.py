@@ -1511,6 +1511,33 @@ class PostgresCoreStore:
         import asyncpg  # Lazy import so unit tests run without asyncpg binary
 
         self._pool = await asyncpg.create_pool(dsn=self._dsn, min_size=1, max_size=10)
+        try:
+            async with self._pool.acquire() as conn:
+                await conn.execute(
+                    """
+                    DO $$
+                    DECLARE cname TEXT;
+                    BEGIN
+                        SELECT conname INTO cname FROM pg_constraint
+                        WHERE conrelid = 'core.user_global_roles'::regclass AND contype = 'c';
+                        IF cname IS NOT NULL THEN
+                            EXECUTE format('ALTER TABLE core.user_global_roles DROP CONSTRAINT %I', cname);
+                        END IF;
+                        ALTER TABLE core.user_global_roles
+                            ADD CONSTRAINT chk_user_global_roles_code CHECK (
+                                role_code IN (
+                                    'SYSTEM_ADMIN', 'SITE_ADMIN', 'SUPPORT', 'STAFF_MODERATOR',
+                                    'USER', 'STUDENT', 'PARENT', 'TEAM_LEADER', 'CAMP_CURATOR',
+                                    'TEACHER', 'JURY', 'JURY_CHAIR', 'EVENT_ORGANIZER',
+                                    'LEADER_MODERATOR', 'VENUE_ADMIN',
+                                    'DOSSIER_VIEWER', 'FULL_DOSSIER_ACCESS'
+                                )
+                            );
+                    END $$;
+                    """
+                )
+        except Exception:
+            pass
 
     async def close(self) -> None:
         """Close the asyncpg connection pool."""

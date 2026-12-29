@@ -18,17 +18,22 @@ BEGIN
         ADD CONSTRAINT chk_user_global_roles_code CHECK (
             role_code IN (
                 'SYSTEM_ADMIN',
+                'SITE_ADMIN',
                 'SUPPORT',
                 'STAFF_MODERATOR',
                 'USER',
                 'STUDENT',
                 'PARENT',
                 'TEAM_LEADER',
+                'CAMP_CURATOR',
+                'TEACHER',
                 'JURY',
                 'JURY_CHAIR',
                 'EVENT_ORGANIZER',
                 'LEADER_MODERATOR',
-                'VENUE_ADMIN'
+                'VENUE_ADMIN',
+                'DOSSIER_VIEWER',
+                'FULL_DOSSIER_ACCESS'
             )
         );
 END $$;

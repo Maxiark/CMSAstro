@@ -18,7 +18,7 @@ paths:
     post:
       summary: Module requests blind local_id list by manifest-allowed filters
       responses:
-        "200": { description: List of {local_id, allowed_fields} without gid or PII }
+        "200": { description: "List of {local_id, allowed_fields} without gid or PII" }
         "403": { description: Filter or field not declared in manifest.yaml }
   /core/facts/write:
     post:
