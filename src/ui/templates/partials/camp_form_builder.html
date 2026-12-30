@@ -156,6 +156,9 @@
                 {% else %}
                   <span class="badge b-ok" style="font-size:10.5px;">Сейф ПДн</span>
                 {% endif %}
+                {% if d.reusable_key %}
+                  <span class="badge b-core" style="font-size:10.5px;" title="Ученик сможет подтвердить ранее загруженный файл без дублирования">ID: {{ d.reusable_key }}</span>
+                {% endif %}
               </div>
               <div style="display:flex;gap:4px;">
                 {% if not loop.first %}
@@ -194,6 +197,11 @@
                   <input type="hidden" name="ttl_days" value="0">
                 {% endif %}
               </div>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <span class="muted" style="font-size:11.5px;white-space:nowrap;">ID переиспользования:</span>
+                <input type="text" name="reusable_key" value="{{ d.reusable_key or '' }}" list="camp-reusable-doc-keys"
+                       placeholder="Не задан (напр. passport, snils)" style="flex:1;padding:4px 7px;font-size:12px;">
+              </div>
               <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12px;">
                 <label style="display:flex;align-items:center;gap:5px;">
                   <input type="checkbox" name="required" value="1" {% if d.required %}checked{% endif %}> Обязательный скан
@@ -206,11 +214,17 @@
           </div>
           {% endfor %}
 
+          <datalist id="camp-reusable-doc-keys">
+            {% for rk in reusable_doc_keys or [] %}
+              <option value="{{ rk.key }}">{{ rk.label }}</option>
+            {% endfor %}
+          </datalist>
           <form hx-post="/admin/camps/{{ event.event_id }}/form-config/add-document"
                 hx-target="#camp-form-builder" hx-swap="outerHTML"
                 style="border:1px dashed #94a3b8;border-radius:10px;padding:10px;background:#f8fafc;display:flex;flex-direction:column;gap:6px;">
             <strong style="font-size:12.5px;">+ Добавить документ</strong>
             <input type="text" name="label" placeholder="Название документа (напр. Справка об эпидокружении)" required style="padding:6px 8px;font-size:13px;">
+            <input type="text" name="reusable_key" list="camp-reusable-doc-keys" placeholder="ID переиспользования (необяз., напр. passport, snils, oms)" style="padding:5px 8px;font-size:12px;">
             <div style="display:flex;gap:6px;align-items:center;">
               <select name="storage_class" onchange="document.getElementById('newDocTtlWrap').style.display=(this.value==='event_ttl'?'inline-flex':'none')" style="flex:1;padding:5px;font-size:12.5px;">
                 <option value="pii_vault" selected>Сейф ПДн (постоянное)</option>

@@ -549,8 +549,12 @@ def create_app(
         q: str = "", human: HumanPrincipal = Depends(require_human)
     ) -> list[SubjectPickItem]:
         """Search subjects and return temporary session-bound pick_uid (never raw gid)."""
-        is_admin = bool({"SYSTEM_ADMIN", "SITE_ADMIN"} & human.global_roles) or human.role == "ADMIN"
-        is_support = "SUPPORT" in human.global_roles or human.role == "SUPPORT"
+        if human.global_roles:
+            is_admin = bool({"SYSTEM_ADMIN", "SITE_ADMIN"} & human.global_roles)
+            is_support = "SUPPORT" in human.global_roles
+        else:
+            is_admin = human.role == "ADMIN"
+            is_support = human.role == "SUPPORT"
         if not (is_admin or is_support) or human.session_id is None:
             emitter.emit(f"user:{human.user_id}", "subjects.search", "core.subjects", "DENY")
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN or SUPPORT required")

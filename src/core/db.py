@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -334,12 +335,22 @@ DEFAULT_CAMP_FORM_CONFIG: dict[str, Any] = {
         },
     ],
     "documents": [
-        {"key": "passport_scan", "label": "Скан паспорта / свидетельства о рождении", "required": True, "storage_class": "pii_vault", "ttl_days": 0},
-        {"key": "school_cert", "label": "Справка из школы", "required": True, "storage_class": "event_ttl", "ttl_days": 90},
-        {"key": "medical_cert", "label": "Медицинская справка (079/у)", "required": True, "storage_class": "pii_vault", "ttl_days": 0},
-        {"key": "parent_consent", "label": "Согласие родителя на участие", "required": True, "storage_class": "pii_vault", "ttl_days": 0},
+        {"key": "passport_scan", "label": "Скан паспорта / свидетельства о рождении", "required": True, "storage_class": "pii_vault", "ttl_days": 0, "reusable_key": "passport"},
+        {"key": "school_cert", "label": "Справка из школы", "required": True, "storage_class": "event_ttl", "ttl_days": 90, "reusable_key": ""},
+        {"key": "medical_cert", "label": "Медицинская справка (079/у)", "required": True, "storage_class": "pii_vault", "ttl_days": 0, "reusable_key": ""},
+        {"key": "parent_consent", "label": "Согласие родителя на участие", "required": True, "storage_class": "pii_vault", "ttl_days": 0, "reusable_key": ""},
     ],
 }
+
+
+REUSABLE_DOC_KEYS: list[dict[str, str]] = [
+    {"key": "passport", "label": "Паспорт / свидетельство о рождении"},
+    {"key": "snils", "label": "СНИЛС"},
+    {"key": "oms", "label": "Полис ОМС"},
+    {"key": "birth_cert", "label": "Свидетельство о рождении"},
+    {"key": "parent_passport", "label": "Паспорт родителя"},
+    {"key": "consent_pd", "label": "Согласие на обработку ПДн"},
+]
 
 
 PROFILE_LINKED_FIELDS: list[dict[str, str]] = [
@@ -472,6 +483,13 @@ def _normalize_rating_config(event_id: UUID, raw: Any) -> dict[str, Any]:
     }
 
 
+def _normalize_reusable_doc_key(raw: Any) -> str:
+    s = str(raw or "").strip().lower()
+    if not s:
+        return ""
+    return re.sub(r"[^a-z0-9_-]+", "_", s).strip("_")[:40]
+
+
 def _normalize_camp_doc_spec(d: dict[str, Any]) -> dict[str, Any]:
     sc = str(d.get("storage_class", "pii_vault") or "pii_vault").strip()
     if sc not in {"pii_vault", "event_ttl"}:
@@ -488,6 +506,7 @@ def _normalize_camp_doc_spec(d: dict[str, Any]) -> dict[str, Any]:
         "require_original": bool(d.get("require_original", False)),
         "storage_class": sc,
         "ttl_days": ttl,
+        "reusable_key": _normalize_reusable_doc_key(d.get("reusable_key")),
     }
 
 
@@ -1219,6 +1238,14 @@ class CoreStore(Protocol):
 
     async def get_file_record(self, file_id: UUID) -> dict[str, Any] | None:
         """Fetch metadata for an uploaded file from core.file_registry by file_id."""
+
+    async def find_reusable_student_docs(
+        self, gid: UUID, reusable_keys: list[str], exclude_event_id: UUID | None = None
+    ) -> dict[str, dict[str, Any]]:
+        """Find most recent valid previously uploaded files for this student matching reusable_keys."""
+
+    async def is_file_linked_to_camp(self, event_id: UUID, file_id: UUID, owner_gid: UUID | None = None) -> bool:
+        """Return True if file_id is linked in a camp application's docs_json for event_id."""
 
     async def get_field_descriptions(self) -> dict[str, str]:
         """Return mapping of field_key -> human-readable Russian description from core.field_registry."""
@@ -2764,13 +2791,24 @@ class PostgresCoreStore:
                 "SELECT role_code FROM core.user_global_roles WHERE user_id = $1 ORDER BY role_code",
                 user_id,
             )
-            if action == "remove" and not rows:
+            role_list = [r["role_code"] for r in rows]
+            if "SYSTEM_ADMIN" not in role_list:
                 await conn.execute(
-                    "UPDATE core.users SET role = 'STUDENT' WHERE user_id = $1 AND role = $2",
+                    "UPDATE core.users SET role = 'USER' WHERE user_id = $1 AND role = 'ADMIN'",
+                    user_id,
+                )
+            if "SUPPORT" not in role_list:
+                await conn.execute(
+                    "UPDATE core.users SET role = 'USER' WHERE user_id = $1 AND role = 'SUPPORT'",
+                    user_id,
+                )
+            if action == "remove":
+                await conn.execute(
+                    "UPDATE core.users SET role = 'USER' WHERE user_id = $1 AND role = $2",
                     user_id,
                     role_code,
                 )
-            return [r["role_code"] for r in rows]
+            return role_list
 
     async def delete_user_if_clean(self, user_id: UUID) -> tuple[bool, str]:
         """Delete user only if they have zero facts and zero files."""
@@ -3607,11 +3645,93 @@ class PostgresCoreStore:
         async with self._pool.acquire() as conn:
             r = await conn.fetchrow(
                 "SELECT file_id, file_class::text AS file_class, owner_gid, event_id, storage_key, "
-                "mime_type, size_bytes, is_encrypted, key_version "
+                "mime_type, size_bytes, is_encrypted, key_version, expires_at "
                 "FROM core.file_registry WHERE file_id = $1",
                 file_id,
             )
             return dict(r) if r else None
+
+    async def find_reusable_student_docs(
+        self, gid: UUID, reusable_keys: list[str], exclude_event_id: UUID | None = None
+    ) -> dict[str, dict[str, Any]]:
+        """Find most recent valid previously uploaded files for this student matching reusable_keys."""
+        wanted = {_normalize_reusable_doc_key(k) for k in reusable_keys if _normalize_reusable_doc_key(k)}
+        if not wanted:
+            return {}
+        now = datetime.now(timezone.utc)
+        found: dict[str, dict[str, Any]] = {}
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT a.event_id, a.docs_json, a.updated_at, e.title, e.config_json "
+                "FROM core.camp_applications a JOIN core.events e ON e.event_id = a.event_id "
+                "WHERE a.gid = $1 ORDER BY a.updated_at DESC",
+                gid,
+            )
+            for r in rows:
+                if exclude_event_id is not None and r["event_id"] == exclude_event_id:
+                    continue
+                docs = json.loads(r["docs_json"]) if isinstance(r["docs_json"], str) else dict(r["docs_json"] or {})
+                if not docs:
+                    continue
+                cfg = json.loads(r["config_json"]) if isinstance(r["config_json"], str) else dict(r["config_json"] or {})
+                fcfg = _normalize_camp_form_config(cfg.get("form_schema"))
+                slot_to_rk = {d["key"]: d.get("reusable_key", "") for d in fcfg.get("documents", [])}
+                for slot_key, dval in docs.items():
+                    if not isinstance(dval, dict) or not dval.get("file_id"):
+                        continue
+                    rk = _normalize_reusable_doc_key(dval.get("reusable_key") or slot_to_rk.get(slot_key, ""))
+                    if not rk and slot_key == "passport_scan":
+                        rk = "passport"
+                    if not rk or rk not in wanted or rk in found:
+                        continue
+                    try:
+                        fid = UUID(str(dval["file_id"]))
+                    except ValueError:
+                        continue
+                    frec = await conn.fetchrow(
+                        "SELECT file_id, owner_gid, mime_type, size_bytes, expires_at "
+                        "FROM core.file_registry WHERE file_id = $1 AND owner_gid = $2",
+                        fid,
+                        gid,
+                    )
+                    if not frec:
+                        continue
+                    exp = frec["expires_at"]
+                    if exp is not None and exp <= now:
+                        continue
+                    found[rk] = {
+                        "file_id": str(fid),
+                        "filename": str(dval.get("filename") or f"{rk}.pdf"),
+                        "mime": str(frec["mime_type"] or dval.get("mime") or "application/octet-stream"),
+                        "size_bytes": int(frec["size_bytes"] or dval.get("size_bytes") or 0),
+                        "source_event_title": str(r["title"] or "Предыдущие сборы"),
+                        "updated_at": r["updated_at"].strftime("%d.%m.%Y") if r["updated_at"] else "",
+                    }
+                    if len(found) == len(wanted):
+                        return found
+        return found
+
+    async def is_file_linked_to_camp(self, event_id: UUID, file_id: UUID, owner_gid: UUID | None = None) -> bool:
+        """Return True if file_id is referenced in any camp_applications.docs_json for event_id."""
+        fid_s = str(file_id)
+        async with self._pool.acquire() as conn:
+            if owner_gid is not None:
+                rows = await conn.fetch(
+                    "SELECT docs_json FROM core.camp_applications WHERE event_id = $1 AND gid = $2",
+                    event_id,
+                    owner_gid,
+                )
+            else:
+                rows = await conn.fetch(
+                    "SELECT docs_json FROM core.camp_applications WHERE event_id = $1",
+                    event_id,
+                )
+            for r in rows:
+                docs = json.loads(r["docs_json"]) if isinstance(r["docs_json"], str) else dict(r["docs_json"] or {})
+                for dval in docs.values():
+                    if isinstance(dval, dict) and str(dval.get("file_id") or "") == fid_s:
+                        return True
+        return False
 
     async def get_field_descriptions(self) -> dict[str, str]:
         """Return field_key -> description map from core.field_registry."""
@@ -7051,16 +7171,20 @@ class InMemoryCoreStore:
         return False
 
     async def set_user_global_role(self, user_id: UUID, role_code: str, action: str) -> list[str]:
-        """Add or remove a global role in memory."""
+        """Add or remove a global role in memory and demote legacy ADMIN/SUPPORT role column."""
         for u in self.users.values():
             if u["user_id"] == user_id:
                 roles = set(u.get("global_roles") or set())
                 if action == "remove":
                     roles.discard(role_code)
                     if u.get("role") == role_code:
-                        u["role"] = next(iter(sorted(roles)), "STUDENT")
+                        u["role"] = next(iter(sorted(roles)), "USER")
                 else:
                     roles.add(role_code)
+                if "SYSTEM_ADMIN" not in roles and u.get("role") == "ADMIN":
+                    u["role"] = "USER"
+                if "SUPPORT" not in roles and u.get("role") == "SUPPORT":
+                    u["role"] = "USER"
                 u["global_roles"] = roles
                 return sorted(roles)
         return []
@@ -7710,6 +7834,73 @@ class InMemoryCoreStore:
         """Fetch an in-memory file record by file_id."""
         rec = self.files.get(file_id)
         return dict(rec) if rec else None
+
+    async def find_reusable_student_docs(
+        self, gid: UUID, reusable_keys: list[str], exclude_event_id: UUID | None = None
+    ) -> dict[str, dict[str, Any]]:
+        """Find most recent valid previously uploaded files in memory for this student matching reusable_keys."""
+        wanted = {_normalize_reusable_doc_key(k) for k in reusable_keys if _normalize_reusable_doc_key(k)}
+        if not wanted:
+            return {}
+        now = datetime.now(timezone.utc)
+        found: dict[str, dict[str, Any]] = {}
+        apps = [
+            (eid, app)
+            for (eid, agid), app in self.camp_applications.items()
+            if agid == gid and (exclude_event_id is None or eid != exclude_event_id)
+        ]
+        apps.sort(key=lambda pair: pair[1].get("updated_at") or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+        for eid, app in apps:
+            docs = app.get("docs") or {}
+            if not docs:
+                continue
+            ev = self.events.get(eid, {})
+            cfg = ev.get("config_json") or {}
+            fcfg = _normalize_camp_form_config(cfg.get("form_schema"))
+            slot_to_rk = {d["key"]: d.get("reusable_key", "") for d in fcfg.get("documents", [])}
+            for slot_key, dval in docs.items():
+                if not isinstance(dval, dict) or not dval.get("file_id"):
+                    continue
+                rk = _normalize_reusable_doc_key(dval.get("reusable_key") or slot_to_rk.get(slot_key, ""))
+                if not rk and slot_key == "passport_scan":
+                    rk = "passport"
+                if not rk or rk not in wanted or rk in found:
+                    continue
+                try:
+                    fid = UUID(str(dval["file_id"]))
+                except ValueError:
+                    continue
+                frec = self.files.get(fid)
+                if not frec or frec.get("owner_gid") != gid:
+                    continue
+                exp = frec.get("expires_at")
+                if exp is not None and exp <= now:
+                    continue
+                upd = app.get("updated_at")
+                found[rk] = {
+                    "file_id": str(fid),
+                    "filename": str(dval.get("filename") or f"{rk}.pdf"),
+                    "mime": str(frec.get("mime_type") or dval.get("mime") or "application/octet-stream"),
+                    "size_bytes": int(frec.get("size_bytes") or dval.get("size_bytes") or 0),
+                    "source_event_title": str(ev.get("title") or "Предыдущие сборы"),
+                    "updated_at": upd.strftime("%d.%m.%Y") if hasattr(upd, "strftime") else "",
+                }
+                if len(found) == len(wanted):
+                    return found
+        return found
+
+    async def is_file_linked_to_camp(self, event_id: UUID, file_id: UUID, owner_gid: UUID | None = None) -> bool:
+        """Return True if file_id is referenced in any in-memory camp application for event_id."""
+        fid_s = str(file_id)
+        for (eid, agid), app in self.camp_applications.items():
+            if eid != event_id:
+                continue
+            if owner_gid is not None and agid != owner_gid:
+                continue
+            for dval in (app.get("docs") or {}).values():
+                if isinstance(dval, dict) and str(dval.get("file_id") or "") == fid_s:
+                    return True
+        return False
 
     async def get_field_descriptions(self) -> dict[str, str]:
         """Return field_key -> description map from in-memory field_registry."""

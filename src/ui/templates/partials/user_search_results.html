@@ -38,7 +38,9 @@
               <span class="badge b-core" style="display:inline-flex;align-items:center;gap:4px;">
                 {{ r }}
                 {% if not (r == 'SYSTEM_ADMIN' and (not is_sysadmin or u.user_id == human.user_id)) %}
-                  <form method="post" action="/admin/users/{{ u.user_id }}/role" style="display:inline;margin:0;">
+                  <form method="post" action="/admin/users/{{ u.user_id }}/role" style="display:inline;margin:0;"
+                        data-role="{{ r }}" data-login="{{ u.login }}"
+                        onsubmit="return confirm('Снять роль ' + this.dataset.role + ' у пользователя ' + this.dataset.login + '?');">
                     <input type="hidden" name="tab" value="{{ users_tab if users_tab is defined else '' }}">
                     <input type="hidden" name="role_code" value="{{ r }}">
                     <input type="hidden" name="action" value="remove">
@@ -75,7 +77,9 @@
                   <button type="submit" class="btn btn--sm">+ роль</button>
                 </form>
                 {% if u.global_roles %}
-                  <form method="post" action="/admin/users/{{ u.user_id }}/role" style="display:flex;gap:4px;margin:0;">
+                  <form method="post" action="/admin/users/{{ u.user_id }}/role" style="display:flex;gap:4px;margin:0;"
+                        data-login="{{ u.login }}"
+                        onsubmit="var s=this.querySelector('select[name=role_code]');var r=s?s.value:'';return r ? confirm('Снять роль ' + r + ' у пользователя ' + this.dataset.login + '?') : false;">
                     <input type="hidden" name="tab" value="{{ users_tab if users_tab is defined else '' }}">
                     <select name="role_code" style="padding:3px 6px;font-size:12px;flex:1;">
                       {% for r in u.global_roles %}

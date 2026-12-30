@@ -160,6 +160,8 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `update_event_info(self, event_id: UUID, info: dict[str, str]) -> dict[str, str] | None` — Persist participant memo fields inside core.events.config_json['info'].
   - `register_file_record(self, file_id: UUID, file_class: str, owner_gid: UUID, event_id: UUID, storage_key: str, mime_type: str, size_bytes: int, is_encrypted: bool, key_version: int | None, ttl_days: int | None) -> UUID` — Persist an already-stored FileVaultDriver object record in core.file_registry.
   - `get_file_record(self, file_id: UUID) -> dict[str, Any] | None` — Fetch metadata for an uploaded file from core.file_registry by file_id.
+  - `find_reusable_student_docs(self, gid: UUID, reusable_keys: list[str], exclude_event_id: UUID | None) -> dict[str, dict[str, Any]]` — Find most recent valid previously uploaded files for this student matching reusable_keys.
+  - `is_file_linked_to_camp(self, event_id: UUID, file_id: UUID, owner_gid: UUID | None) -> bool` — Return True if file_id is linked in a camp application's docs_json for event_id.
   - `get_field_descriptions(self) -> dict[str, str]` — Return mapping of field_key -> human-readable Russian description from core.field_registry.
   - `list_available_rating_metrics(self) -> list[dict[str, Any]]` — List conducted numeric rating/score metrics ordered by recency with human-readable labels.
   - `preview_camp_by_rating(self, session_id: UUID, event_id: UUID, metric_key: str, min_score: float, grade_filter: int | None, pii_cipher: Any) -> list[dict[str, Any]]` — Preview candidates meeting metric_key >= min_score (excluding already added) with stable pick_uid.
@@ -320,6 +322,8 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `update_event_info(self, event_id: UUID, info: dict[str, str]) -> dict[str, str] | None` — Update participant memo inside core.events.config_json['info'].
   - `register_file_record(self, file_id: UUID, file_class: str, owner_gid: UUID, event_id: UUID, storage_key: str, mime_type: str, size_bytes: int, is_encrypted: bool, key_version: int | None, ttl_days: int | None) -> UUID` — Persist a FileVaultDriver object record in core.file_registry.
   - `get_file_record(self, file_id: UUID) -> dict[str, Any] | None` — Fetch a file record from core.file_registry by file_id.
+  - `find_reusable_student_docs(self, gid: UUID, reusable_keys: list[str], exclude_event_id: UUID | None) -> dict[str, dict[str, Any]]` — Find most recent valid previously uploaded files for this student matching reusable_keys.
+  - `is_file_linked_to_camp(self, event_id: UUID, file_id: UUID, owner_gid: UUID | None) -> bool` — Return True if file_id is referenced in any camp_applications.docs_json for event_id.
   - `get_field_descriptions(self) -> dict[str, str]` — Return field_key -> description map from core.field_registry.
   - `list_available_rating_metrics(self) -> list[dict[str, Any]]` — List all selectable score columns: per-event works/probniks, camp plusniks (live counts), ratings, and standalone numeric facts.
   - `preview_camp_by_rating(self, session_id: UUID, event_id: UUID, metric_key: str, min_score: float, grade_filter: int | None, pii_cipher: Any) -> list[dict[str, Any]]` — Preview candidates meeting metric_key >= min_score (excluding existing camp members).
@@ -447,7 +451,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `search_users_admin(self, query: str, status_filter: str, limit: int, pii_cipher: Any | None, role_filter: str, school_filter: str, grade_filter: str, region_filter: str) -> list[dict[str, Any]]` — Search in-memory human accounts by login, FIO, status, role, school, grade, or region.
   - `get_subject_profile_fields(self, gid: UUID, pii_cipher: Any) -> dict[str, str]` — Return standard profile card fields for an in-memory subject.
   - `set_user_status(self, user_id: UUID, status_val: str) -> bool` — Update in-memory user status and drop active sessions if blocked/pending.
-  - `set_user_global_role(self, user_id: UUID, role_code: str, action: str) -> list[str]` — Add or remove a global role in memory.
+  - `set_user_global_role(self, user_id: UUID, role_code: str, action: str) -> list[str]` — Add or remove a global role in memory and demote legacy ADMIN/SUPPORT role column.
   - `delete_user_if_clean(self, user_id: UUID) -> tuple[bool, str]` — Delete in-memory user only if zero facts/files exist.
   - `introspect_session_for_module(self, session_id: UUID, module_id: str, event_id: UUID | None) -> dict[str, Any]` — Return blind roles/local_id for an active in-memory session.
   - `issue_sso_ticket(self, user_id: UUID, module_id: str, ttl_seconds: int) -> str` — Mint an in-memory 30-second single-use SSO ticket.
@@ -478,6 +482,8 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `update_event_info(self, event_id: UUID, info: dict[str, str]) -> dict[str, str] | None` — Update participant memo inside in-memory event config_json['info'].
   - `register_file_record(self, file_id: UUID, file_class: str, owner_gid: UUID, event_id: UUID, storage_key: str, mime_type: str, size_bytes: int, is_encrypted: bool, key_version: int | None, ttl_days: int | None) -> UUID` — Persist a FileVaultDriver object record in memory.
   - `get_file_record(self, file_id: UUID) -> dict[str, Any] | None` — Fetch an in-memory file record by file_id.
+  - `find_reusable_student_docs(self, gid: UUID, reusable_keys: list[str], exclude_event_id: UUID | None) -> dict[str, dict[str, Any]]` — Find most recent valid previously uploaded files in memory for this student matching reusable_keys.
+  - `is_file_linked_to_camp(self, event_id: UUID, file_id: UUID, owner_gid: UUID | None) -> bool` — Return True if file_id is referenced in any in-memory camp application for event_id.
   - `get_field_descriptions(self) -> dict[str, str]` — Return field_key -> description map from in-memory field_registry.
   - `list_available_rating_metrics(self) -> list[dict[str, Any]]` — List all selectable score columns in memory: per-event works/probniks, camp plusniks (live counts), ratings, and standalone facts.
   - `preview_camp_by_rating(self, session_id: UUID, event_id: UUID, metric_key: str, min_score: float, grade_filter: int | None, pii_cipher: Any) -> list[dict[str, Any]]` — Preview in-memory candidates meeting metric_key >= min_score.

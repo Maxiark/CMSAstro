@@ -400,8 +400,10 @@ def _build_plusnik_matrix(
 
 
 def _is_sysadmin(human: HumanPrincipal) -> bool:
-    """Return True if human has full SYSTEM_ADMIN (or legacy ADMIN) privileges."""
-    return "SYSTEM_ADMIN" in human.global_roles or human.role == "ADMIN"
+    """Return True if human has SYSTEM_ADMIN privileges (fallback to legacy ADMIN only when global_roles is empty)."""
+    if human.global_roles:
+        return "SYSTEM_ADMIN" in human.global_roles
+    return human.role == "ADMIN"
 
 
 def _is_admin(human: HumanPrincipal) -> bool:
@@ -410,8 +412,10 @@ def _is_admin(human: HumanPrincipal) -> bool:
 
 
 def _is_support(human: HumanPrincipal) -> bool:
-    """Return True if human has SUPPORT role."""
-    return "SUPPORT" in human.global_roles or human.role == "SUPPORT"
+    """Return True if human has SUPPORT role (fallback to legacy SUPPORT only when global_roles is empty)."""
+    if human.global_roles:
+        return "SUPPORT" in human.global_roles
+    return human.role == "SUPPORT"
 
 
 STAFF_MANAGE_ROLES: set[str] = {

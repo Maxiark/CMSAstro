@@ -24,7 +24,7 @@ from fastapi.templating import Jinja2Templates
 
 from src.core.crypto import hash_api_key, mask_secret_hint
 from src.drivers.notifier_worker import NotifierConfig, build_notifier_from_config
-from src.core.db import CoreStore, DEFAULT_CAMP_FORM_CONFIG, HumanPrincipal, PROFILE_LINKED_FIELDS, _normalize_camp_form_config
+from src.core.db import CoreStore, DEFAULT_CAMP_FORM_CONFIG, HumanPrincipal, PROFILE_LINKED_FIELDS, REUSABLE_DOC_KEYS, _normalize_camp_form_config, _normalize_reusable_doc_key
 from src.core.importer import (
     build_credentials_csv,
     build_rejected_csv,
@@ -725,6 +725,7 @@ def build_ui_router(
                     _site_s.get("default_camp_form") if isinstance(_site_s.get("default_camp_form"), dict) else None
                 ),
                 profile_linked_fields=PROFILE_LINKED_FIELDS,
+                reusable_doc_keys=REUSABLE_DOC_KEYS,
             ),
         )
 
@@ -931,6 +932,10 @@ def build_ui_router(
         options_raw: str = Form(default=""),
         required: str = Form(default=""),
         profile_key: str = Form(default=""),
+        storage_class: str = Form(default="pii_vault"),
+        ttl_days: int = Form(default=90),
+        require_original: str = Form(default=""),
+        reusable_key: str = Form(default=""),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
         """Manage global default camp questionnaire & required document slots (SYSTEM_ADMIN only)."""
@@ -945,22 +950,24 @@ def build_ui_router(
             cur = _normalize_camp_form_config(None)
             msg_txt = "Дефолтная анкета сброшена к стандартной"
         elif act == "add_question":
-            lbl = label.strip()
+            pk_clean = profile_key.strip()
+            pk_spec = next((f for f in PROFILE_LINKED_FIELDS if f["profile_key"] == pk_clean), None) if pk_clean else None
+            lbl = label.strip() or (pk_spec["label"] if pk_spec else "")
             if not lbl:
                 return _flash_redirect("/admin/settings?tab=camp_form", "Укажите название вопроса", param="error")
-            qk = _slugify_metric(key.strip() or lbl, default="q_field")
+            qk = _slugify_metric(key.strip() or (f"pf_{pk_spec['profile_key']}" if pk_spec else lbl), default="q_field")
             qs = [q for q in cur["questions"] if q.get("key") != qk]
             q_entry: dict[str, Any] = {
                 "key": qk,
                 "label": lbl,
-                "type": q_type if q_type in {"text", "select", "email", "phone", "date", "number"} else "text",
+                "type": "text" if pk_spec else (q_type if q_type in {"text", "select", "email", "phone", "date", "number"} else "text"),
                 "required": bool(required),
             }
             if q_entry["type"] == "select":
                 opts = [o.strip() for o in options_raw.split(",") if o.strip()]
                 q_entry["options"] = opts or ["Да", "Нет"]
-            if profile_key.strip() in PROFILE_LINKED_FIELDS:
-                q_entry["profile_key"] = profile_key.strip()
+            if pk_spec:
+                q_entry["profile_key"] = pk_spec["profile_key"]
             qs.append(q_entry)
             cur["questions"] = qs
             msg_txt = f"Вопрос «{lbl}» добавлен в дефолтную анкету"
@@ -972,8 +979,19 @@ def build_ui_router(
             if not lbl:
                 return _flash_redirect("/admin/settings?tab=camp_form", "Укажите название документа", param="error")
             dk = _slugify_metric(key.strip() or lbl, default="doc_slot")
+            sc = storage_class if storage_class in {"pii_vault", "event_ttl"} else "pii_vault"
+            ttl = max(1, min(3650, int(ttl_days or 90))) if sc == "event_ttl" else 0
+            rk = _normalize_reusable_doc_key(reusable_key)
             ds = [d for d in cur["documents"] if d.get("key") != dk]
-            ds.append({"key": dk, "label": lbl, "required": bool(required)})
+            ds.append({
+                "key": dk,
+                "label": lbl,
+                "required": bool(required),
+                "require_original": bool(require_original),
+                "storage_class": sc,
+                "ttl_days": ttl,
+                "reusable_key": rk,
+            })
             cur["documents"] = ds
             msg_txt = f"Документ «{lbl}» добавлен в дефолтный комплект"
         elif act == "delete_document":
@@ -1995,8 +2013,7 @@ def build_ui_router(
     def _can_view_full_dossier(human: HumanPrincipal) -> bool:
         return (
             "FULL_DOSSIER_ACCESS" in human.global_roles
-            or "SYSTEM_ADMIN" in human.global_roles
-            or human.role == "ADMIN"
+            or _is_sysadmin(human)
         )
 
     async def _can_view_brief_dossier(human: HumanPrincipal, gid: UUID) -> bool:

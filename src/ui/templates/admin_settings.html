@@ -165,6 +165,29 @@
           </tbody>
         </table>
 
+        {% if profile_linked_fields %}
+        <form method="post" action="/admin/settings/default-camp-form" style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:10px;padding:10px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;">
+          <input type="hidden" name="action" value="add_question">
+          <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;min-width:210px;flex:1;color:#1e40af;">
+            Поле из карточки ученика
+            <select name="profile_key" required onchange="var lbl=this.form.querySelector('input[name=label]');if(!lbl.value){lbl.value=this.options[this.selectedIndex].text;}">
+              <option value="">— Выберите поле карточки —</option>
+              {% for pf in profile_linked_fields %}
+                <option value="{{ pf.profile_key }}">{{ pf.label }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;min-width:190px;flex:1;">
+            Подпись в анкете (необязательно)
+            <input type="text" name="label" placeholder="Подставится автоматически">
+          </label>
+          <label style="display:flex;align-items:center;gap:5px;font-size:12px;font-weight:600;padding-bottom:8px;">
+            <input type="checkbox" name="required" value="1" checked> Обязательный
+          </label>
+          <button type="submit" class="btn btn--sm btn--primary">+ Добавить из карточки</button>
+        </form>
+        {% endif %}
+
         <form method="post" action="/admin/settings/default-camp-form" style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:10px;padding:10px;background:var(--soft);border-radius:8px;">
           <input type="hidden" name="action" value="add_question">
           <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;flex:1;min-width:180px;">
@@ -193,12 +216,25 @@
         </form>
 
         <h3 style="margin:18px 0 6px;font-size:14px;">Комплект документов ({{ default_camp_form.documents|length }})</h3>
+        <p class="muted" style="font-size:12px;margin:0 0 8px;">
+          Укажите <strong>Идентификатор переиспользования</strong> (например <code>passport</code>, <code>snils</code>, <code>oms</code>), чтобы ученик мог не загружать скан повторно, а просто подтвердить, что ранее загруженный документ не изменился.
+        </p>
         <table>
-          <thead><tr><th>Документ / Ключ</th><th>Обязательный</th><th style="width:90px;">Действия</th></tr></thead>
+          <thead><tr><th>Документ / Ключ</th><th>Хранение / Переиспользование</th><th>Обязательный</th><th style="width:90px;">Действия</th></tr></thead>
           <tbody>
             {% for d in default_camp_form.documents %}
               <tr>
                 <td><strong>{{ d.label }}</strong> <code style="font-size:11px;margin-left:4px;">{{ d.key }}</code></td>
+                <td>
+                  {% if d.storage_class == 'event_ttl' %}
+                    <span class="badge b-warn" style="font-size:10.5px;">TTL {{ d.ttl_days }} дн.</span>
+                  {% else %}
+                    <span class="badge b-ok" style="font-size:10.5px;">Сейф ПДн</span>
+                  {% endif %}
+                  {% if d.reusable_key %}
+                    <span class="badge b-core" style="font-size:10.5px;margin-left:4px;" title="Ученик сможет подтвердить ранее загруженный файл">ID: {{ d.reusable_key }}</span>
+                  {% endif %}
+                </td>
                 <td>{% if d.required %}<span class="badge b-ok">Да</span>{% else %}<span class="badge b-muted">Нет</span>{% endif %}</td>
                 <td>
                   <form method="post" action="/admin/settings/default-camp-form" style="margin:0;">
@@ -209,16 +245,32 @@
                 </td>
               </tr>
             {% else %}
-              <tr><td colspan="3" class="muted">Документов нет.</td></tr>
+              <tr><td colspan="4" class="muted">Документов нет.</td></tr>
             {% endfor %}
           </tbody>
         </table>
 
+        <datalist id="default-reusable-doc-keys">
+          {% for rk in reusable_doc_keys or [] %}
+            <option value="{{ rk.key }}">{{ rk.label }}</option>
+          {% endfor %}
+        </datalist>
         <form method="post" action="/admin/settings/default-camp-form" style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:10px;padding:10px;background:var(--soft);border-radius:8px;">
           <input type="hidden" name="action" value="add_document">
-          <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;flex:1;min-width:220px;">
+          <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;flex:1;min-width:200px;">
             Название документа
-            <input type="text" name="label" placeholder="Например: Справка 079/у" required>
+            <input type="text" name="label" placeholder="Например: Скан паспорта или Справка 079/у" required>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;width:190px;">
+            ID переиспользования (необяз.)
+            <input type="text" name="reusable_key" list="default-reusable-doc-keys" placeholder="passport, snils, oms...">
+          </label>
+          <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;width:155px;">
+            Хранение
+            <select name="storage_class">
+              <option value="pii_vault">Сейф ПДн</option>
+              <option value="event_ttl">Временное (TTL)</option>
+            </select>
           </label>
           <label style="display:flex;align-items:center;gap:5px;font-size:12px;font-weight:600;padding-bottom:8px;">
             <input type="checkbox" name="required" value="1" checked> Обязательный

@@ -17,7 +17,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from src.core.db import HumanPrincipal, PROFILE_LINKED_FIELDS, _parse_plusnik_mark_value, _sheet_problem_max, compute_camp_social_scores
+from src.core.db import HumanPrincipal, PROFILE_LINKED_FIELDS, REUSABLE_DOC_KEYS, _normalize_reusable_doc_key, _parse_plusnik_mark_value, _sheet_problem_max, compute_camp_social_scores
 from src.core.importer import build_rejected_csv, match_rows_to_subjects, parse_tabular_bytes
 from src.drivers.file_vault import FileExpiredError
 from src.ui.shared import (
@@ -476,6 +476,7 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
                 plusnik_matrix=plusnik_matrix,
                 plusnik_needs_groups=plusnik_needs_groups,
                 profile_linked_fields=PROFILE_LINKED_FIELDS,
+                reusable_doc_keys=REUSABLE_DOC_KEYS,
                 hc=hc_report,
                 camp_sheet=camp_sheet,
                 available_grades=available_grades,
@@ -1464,6 +1465,7 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
                     "event": ev or {"event_id": event_id},
                     "form_config": form_config,
                     "profile_linked_fields": PROFILE_LINKED_FIELDS,
+                    "reusable_doc_keys": REUSABLE_DOC_KEYS,
                     "camp_surveys": camp_surveys,
                     "group_names": group_names,
                     "name_by_local_id": name_by_local_id,
@@ -1615,9 +1617,10 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         ttl_days: int = Form(default=90),
         required: str = Form(default=""),
         require_original: str = Form(default=""),
+        reusable_key: str = Form(default=""),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> Response:
-        """Add a required/optional document upload slot with storage class (pii_vault or event_ttl)."""
+        """Add a required/optional document upload slot with storage class and optional reusable_key."""
         if not await _can_manage_event(human, event_id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
         clean_label = label.strip()
@@ -1625,6 +1628,7 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
             return await _form_builder_response(request, event_id, "Укажите название документа")
         sc = storage_class if storage_class in {"pii_vault", "event_ttl"} else "pii_vault"
         ttl = max(1, min(3650, int(ttl_days or 90))) if sc == "event_ttl" else 0
+        rk = _normalize_reusable_doc_key(reusable_key)
         cfg = await store.get_camp_form_config(event_id)
         existing_keys = {d["key"] for d in cfg["documents"]}
         base_key = _slugify_key(clean_label, "doc")
@@ -1634,7 +1638,15 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
             key = f"{base_key}_{idx}"
             idx += 1
         cfg["documents"].append(
-            {"key": key, "label": clean_label, "required": bool(required), "require_original": bool(require_original), "storage_class": sc, "ttl_days": ttl}
+            {
+                "key": key,
+                "label": clean_label,
+                "required": bool(required),
+                "require_original": bool(require_original),
+                "storage_class": sc,
+                "ttl_days": ttl,
+                "reusable_key": rk,
+            }
         )
         await store.update_camp_form_config(event_id, cfg)
         log_port.emit(
@@ -1656,9 +1668,10 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         ttl_days: int = Form(default=90),
         required: str = Form(default=""),
         require_original: str = Form(default=""),
+        reusable_key: str = Form(default=""),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> Response:
-        """Update an existing document slot including its storage class and TTL (HTMX-capable)."""
+        """Update an existing document slot including storage class, TTL, and reusable_key (HTMX-capable)."""
         if not await _can_manage_event(human, event_id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
         clean_label = label.strip()
@@ -1666,6 +1679,7 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
             return await _form_builder_response(request, event_id, "Название документа не может быть пустым")
         sc = storage_class if storage_class in {"pii_vault", "event_ttl"} else "pii_vault"
         ttl = max(1, min(3650, int(ttl_days or 90))) if sc == "event_ttl" else 0
+        rk = _normalize_reusable_doc_key(reusable_key)
         cfg = await store.get_camp_form_config(event_id)
         for d in cfg["documents"]:
             if d["key"] == doc_key:
@@ -1674,6 +1688,7 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
                 d["require_original"] = bool(require_original)
                 d["storage_class"] = sc
                 d["ttl_days"] = ttl
+                d["reusable_key"] = rk
                 break
         await store.update_camp_form_config(event_id, cfg)
         log_port.emit(
@@ -2595,6 +2610,16 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
                     my_schedule_days.append(day_block)
 
         profile_fields = await store.get_subject_profile_fields(human.subject_gid, pii_cipher=pii_cipher)
+        rkeys = [
+            str(d.get("reusable_key") or "").strip()
+            for d in (app_data.get("form_config") or {}).get("documents", [])
+            if str(d.get("reusable_key") or "").strip()
+        ]
+        reusable_docs = (
+            await store.find_reusable_student_docs(human.subject_gid, rkeys, exclude_event_id=event_id)
+            if rkeys
+            else {}
+        )
         return _render(
             "me_camp.html",
             await _ctx(
@@ -2603,6 +2628,7 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
                 active_nav="me",
                 app=app_data,
                 profile_fields=profile_fields,
+                reusable_docs=reusable_docs,
                 announcements=announcements,
                 my_sheet_items=my_sheet_items,
                 my_schedule=my_schedule,
@@ -2625,7 +2651,10 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         """Decrypt and stream a student's Class 1 scan from FileVaultDriver for authorized camp staff."""
         await _require_camp_perm(human, event_id, "docs_scans", mode="view")
         rec = await store.get_file_record(file_id)
-        if rec is None or rec.get("event_id") != event_id:
+        linked_ok = False
+        if rec is not None and rec.get("event_id") != event_id:
+            linked_ok = await store.is_file_linked_to_camp(event_id, file_id, owner_gid=rec.get("owner_gid"))
+        if rec is None or (rec.get("event_id") != event_id and not linked_ok):
             log_port.emit(f"user:{human.user_id}", "camp.file_view", str(file_id), "DENY", {"reason": "not_found_or_wrong_event"})
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found for this event")
         try:
@@ -2753,13 +2782,69 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         }
         docs: dict[str, Any] = dict(existing.get("docs") or {})
         uploaded_count = 0
+        reused_count = 0
         if action != "decline":
+            req_rkeys = [
+                str(d.get("reusable_key") or "").strip()
+                for d in form_cfg.get("documents", [])
+                if str(d.get("reusable_key") or "").strip()
+            ]
+            reusable_map = (
+                await store.find_reusable_student_docs(human.subject_gid, req_rkeys, exclude_event_id=event_id)
+                if req_rkeys
+                else {}
+            )
             for dspec in form_cfg.get("documents", []):
                 slot_key = dspec["key"]
+                rkey = str(dspec.get("reusable_key") or "").strip()
                 upload = form.get(f"file_{slot_key}")
                 if (upload is None or not hasattr(upload, "read")) and slot_key in legacy_file_aliases:
                     upload = form.get(legacy_file_aliases[slot_key])
-                if upload is None or not hasattr(upload, "read") or not (getattr(upload, "filename", "") or "").strip():
+                has_new_file = (
+                    upload is not None
+                    and hasattr(upload, "read")
+                    and bool((getattr(upload, "filename", "") or "").strip())
+                )
+                if not has_new_file:
+                    reuse_raw = str(form.get(f"reuse_doc_{slot_key}", "") or "").strip()
+                    if reuse_raw and rkey:
+                        try:
+                            reuse_fid = UUID(reuse_raw)
+                        except ValueError:
+                            raise HTTPException(
+                                status_code=status.HTTP_400_BAD_REQUEST,
+                                detail="Некорректный идентификатор ранее загруженного файла.",
+                            ) from None
+                        frec = await store.get_file_record(reuse_fid)
+                        if frec is None or frec.get("owner_gid") != human.subject_gid:
+                            log_port.emit(
+                                f"user:{human.user_id}",
+                                "camp.doc_reuse",
+                                str(reuse_fid),
+                                "DENY",
+                                {"reason": "ownership_mismatch", "event_id": str(event_id)},
+                            )
+                            raise HTTPException(
+                                status_code=status.HTTP_403_FORBIDDEN,
+                                detail="Нельзя использовать чужой или несуществующий файл.",
+                            )
+                        exp = frec.get("expires_at")
+                        if exp is not None and exp <= datetime.now(timezone.utc):
+                            return _flash_redirect(
+                                f"/me/camps/{event_id}",
+                                f"Срок хранения ранее загруженного файла для «{dspec.get('label', slot_key)}» истёк — загрузите свежий скан.",
+                                param="err",
+                            )
+                        prev_meta = reusable_map.get(rkey) or {}
+                        docs[slot_key] = {
+                            "file_id": str(reuse_fid),
+                            "filename": str(prev_meta.get("filename") or f"{rkey}{MIME_TO_EXT.get(str(frec.get('mime_type') or ''), '')}"),
+                            "mime": str(frec.get("mime_type") or prev_meta.get("mime") or "application/octet-stream"),
+                            "size_bytes": int(frec.get("size_bytes") or prev_meta.get("size_bytes") or 0),
+                            "reusable_key": rkey,
+                            "reused": True,
+                        }
+                        reused_count += 1
                     continue
                 orig_name = Path(str(upload.filename)).name
                 ext = Path(orig_name).suffix.lower()
@@ -2812,6 +2897,7 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
                     "filename": orig_name,
                     "mime": mime,
                     "size_bytes": len(content),
+                    "reusable_key": rkey,
                 }
                 uploaded_count += 1
 
