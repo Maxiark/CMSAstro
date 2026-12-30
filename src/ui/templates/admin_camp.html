@@ -56,7 +56,9 @@
 {% if camp_perms.get('forms', 'edit') != 'none' %}
   {% set _ = sec_mgmt.append({'label': 'Анкеты и опросы', 'href': '/admin/camps/' ~ event.event_id ~ '?tab=form', 'active': active_tab == 'form'}) %}
 {% endif %}
-{% set _ = sec_mgmt.append({'label': 'Настройки и доступы', 'href': '/admin/camps/' ~ event.event_id ~ '?tab=settings', 'active': active_tab == 'settings'}) %}
+{% if is_curator_or_admin %}
+  {% set _ = sec_mgmt.append({'label': 'Настройки и доступы', 'href': '/admin/camps/' ~ event.event_id ~ '?tab=settings', 'active': active_tab == 'settings'}) %}
+{% endif %}
 
 {% set sidebar_sections = [] %}
 {% if sec_study %}{% set _ = sidebar_sections.append({'title': 'Учебный процесс', 'items': sec_study}) %}{% endif %}
@@ -73,17 +75,20 @@
         <div>
           <h1 style="margin:0;font-size:21px;">{{ event.title }}</h1>
           <div class="camp-kpi-strip" style="margin-top:4px;">
-            <span>Сезон: <b>{{ event.season }}</b></span>
+            {% if event.season %}<span>Сезон: <b>{{ event.season }}</b> ·</span>{% endif %}
             {% if event_info.start_date or event_info.end_date %}
-              <span>· Даты: <b>{{ event_info.start_date or '—' }} — {{ event_info.end_date or '—' }}</b></span>
+              <span>Даты: <b>{{ event_info.start_date or '—' }} — {{ event_info.end_date or '—' }}</b> ·</span>
             {% endif %}
             {% if event_info.location %}
-              <span>· База: <b>{{ event_info.location }}</b></span>
+              <span>База: <b>{{ event_info.location }}</b> ·</span>
             {% endif %}
-            <span>· Участников: <b>{{ apps|length }}</b></span>
+            <span>Участников: <b>{{ apps|length }}</b></span>
             <span>· Подтверждено: <b>{{ counts.CONFIRMED + counts.CHECKED_IN }}</b></span>
             <span>· На базе: <b>{{ headcount_now.total }}</b></span>
-            {% if staff %}<span>· Штаб: {% for st in staff %}{{ st.login }}{% if not loop.last %}, {% endif %}{% endfor %}</span>{% endif %}
+            {% if staff %}
+              {% set unique_staff = staff | map(attribute='login') | unique | list %}
+              <span>· Штаб: {{ unique_staff | join(', ') }}</span>
+            {% endif %}
           </div>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">

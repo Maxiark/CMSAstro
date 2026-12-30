@@ -4,6 +4,9 @@
 {% if msg %}
   <div class="alert-ok">{{ msg }}</div>
 {% endif %}
+{% if warn %}
+  <div style="padding:12px 16px;border-radius:10px;background:#fef3c7;border:1px solid #f59e0b;color:#92400e;margin-bottom:14px;font-size:13.5px;">{{ warn }}</div>
+{% endif %}
 {% if err %}
   <div class="alert-err">{{ err }}</div>
 {% endif %}
@@ -18,7 +21,18 @@
     <span class="badge {% if app.status in ['CONFIRMED', 'CHECKED_IN'] %}b-ok{% elif app.status in ['DOCS_REJECTED', 'DECLINED', 'DEPARTED'] %}b-red{% elif app.status in ['DOCS_UPLOADED', 'INVITED', 'REMINDED'] %}b-warn{% else %}b-core{% endif %}">
       {{ camp_status_labels.get(app.status, app.status) }}
     </span>
+    {% set scr = (app.questionnaire or {}).get('_status_change_request') %}
+    {% if scr %}
+      <span class="badge b-warn" style="margin-left:6px;">Отправлена заявка на изменение статуса участия</span>
+    {% endif %}
   </p>
+  {% if scr %}
+    <div style="margin-top:10px;padding:10px 12px;border-radius:8px;background:#fef3c7;border:1px solid #f59e0b;font-size:13px;color:#92400e;">
+      <strong>Заявка на изменение статуса участия на рассмотрении:</strong>
+      {% if scr.requested_action == 'decline' %}запрос на отмену участия{% else %}просьба восстановить заявку на участие{% endif %}.
+      {% if scr.reason %}<div style="margin-top:4px;">Ваш комментарий: «{{ scr.reason }}»</div>{% endif %}
+    </div>
+  {% endif %}
   {% if app.moderator_comment %}
     <div class="alert-err" style="margin-top:12px;">
       <strong>Замечание куратора:</strong> {{ app.moderator_comment }}
@@ -168,6 +182,11 @@
         {% if info.notes %}<div><strong>Дополнительная информация:</strong> {{ info.notes }}</div>{% endif %}
       </div>
     </div>
+  {% elif app.status == 'DECLINED' %}
+    <div class="card" style="border-color:#fecaca;background:#fef2f2;">
+      <h2 style="margin:0 0 6px;color:#991b1b;">Вы отказались от участия</h2>
+      <p style="margin:0;font-size:13.5px;color:#7f1d1d;">Ваше участие в сборах «{{ app.title }}» отменено. Если обстоятельства изменились, вы можете отправить отдельную заявку на восстановление участия ниже.</p>
+    </div>
   {% elif info.dates or info.location %}
     <div class="card">
       <h2>Информация о сборах</h2>
@@ -183,15 +202,40 @@
 {% endif %}
 
 {% set fcfg = app.form_config or {'questions': [], 'documents': []} %}
+{% set scr = (app.questionnaire or {}).get('_status_change_request') %}
+{% set is_frozen_confirmed = app.status in ['CONFIRMED', 'CHECKED_IN', 'DEPARTED'] %}
+{% set is_declined = app.status == 'DECLINED' %}
+
+{% if is_declined %}
+  <div class="card">
+    <h2 style="margin-top:0;">Восстановление участия</h2>
+    {% if scr %}
+      <p class="muted" style="font-size:13.5px;margin:0;">Ваша заявка на восстановление участия уже отправлена организаторам и находится на рассмотрении.</p>
+    {% else %}
+      <p class="muted" style="font-size:13.5px;margin:0 0 12px;">Если вы хотите вернуться в список участников, отправьте официальную заявку на изменение статуса участия с указанием причины.</p>
+      <form method="post" action="/me/camps/{{ app.event_id }}/submit" style="display:flex;flex-direction:column;gap:10px;max-width:600px;">
+        <input type="hidden" name="action" value="request_status_change">
+        <input type="hidden" name="requested_action" value="restore">
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+          <span>Причина / комментарий для организаторов <span style="color:var(--red);">*</span></span>
+          <textarea name="status_change_reason" rows="3" required minlength="5" placeholder="Опишите, почему вы хотите восстановить заявку..."></textarea>
+        </label>
+        <div>
+          <button type="submit" class="btn btn--primary">Отправить заявку на восстановление участия</button>
+        </div>
+      </form>
+    {% endif %}
+  </div>
+{% else %}
 {% set form_is_collapsed = (app.status in ['DOCS_UPLOADED', 'CONFIRMED', 'CHECKED_IN', 'DEPARTED']) and not err %}
 <div class="card">
-  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:{% if form_is_collapsed %}0{% else %}12px{% endif %};">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:{% if form_is_collapsed %}10px{% else %}12px{% endif %};">
     <div>
       <h2 style="margin:0;">Регистрационная анкета и документы</h2>
       {% if form_is_collapsed %}
         <p class="muted" style="font-size:12.5px;margin:4px 0 0;">
-          {% if app.status in ['CONFIRMED', 'CHECKED_IN', 'DEPARTED'] %}
-            Анкета и документы проверены и одобрены. При необходимости вы можете внести изменения.
+          {% if is_frozen_confirmed %}
+            Анкета и документы проверены и одобрены. Участие зафиксировано организаторами.
           {% else %}
             Анкета и документы отправлены на проверку организаторам.
           {% endif %}
@@ -206,9 +250,22 @@
     {% endif %}
   </div>
 
+  {% if form_is_collapsed and fcfg.questions %}
+    <div style="padding:10px 12px;background:#f8fafc;border:1px solid var(--border);border-radius:8px;font-size:13px;display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px;margin-bottom:10px;">
+      {% for q in fcfg.questions %}
+        {% set ans = (app.questionnaire or {}).get(q.key, '') %}
+        <div><span class="muted">{{ q.label }}:</span> <strong>{{ ans or '—' }}</strong></div>
+      {% endfor %}
+      {% if (app.questionnaire or {}).get('_incomplete_docs_comment') %}
+        <div style="grid-column:1 / -1;color:#92400e;"><strong>Комментарий к документам:</strong> {{ app.questionnaire.get('_incomplete_docs_comment') }}</div>
+      {% endif %}
+    </div>
+  {% endif %}
+
   <div id="me-camp-form-wrap" style="{% if form_is_collapsed %}display:none;margin-top:14px;padding-top:14px;border-top:1px solid var(--border);{% endif %}">
-  <form method="post" action="/me/camps/{{ app.event_id }}/submit" enctype="multipart/form-data" style="display:flex;flex-direction:column;gap:12px;max-width:700px;">
+  <form id="me-camp-submit-form" method="post" action="/me/camps/{{ app.event_id }}/submit" enctype="multipart/form-data" style="display:flex;flex-direction:column;gap:12px;max-width:700px;">
     <input type="hidden" name="action" value="submit">
+    <input type="hidden" name="incomplete_docs_comment" id="incomplete-docs-comment-hidden" value="">
 
     {% if fcfg.questions %}
       <div class="grid-2">
@@ -229,7 +286,7 @@
                 {% if card_val %}
                   <button type="button" class="btn btn--sm btn-outline" title="Изменить (обновит личную карточку)"
                           onclick="var el=document.getElementById('pf-inp-{{ q.key }}');el.readOnly=false;el.style.background='#fff';el.style.color='var(--ink)';el.focus();this.style.display='none';"
-                          style="padding:5px 9px;font-size:13px;">✎</button>
+                          style="padding:5px 9px;font-size:12px;">✎</button>
                 {% endif %}
               </div>
             {% elif q.type == 'select' and q.options %}
@@ -271,7 +328,11 @@
                   <span class="badge b-ok" style="margin-left:4px;">Загружен ✓</span>
                 {% endif %}
               </span>
-              <input type="file" name="file_{{ dspec.key }}" accept=".pdf,.jpg,.jpeg,.png" style="font-size:12.5px;">
+              <input type="file" name="file_{{ dspec.key }}" accept=".pdf,.jpg,.jpeg,.png"
+                     data-req-doc="{% if dspec.required %}1{% else %}0{% endif %}"
+                     data-has-doc="{% if d %}1{% else %}0{% endif %}"
+                     data-doc-label="{{ dspec.label }}"
+                     style="font-size:12.5px;">
               {% if d is mapping and d.filename %}
                 <span style="font-size:11.5px;color:var(--muted);font-weight:400;">Файл: {{ d.filename }}</span>
               {% endif %}
@@ -285,11 +346,106 @@
       <button type="submit" class="btn btn--primary">Отправить анкету и документы на проверку</button>
     </div>
   </form>
+  </div>
 
-  <form method="post" action="/me/camps/{{ app.event_id }}/submit" style="margin-top:14px;">
-    <input type="hidden" name="action" value="decline">
-    <button type="submit" class="btn btn--sm btn--danger">Отказаться от участия в сборах</button>
-  </form>
+  {% if not is_frozen_confirmed %}
+    <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
+      <button type="button" class="btn btn--sm btn--danger" onclick="document.getElementById('confirm-decline-modal').style.display='flex';">
+        Отказаться от участия в сборах
+      </button>
+    </div>
+  {% else %}
+    <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
+      {% if scr %}
+        <p class="muted" style="font-size:12.5px;margin:0;">Заявка на изменение статуса участия уже отправлена и ожидает решения организаторов.</p>
+      {% else %}
+        <details>
+          <summary style="cursor:pointer;font-size:13px;font-weight:600;color:#991b1b;">Изменились обстоятельства? Отправить заявку на изменение статуса участия</summary>
+          <p class="muted" style="font-size:12.5px;margin:6px 0 10px;">
+            Ваше участие уже подтверждено и зафиксировано. Простая отмена недоступна — отправьте явную заявку организаторам с указанием причины.
+          </p>
+          <form method="post" action="/me/camps/{{ app.event_id }}/submit" style="display:flex;flex-direction:column;gap:8px;max-width:560px;">
+            <input type="hidden" name="action" value="request_status_change">
+            <input type="hidden" name="requested_action" value="decline">
+            <textarea name="status_change_reason" rows="2" required minlength="5" placeholder="Укажите причину отказа / изменения статуса участия..."></textarea>
+            <div><button type="submit" class="btn btn--sm btn--danger">Отправить заявку на изменение статуса</button></div>
+          </form>
+        </details>
+      {% endif %}
+    </div>
+  {% endif %}
+</div>
+
+<!-- Modal: Explicit Decline Confirmation -->
+<div id="confirm-decline-modal" style="display:none;position:fixed;inset:0;z-index:1000;background:rgba(15,23,42,.55);align-items:center;justify-content:center;padding:16px;">
+  <div style="background:#fff;border-radius:14px;max-width:460px;width:100%;padding:22px 24px;box-shadow:0 20px 50px rgba(15,23,42,.25);">
+    <h3 style="margin:0 0 8px;color:#991b1b;">Подтвердите отказ от участия</h3>
+    <p style="margin:0 0 16px;font-size:13.5px;line-height:1.5;color:#334155;">
+      Вы действительно хотите отказаться от участия в сборах <strong>«{{ app.title }}»</strong>? Ваше место может быть передано другому участнику. Вернуть заявку позже можно будет только через отдельное обращение к организаторам.
+    </p>
+    <div style="display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;">
+      <button type="button" class="btn btn-outline" onclick="document.getElementById('confirm-decline-modal').style.display='none';">Отмена</button>
+      <form method="post" action="/me/camps/{{ app.event_id }}/submit" style="margin:0;">
+        <input type="hidden" name="action" value="decline">
+        <input type="hidden" name="confirm_decline" value="1">
+        <button type="submit" class="btn btn--danger">Да, отказаться от участия</button>
+      </form>
+    </div>
   </div>
 </div>
+
+<!-- Modal: Incomplete Documents Warning with Optional Reviewer Comment -->
+<div id="incomplete-docs-modal" style="display:none;position:fixed;inset:0;z-index:1000;background:rgba(15,23,42,.55);align-items:center;justify-content:center;padding:16px;">
+  <div style="background:#fff;border-radius:14px;max-width:500px;width:100%;padding:22px 24px;box-shadow:0 20px 50px rgba(15,23,42,.25);">
+    <h3 style="margin:0 0 8px;color:#92400e;">Комплект документов заполнен не полностью</h3>
+    <p style="margin:0 0 10px;font-size:13.5px;line-height:1.5;color:#334155;">
+      Не загружены обязательные документы: <strong id="incomplete-docs-list"></strong>.
+      Отправка неполного комплекта может повлечь отказ, если не дозагрузить файлы в ближайшее время.
+    </p>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;margin-bottom:14px;">
+      <span>Комментарий для проверяющего (необязательно):</span>
+      <textarea id="incomplete-docs-comment-input" rows="2" placeholder="Например: справку 079/у получу в поликлинике в четверг и сразу догружу"></textarea>
+    </label>
+    <div style="display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;">
+      <button type="button" class="btn btn-outline" onclick="document.getElementById('incomplete-docs-modal').style.display='none';">Вернуться и загрузить</button>
+      <button type="button" class="btn btn--primary" id="incomplete-docs-confirm-btn">Отправить как есть</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function() {
+  var form = document.getElementById('me-camp-submit-form');
+  if (!form) return;
+  var bypass = false;
+  form.addEventListener('submit', function(e) {
+    if (bypass) return;
+    var inputs = form.querySelectorAll('input[type="file"][data-req-doc="1"]');
+    var missing = [];
+    inputs.forEach(function(inp) {
+      var hasExisting = inp.getAttribute('data-has-doc') === '1';
+      var hasSelected = inp.files && inp.files.length > 0;
+      if (!hasExisting && !hasSelected) {
+        missing.push(inp.getAttribute('data-doc-label') || inp.name);
+      }
+    });
+    if (missing.length > 0) {
+      e.preventDefault();
+      document.getElementById('incomplete-docs-list').textContent = missing.join(', ');
+      document.getElementById('incomplete-docs-modal').style.display = 'flex';
+    }
+  });
+  var confirmBtn = document.getElementById('incomplete-docs-confirm-btn');
+  if (confirmBtn) {
+    confirmBtn.addEventListener('click', function() {
+      var c = (document.getElementById('incomplete-docs-comment-input').value || '').trim();
+      document.getElementById('incomplete-docs-comment-hidden').value = c;
+      document.getElementById('incomplete-docs-modal').style.display = 'none';
+      bypass = true;
+      form.submit();
+    });
+  }
+})();
+</script>
+{% endif %}
 {% endblock %}

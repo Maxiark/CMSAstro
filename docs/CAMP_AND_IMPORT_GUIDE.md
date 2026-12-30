@@ -125,3 +125,15 @@
 - KPI в реальном времени: дети на базе (`CHECKED_IN`), преподаватели/штаб на базе (`on_site`), итого на базе + сводка особенностей питания и аллергий.
 - Прогноз питания по дням (завтрак / обед / ужин) для детей и преподавателей с учётом дат и времени заезда/отъезда (*утром* / *днём* / *вечером*).
 - Печать и выгрузка для столовой (`GET /admin/camps/{event_id}/headcount/export.csv`).
+
+
+## Wave 23 — Безопасность, конкурентность и цикл статусов участия
+
+- **Атомарность `config_json` (`SELECT ... FOR UPDATE`):** все ~30 методов обновления `core.events.config_json` в `PostgresCoreStore` (`set_work_task_score`, `set_camp_plusnik_mark`, `toggle_camp_presence_day`, `toggle_camp_doc_original` и др.) обёрнуты в транзакцию с блокировкой строки — исключена потеря оценок при быстром пакетном вводе через HTMX.
+- **Гранулярный RBAC сборов:** в `STAFF_MANAGE_ROLES` добавлены `TEACHER`, `JURY` и `COUNSELOR`; на бэкенде модуля `camp` введён `_require_camp_perm` для проверки прав по разделам (включая сканы `/files/{file_id}`, модерацию, плюсник, расселение и явку).
+- **Усиление безопасности:** серверный отзыв сессии в `POST /logout` (`core.sessions.revoked_at`), CSRF-проверка `Origin`/`Referer`, rate limiting на `/login` и `/register` (`RATE_LIMIT_ENABLED`, `RATE_LIMIT_MAX_ATTEMPTS`), проверка magic bytes для PDF/JPG/PNG, лимит 10 МБ на импорт расселения, `Content-Security-Policy: sandbox` на `/files/{file_id}`, заголовки `CSP` и `HSTS` в `Caddyfile`, HTML-страницы ошибок 403/404.
+- **Жизненный цикл заявки ученика:**
+  - Явное модальное подтверждение перед отказом от участия (доступно до одобрения `CONFIRMED`, в том числе в статусе `DOCS_UPLOADED`).
+  - Модальное предупреждение при отправке неполного комплекта документов с полем комментария для проверяющего (`_incomplete_docs_comment`).
+  - После `CONFIRMED` участник «заморожен» (тихая отмена запрещена); для отмены после подтверждения или восстановления после `DECLINED` используется отдельная **«Заявка на изменение статуса участия»** (`POST /me/camps/{event_id}/submit` с `action=request_status_change` и `POST /admin/camps/{event_id}/status-change/resolve`).
+- **CI/CD (`.github/workflows/deploy.yml`):** `push` в `dev` запускает CI и деплоит тестовый стенд (`deploy-dev`), `pull_request` в `main` прогоняет CI, `push` в `main` (слияние PR) деплоит прод (`deploy-prod`).

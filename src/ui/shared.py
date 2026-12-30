@@ -55,7 +55,7 @@ CAMP_DOC_SLOTS: list[tuple[str, str, str]] = [
     ("parent_consent", "file_consent", "Согласие родителя на участие и ПДн"),
 ]
 
-EVENT_STAFF_ROLES: tuple[str, ...] = ("EVENT_ORGANIZER", "CAMP_CURATOR", "TEAM_LEADER", "JURY_CHAIR", "JURY_MEMBER", "PROCTOR", "GRADER")
+EVENT_STAFF_ROLES: tuple[str, ...] = ("EVENT_ORGANIZER", "CAMP_CURATOR", "TEAM_LEADER", "COUNSELOR", "TEACHER", "JURY", "JURY_CHAIR", "JURY_MEMBER", "PROCTOR", "GRADER")
 
 
 def _build_default_file_vault() -> FileVaultDriver:
@@ -374,6 +374,9 @@ STAFF_MANAGE_ROLES: set[str] = {
     "EVENT_ORGANIZER",
     "CAMP_CURATOR",
     "TEAM_LEADER",
+    "COUNSELOR",
+    "TEACHER",
+    "JURY",
     "LEADER_MODERATOR",
     "JURY_CHAIR",
     "JURY_MEMBER",
@@ -385,9 +388,14 @@ ROLE_LABELS: dict[str, str] = {
     "APPLICANT": "Ученик",
     "STUDENT": "Ученик",
     "PARENT": "Родитель",
-    "TEAM_LEADER": "Руководитель / Тренер",
+    "TEAM_LEADER": "Вожатый / Руководитель",
+    "COUNSELOR": "Вожатый",
+    "TEACHER": "Педагог",
     "CAMP_CURATOR": "Куратор сборов",
     "JURY": "Член жюри",
+    "JURY_MEMBER": "Член жюри",
+    "GRADER": "Проверяющий",
+    "PROCTOR": "Наблюдатель",
     "JURY_CHAIR": "Председатель жюри",
     "EVENT_ORGANIZER": "Организатор",
     "LEADER_MODERATOR": "Модератор",
@@ -454,9 +462,14 @@ def _human_role_label(human: HumanPrincipal | None) -> str:
     return ROLE_LABELS.get(human.role, human.role)
 
 
-def _flash_redirect(path: str, msg: str) -> RedirectResponse:
-    """Return 303 redirect with URL-encoded flash message query parameter."""
-    return RedirectResponse(f"{path}?msg={quote_plus(msg)}", status_code=status.HTTP_303_SEE_OTHER)
+def _flash_redirect(path: str, msg: str, *, param: str = "msg") -> RedirectResponse:
+    """Return 303 redirect with URL-encoded flash query parameter, preserving existing query string and fragment."""
+    base, sep_hash, frag = path.partition("#")
+    joiner = "&" if "?" in base else "?"
+    url = f"{base}{joiner}{param}={quote_plus(msg)}"
+    if sep_hash:
+        url = f"{url}#{frag}"
+    return RedirectResponse(url, status_code=status.HTTP_303_SEE_OTHER)
 
 
 _TRANSLIT = {

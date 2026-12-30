@@ -10,7 +10,11 @@ from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
 from uuid import UUID, uuid4
 
-from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Response, status
+import html as _html
+from urllib.parse import urlparse
+from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Request, Response, status
+from fastapi.responses import HTMLResponse, JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from src.core.config import CoreSettings
 from src.core.contracts import (
@@ -130,6 +134,43 @@ def create_app(
                 await active_store.close()
 
     app = FastAPI(title="Olympiad Minimal Core API", version="0.1.0", lifespan=lifespan)
+
+    @app.middleware("http")
+    async def csrf_origin_guard(request: Request, call_next):
+        """Enforce same-origin check on cookie-authenticated state-changing requests when Origin/Referer is present."""
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"} and request.cookies.get("olympiad_session"):
+            origin = request.headers.get("origin") or request.headers.get("referer")
+            host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip().lower()
+            if origin and host:
+                parsed = urlparse(origin)
+                origin_host = (parsed.netloc or "").lower()
+                if origin_host and origin_host != host:
+                    emitter.emit("csrf:guard", "security.csrf_origin", str(request.url.path), "DENY", {"origin": origin_host, "host": host})
+                    return JSONResponse({"detail": "Cross-origin request blocked (CSRF protection)"}, status_code=status.HTTP_403_FORBIDDEN)
+        return await call_next(request)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def friendly_http_exception_handler(request: Request, exc: StarletteHTTPException):
+        """Return a clean Russian HTML error page for browser 403/404 requests while keeping JSON for API/HTMX."""
+        accept = (request.headers.get("accept") or "").lower()
+        is_api = request.url.path.startswith("/api/") or request.headers.get("hx-request") == "true"
+        if exc.status_code in {403, 404} and "text/html" in accept and not is_api:
+            title = "Доступ ограничен (403)" if exc.status_code == 403 else "Страница не найдена (404)"
+            detail = _html.escape(str(exc.detail or title))
+            body = (
+                "<!DOCTYPE html><html lang='ru'><head><meta charset='utf-8'>"
+                f"<title>{title}</title>"
+                "<style>body{font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;}"
+                ".box{background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:28px 32px;max-width:460px;box-shadow:0 8px 24px rgba(15,23,42,.08);}"
+                "h1{margin:0 0 10px;font-size:20px;}p{margin:0 0 18px;color:#475569;font-size:14px;line-height:1.5;}"
+                ".btns{display:flex;gap:10px;flex-wrap:wrap;}a{display:inline-block;padding:8px 14px;border-radius:8px;text-decoration:none;font-size:13.5px;font-weight:600;}"
+                ".p{background:#2563eb;color:#fff;}.s{background:#f1f5f9;color:#0f172a;}</style></head>"
+                f"<body><div class='box'><h1>{title}</h1><p>{detail}</p>"
+                "<div class='btns'><a class='p' href='/'>На главную</a>"
+                "<a class='s' href='javascript:history.back()'>← Назад</a></div></div></body></html>"
+            )
+            return HTMLResponse(body, status_code=exc.status_code)
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
 
     async def require_module(
         x_module_id: str = Header(..., alias="X-Module-Id"),

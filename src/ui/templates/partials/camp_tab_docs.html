@@ -45,7 +45,7 @@
               {{ a.full_name or a.display_label or a.login }}
             </a>
             <div style="font-size:11px;color:var(--muted);">
-              {{ a.grade or "—" }} кл.{% if a.study_group %} · {{ a.study_group }}{% endif %}
+              {% if a.grade %}{{ a.grade }} кл.{% else %}Класс не указан{% endif %}{% if a.study_group %} · {{ a.study_group }}{% endif %}
             </div>
             {% for dk, dv in docs_map.items() %}
               {% if dk not in known_doc_keys %}
@@ -69,6 +69,18 @@
               <span class="badge b-red">{{ st_labels.get(a.status, a.status) }}</span>
             {% else %}
               <span class="badge b-core">{{ st_labels.get(a.status, a.status) }}</span>
+            {% endif %}
+            {% set scr = (a.questionnaire or {}).get('_status_change_request') %}
+            {% set inc_c = (a.questionnaire or {}).get('_incomplete_docs_comment') %}
+            {% if scr %}
+              <div style="margin-top:4px;padding:4px 6px;border-radius:6px;background:#fef3c7;border:1px solid #f59e0b;font-size:11px;color:#92400e;max-width:210px;">
+                <strong>Заявка на смену статуса:</strong>
+                {% if scr.requested_action == 'decline' %}просит отменить участие{% else %}просит восстановить участие{% endif %}
+                {% if scr.reason %}<div style="margin-top:2px;">«{{ scr.reason }}»</div>{% endif %}
+              </div>
+            {% endif %}
+            {% if inc_c %}
+              <div style="margin-top:4px;font-size:11px;color:#92400e;max-width:210px;"><strong>Комментарий к документам:</strong> {{ inc_c }}</div>
             {% endif %}
             {% if a.moderator_comment %}
               <div style="font-size:11px;color:var(--muted);margin-top:2px;max-width:190px;">{{ a.moderator_comment }}</div>
@@ -122,6 +134,21 @@
                   <input type="text" name="comment" placeholder="Замечание..." style="padding:4px 6px;font-size:12px;flex:1;">
                   <button type="submit" class="btn btn--sm btn--danger">Отклонить</button>
                 </form>
+                {% if (a.questionnaire or {}).get('_status_change_request') %}
+                <div style="border-top:1px solid #f59e0b;padding-top:6px;display:flex;flex-direction:column;gap:4px;">
+                  <div style="font-size:11px;font-weight:700;color:#92400e;">Заявка на смену статуса</div>
+                  <form method="post" action="/admin/camps/{{ event.event_id }}/status-change/resolve" style="margin:0;">
+                    <input type="hidden" name="local_id" value="{{ a.local_id }}">
+                    <input type="hidden" name="decision" value="approve">
+                    <button type="submit" class="btn btn--sm btn--primary" style="width:100%;">Одобрить смену статуса</button>
+                  </form>
+                  <form method="post" action="/admin/camps/{{ event.event_id }}/status-change/resolve" style="margin:0;">
+                    <input type="hidden" name="local_id" value="{{ a.local_id }}">
+                    <input type="hidden" name="decision" value="reject">
+                    <button type="submit" class="btn btn--sm btn-outline" style="width:100%;">Отклонить запрос</button>
+                  </form>
+                </div>
+                {% endif %}
                 {% if a.status != 'DECLINED' %}
                 <div style="border-top:1px solid var(--border);padding-top:6px;">
                   <form method="post" action="/admin/camps/{{ event.event_id }}/operational-status" style="margin:0;">
@@ -138,7 +165,7 @@
         {% else %}
         <tr>
           <td colspan="{{ form_config.documents|length + 3 }}" class="muted" style="text-align:center;">
-            Участников пока нет. Откройте <a href="/admin/camps/{{ event.event_id }}?tab=selection">Отбор и рассылка</a>.
+            Участников пока нет. Откройте <a href="/admin/camps/{{ event.event_id }}?tab=selection">Отбор участников</a>.
           </td>
         </tr>
         {% endfor %}
@@ -150,7 +177,7 @@
 {% if rating_metrics %}
 <div class="card" style="padding:12px 16px;">
   <details>
-    <summary style="cursor:pointer;font-weight:600;font-size:13.5px;color:var(--muted);">Быстрый авто-отбор по рейтингу / работам (подробнее в разделе «Отбор и рассылка»)</summary>
+    <summary style="cursor:pointer;font-weight:600;font-size:13.5px;color:var(--muted);">Быстрый авто-отбор по рейтингу / работам (подробнее в разделе «Отбор участников»)</summary>
     <form hx-post="/admin/camps/{{ event.event_id }}/select-rating/preview" hx-target="#docs-quick-preview" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px;">
       <select name="metric_key" required>
         {% for rm in rating_metrics %}

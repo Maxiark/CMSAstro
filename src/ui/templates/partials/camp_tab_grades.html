@@ -124,7 +124,7 @@
                 {% if sh.date %}<span class="muted" style="font-size:10.5px;">{{ sh.date }}</span>{% endif %}
                 {% if can_edit_plusnik %}
                 <details data-popover="1" style="display:inline-block;position:relative;">
-                  <summary style="cursor:pointer;list-style:none;font-size:11px;color:#2563eb;" title="Редактировать листик">✎</summary>
+                  <summary style="cursor:pointer;list-style:none;font-size:11px;color:#2563eb;" title="Редактировать листик">Ред.</summary>
                   <div style="position:absolute;z-index:30;left:0;top:20px;width:270px;background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:10px;box-shadow:0 8px 20px rgba(0,0,0,.15);text-align:left;">
                     <form method="post" action="/admin/camps/{{ event.event_id }}/plusnik/edit-sheet" style="display:flex;flex-direction:column;gap:6px;margin:0;">
                       <input type="hidden" name="sheet_id" value="{{ sh.sheet_id }}">

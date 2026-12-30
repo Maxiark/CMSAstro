@@ -90,6 +90,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
 - **class `CoreStore`** — Minimal data-access interface separating Core HTTP routes from storage details.
   - `authenticate_human(self, login: str, password: str) -> tuple[HumanPrincipal, UUID, datetime] | None` — Verify credentials and create a new session.
   - `resolve_session(self, session_id: UUID) -> HumanPrincipal | None` — Look up an active, non-expired human session.
+  - `revoke_session(self, session_id: UUID) -> None` — Revoke an active human session on logout.
   - `authenticate_module(self, module_id: str, api_key: str) -> ModulePrincipal | None` — Verify module API key and return its registered manifest.
   - `list_field_catalog(self) -> list[FieldCatalogItem]` — Return all registered fields from core.field_registry.
   - `event_belongs_to_module(self, event_id: UUID, module_id: str) -> bool` — Confirm that event_id is owned by module_id.
@@ -142,6 +143,8 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `send_camp_reminders(self, event_id: UUID, stale_hours: int, portal_url: str) -> int` — Transition stale INVITED (> stale_hours) -> REMINDED and enqueue camp_reminder tickets.
   - `submit_camp_student_data(self, event_id: UUID, gid: UUID, action: str, questionnaire: dict[str, Any], docs: dict[str, Any]) -> dict[str, Any] | None` — Save student's camp questionnaire/docs (DOCS_UPLOADED) or decline (DECLINED).
   - `moderate_camp_application(self, event_id: UUID, local_id: str, decision: str, comment: str, portal_url: str) -> dict[str, Any] | None` — Approve (CONFIRMED) or reject (DOCS_REJECTED) student's camp docs and enqueue notification.
+  - `request_camp_status_change(self, event_id: UUID, gid: UUID, requested_action: str, reason: str) -> dict[str, Any] | None` — Record an explicit student request to change participation status (decline after confirm or restore after decline).
+  - `resolve_camp_status_change(self, event_id: UUID, local_id: str, decision: str, comment: str) -> dict[str, Any] | None` — Approve or reject a pending student participation status change request.
   - `promote_academic_year(self) -> dict[str, int]` — Increment grade (+1) for active students (<11) and mark 11th graders as GRADUATED.
   - `bulk_import_students(self, records: list[dict[str, Any]], default_role: str, pii_cipher: Any) -> list[dict[str, Any]]` — Create or update a batch of student subjects + user accounts + optional encrypted PII.
   - `set_camp_operational_status(self, event_id: UUID, local_id: str, status_val: str, comment: str) -> dict[str, Any] | None` — Update operational status on camp (CHECKED_IN, DEPARTED, CONFIRMED, DECLINED).
@@ -245,6 +248,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `close(self) -> None` — Close the asyncpg connection pool.
   - `authenticate_human(self, login: str, password: str) -> tuple[HumanPrincipal, UUID, datetime] | None` — Check scrypt password hash and insert a session row.
   - `resolve_session(self, session_id: UUID) -> HumanPrincipal | None` — Fetch active human principal for an HttpOnly session cookie.
+  - `revoke_session(self, session_id: UUID) -> None` — Mark a session as revoked in PostgreSQL core.sessions.
   - `authenticate_module(self, module_id: str, api_key: str) -> ModulePrincipal | None` — Verify module API key against active core.module_registry entry.
   - `list_field_catalog(self) -> list[FieldCatalogItem]` — List all registered fields ordered by field_key.
   - `event_belongs_to_module(self, event_id: UUID, module_id: str) -> bool` — Check event ownership in core.events.
@@ -297,6 +301,8 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `send_camp_reminders(self, event_id: UUID, stale_hours: int, portal_url: str) -> int` — Transition stale INVITED (> stale_hours) -> REMINDED and enqueue camp_reminder tickets.
   - `submit_camp_student_data(self, event_id: UUID, gid: UUID, action: str, questionnaire: dict[str, Any], docs: dict[str, Any]) -> dict[str, Any] | None` — Update student's camp questionnaire/docs (DOCS_UPLOADED) or decline (DECLINED).
   - `moderate_camp_application(self, event_id: UUID, local_id: str, decision: str, comment: str, portal_url: str) -> dict[str, Any] | None` — Approve (CONFIRMED) or reject (DOCS_REJECTED) a camp application by local_id.
+  - `request_camp_status_change(self, event_id: UUID, gid: UUID, requested_action: str, reason: str) -> dict[str, Any] | None` — Store an explicit participation status-change request inside questionnaire_json without mutating frozen status.
+  - `resolve_camp_status_change(self, event_id: UUID, local_id: str, decision: str, comment: str) -> dict[str, Any] | None` — Approve or reject a student's pending status change request and clear the request marker.
   - `promote_academic_year(self) -> dict[str, int]` — Advance grades by +1 and graduate 11th graders while preserving historical grade_at_event.
   - `bulk_import_students(self, records: list[dict[str, Any]], default_role: str, pii_cipher: Any) -> list[dict[str, Any]]` — Create or update a batch of student subjects + optional encrypted PII + accounts in Postgres.
   - `set_camp_operational_status(self, event_id: UUID, local_id: str, status_val: str, comment: str) -> dict[str, Any] | None` — Update operational status on camp (CHECKED_IN, DEPARTED, CONFIRMED, DECLINED).
@@ -398,6 +404,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
 - **class `InMemoryCoreStore`** — Deterministic in-memory CoreStore for fast security & API unit testing without Postgres.
   - `authenticate_human(self, login: str, password: str) -> tuple[HumanPrincipal, UUID, datetime] | None` — Verify scrypt password against in-memory users table.
   - `resolve_session(self, session_id: UUID) -> HumanPrincipal | None` — Return principal if session exists and has not expired.
+  - `revoke_session(self, session_id: UUID) -> None` — Remove an active session from in-memory sessions store.
   - `authenticate_module(self, module_id: str, api_key: str) -> ModulePrincipal | None` — Verify module API key against in-memory module_registry.
   - `list_field_catalog(self) -> list[FieldCatalogItem]` — Return sorted field catalog entries.
   - `event_belongs_to_module(self, event_id: UUID, module_id: str) -> bool` — Check whether event_id is registered under module_id.
@@ -450,6 +457,8 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `send_camp_reminders(self, event_id: UUID, stale_hours: int, portal_url: str) -> int` — Transition stale INVITED -> REMINDED and record camp_reminder tickets.
   - `submit_camp_student_data(self, event_id: UUID, gid: UUID, action: str, questionnaire: dict[str, Any], docs: dict[str, Any]) -> dict[str, Any] | None` — Update student's in-memory camp application.
   - `moderate_camp_application(self, event_id: UUID, local_id: str, decision: str, comment: str, portal_url: str) -> dict[str, Any] | None` — Approve (CONFIRMED) or reject (DOCS_REJECTED) in-memory camp application.
+  - `request_camp_status_change(self, event_id: UUID, gid: UUID, requested_action: str, reason: str) -> dict[str, Any] | None` — Store an explicit participation status-change request in memory.
+  - `resolve_camp_status_change(self, event_id: UUID, local_id: str, decision: str, comment: str) -> dict[str, Any] | None` — Approve or reject a pending in-memory status change request.
   - `promote_academic_year(self) -> dict[str, int]` — Advance in-memory active student grades by +1 and graduate 11th graders.
   - `bulk_import_students(self, records: list[dict[str, Any]], default_role: str, pii_cipher: Any) -> list[dict[str, Any]]` — Create or update a batch of student subjects and accounts in memory.
   - `set_camp_operational_status(self, event_id: UUID, local_id: str, status_val: str, comment: str) -> dict[str, Any] | None` — Update in-memory operational status on camp.

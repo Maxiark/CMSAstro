@@ -2,6 +2,8 @@ name: CI and Deploy
 
 on:
   push:
+    branches: [dev, main]
+  pull_request:
     branches: [main]
 
 jobs:
@@ -59,11 +61,13 @@ jobs:
           TEST_DATABASE_URL: postgresql://ci_user:ci_password@127.0.0.1:5432/ci_olympiad
         run: python3 -m unittest discover -s tests -v
 
-  deploy:
+  deploy-dev:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
     needs: ci
     runs-on: ubuntu-latest
+    environment: dev
     steps:
-      - name: Deploy via SSH
+      - name: Deploy DEV via SSH
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.SERVER_HOST }}
@@ -72,6 +76,25 @@ jobs:
           script: |
             set -e
             cd ${{ secrets.APP_DIR }}
+            git fetch origin dev
+            git checkout -B dev origin/dev
+            docker compose up -d --build --remove-orphans
+
+  deploy-prod:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: ci
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Deploy PROD via SSH
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.PROD_SERVER_HOST }}
+          username: ${{ secrets.PROD_SERVER_USER }}
+          key: ${{ secrets.PROD_SERVER_SSH_KEY }}
+          script: |
+            set -e
+            cd ${{ secrets.PROD_APP_DIR }}
             git fetch origin main
-            git reset --hard origin/main
+            git checkout -B main origin/main
             docker compose up -d --build --remove-orphans

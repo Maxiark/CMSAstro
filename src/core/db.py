@@ -722,6 +722,9 @@ class CoreStore(Protocol):
     async def resolve_session(self, session_id: UUID) -> HumanPrincipal | None:
         """Look up an active, non-expired human session."""
 
+    async def revoke_session(self, session_id: UUID) -> None:
+        """Revoke an active human session on logout."""
+
     async def authenticate_module(self, module_id: str, api_key: str) -> ModulePrincipal | None:
         """Verify module API key and return its registered manifest."""
 
@@ -967,6 +970,16 @@ class CoreStore(Protocol):
         self, event_id: UUID, local_id: str, decision: str, comment: str, portal_url: str
     ) -> dict[str, Any] | None:
         """Approve (CONFIRMED) or reject (DOCS_REJECTED) student's camp docs and enqueue notification."""
+
+    async def request_camp_status_change(
+        self, event_id: UUID, gid: UUID, requested_action: str, reason: str
+    ) -> dict[str, Any] | None:
+        """Record an explicit student request to change participation status (decline after confirm or restore after decline)."""
+
+    async def resolve_camp_status_change(
+        self, event_id: UUID, local_id: str, decision: str, comment: str = ""
+    ) -> dict[str, Any] | None:
+        """Approve or reject a pending student participation status change request."""
 
 
     async def promote_academic_year(self) -> dict[str, int]:
@@ -1629,6 +1642,14 @@ class PostgresCoreStore:
                 global_roles=g_roles,
                 session_id=session_id,
                 login=row["login"],
+            )
+
+    async def revoke_session(self, session_id: UUID) -> None:
+        """Mark a session as revoked in PostgreSQL core.sessions."""
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE core.sessions SET revoked_at = NOW() WHERE session_id = $1 AND revoked_at IS NULL",
+                session_id,
             )
 
     async def authenticate_module(self, module_id: str, api_key: str) -> ModulePrincipal | None:
@@ -2925,6 +2946,75 @@ class PostgresCoreStore:
             )
         return {"local_id": local_id, "status": new_status}
 
+    async def request_camp_status_change(
+        self, event_id: UUID, gid: UUID, requested_action: str, reason: str
+    ) -> dict[str, Any] | None:
+        """Store an explicit participation status-change request inside questionnaire_json without mutating frozen status."""
+        act = "restore" if requested_action == "restore" else "decline"
+        clean_reason = (reason or "").strip()
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                row = await conn.fetchrow(
+                    "SELECT status, questionnaire_json FROM core.camp_applications "
+                    "WHERE event_id = $1 AND gid = $2 FOR UPDATE",
+                    event_id,
+                    gid,
+                )
+                if not row:
+                    return None
+                q = json.loads(row["questionnaire_json"]) if isinstance(row["questionnaire_json"], str) else dict(row["questionnaire_json"] or {})
+                q["_status_change_request"] = {
+                    "requested_action": act,
+                    "reason": clean_reason,
+                    "from_status": row["status"],
+                    "requested_at": datetime.now(timezone.utc).isoformat(),
+                }
+                await conn.execute(
+                    "UPDATE core.camp_applications SET questionnaire_json = $3::jsonb, updated_at = NOW() "
+                    "WHERE event_id = $1 AND gid = $2",
+                    event_id,
+                    gid,
+                    json.dumps(q, ensure_ascii=False),
+                )
+        return await self.get_my_camp_application(event_id, gid)
+
+    async def resolve_camp_status_change(
+        self, event_id: UUID, local_id: str, decision: str, comment: str = ""
+    ) -> dict[str, Any] | None:
+        """Approve or reject a student's pending status change request and clear the request marker."""
+        gid = await self.resolve_gid(event_id, local_id)
+        if gid is None:
+            return None
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                row = await conn.fetchrow(
+                    "SELECT status, questionnaire_json, moderator_comment FROM core.camp_applications "
+                    "WHERE event_id = $1 AND gid = $2 FOR UPDATE",
+                    event_id,
+                    gid,
+                )
+                if not row:
+                    return None
+                q = json.loads(row["questionnaire_json"]) if isinstance(row["questionnaire_json"], str) else dict(row["questionnaire_json"] or {})
+                req = q.pop("_status_change_request", None)
+                cur_status = row["status"]
+                new_status = cur_status
+                if decision == "approve" and isinstance(req, dict):
+                    if req.get("requested_action") == "decline":
+                        new_status = "DECLINED"
+                    elif req.get("requested_action") == "restore":
+                        new_status = "INVITED"
+                mod_comment = comment.strip() if comment.strip() else (row["moderator_comment"] or "")
+                await conn.execute(
+                    "UPDATE core.camp_applications SET status = $3, questionnaire_json = $4::jsonb, moderator_comment = $5, updated_at = NOW() "
+                    "WHERE event_id = $1 AND gid = $2",
+                    event_id,
+                    gid,
+                    new_status,
+                    json.dumps(q, ensure_ascii=False),
+                    mod_comment,
+                )
+        return {"local_id": local_id, "status": new_status, "decision": decision}
 
     async def promote_academic_year(self) -> dict[str, int]:
         """Advance grades by +1 and graduate 11th graders while preserving historical grade_at_event."""
@@ -3463,9 +3553,10 @@ class PostgresCoreStore:
             )
         return True
 
-    async def _get_event_cfg_pg(self, conn: Any, event_id: UUID) -> dict[str, Any]:
-        """Read and decode config_json for an event inside an active Postgres connection."""
-        raw = await conn.fetchval("SELECT config_json FROM core.events WHERE event_id = $1", event_id)
+    async def _get_event_cfg_pg(self, conn: Any, event_id: UUID, *, for_update: bool = False) -> dict[str, Any]:
+        """Read and decode config_json for an event inside an active Postgres connection (with optional row lock)."""
+        sql = "SELECT config_json FROM core.events WHERE event_id = $1" + (" FOR UPDATE" if for_update else "")
+        raw = await conn.fetchval(sql, event_id)
         if isinstance(raw, str):
             return json.loads(raw)
         return dict(raw or {})
@@ -3670,22 +3761,24 @@ class PostgresCoreStore:
             "note": note.strip(),
         }
         async with self._pool.acquire() as conn:
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            slots = [s for s in (cfg.get("schedule") or []) if s.get("slot_id") != sid]
-            slots.append(item)
-            cfg["schedule"] = slots
-            await self._save_event_cfg_pg(conn, event_id, cfg)
+            async with conn.transaction():
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                slots = [s for s in (cfg.get("schedule") or []) if s.get("slot_id") != sid]
+                slots.append(item)
+                cfg["schedule"] = slots
+                await self._save_event_cfg_pg(conn, event_id, cfg)
         return item
 
     async def delete_camp_schedule_slot(self, event_id: UUID, slot_id: str) -> bool:
         """Delete a camp schedule slot from Postgres config_json."""
         async with self._pool.acquire() as conn:
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            before = list(cfg.get("schedule") or [])
-            after = [s for s in before if s.get("slot_id") != slot_id]
-            cfg["schedule"] = after
-            await self._save_event_cfg_pg(conn, event_id, cfg)
-            return len(after) < len(before)
+            async with conn.transaction():
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                before = list(cfg.get("schedule") or [])
+                after = [s for s in before if s.get("slot_id") != slot_id]
+                cfg["schedule"] = after
+                await self._save_event_cfg_pg(conn, event_id, cfg)
+                return len(after) < len(before)
 
     async def list_camp_groups(self, event_id: UUID) -> list[dict[str, Any]]:
         """Return study group definitions for a camp event from Postgres config_json."""
@@ -3712,22 +3805,24 @@ class PostgresCoreStore:
             "note": note.strip(),
         }
         async with self._pool.acquire() as conn:
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            groups = [g for g in (cfg.get("study_groups") or []) if g.get("group_id") != gid_key]
-            groups.append(item)
-            cfg["study_groups"] = groups
-            await self._save_event_cfg_pg(conn, event_id, cfg)
+            async with conn.transaction():
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                groups = [g for g in (cfg.get("study_groups") or []) if g.get("group_id") != gid_key]
+                groups.append(item)
+                cfg["study_groups"] = groups
+                await self._save_event_cfg_pg(conn, event_id, cfg)
         return item
 
     async def delete_camp_group(self, event_id: UUID, group_id: str) -> bool:
         """Delete a study group definition by group_id in Postgres config_json."""
         async with self._pool.acquire() as conn:
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            before = list(cfg.get("study_groups") or [])
-            after = [g for g in before if g.get("group_id") != group_id]
-            cfg["study_groups"] = after
-            await self._save_event_cfg_pg(conn, event_id, cfg)
-            return len(after) < len(before)
+            async with conn.transaction():
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                before = list(cfg.get("study_groups") or [])
+                after = [g for g in before if g.get("group_id") != group_id]
+                cfg["study_groups"] = after
+                await self._save_event_cfg_pg(conn, event_id, cfg)
+                return len(after) < len(before)
 
     async def resolve_local_id_to_gid(self, event_id: UUID, local_id: str) -> UUID | None:
         """Resolve an event-scoped local_id back to its global subject gid in Postgres."""
@@ -3952,25 +4047,26 @@ class PostgresCoreStore:
     ) -> bool:
         """Update event title, dates, and optional default metric key in Postgres."""
         async with self._pool.acquire() as conn:
-            if title.strip():
-                await conn.execute(
-                    "UPDATE core.events SET title = $2 WHERE event_id = $1",
-                    event_id,
-                    title.strip()[:200],
-                )
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            info = cfg.setdefault("info", {})
-            if start_date.strip():
-                info["start_date"] = start_date.strip()
-            if end_date.strip():
-                info["end_date"] = end_date.strip()
-            if dates_label.strip():
-                info["dates"] = dates_label.strip()
-            elif start_date.strip():
-                info["dates"] = f"{start_date.strip()} — {end_date.strip()}" if end_date.strip() and end_date.strip() != start_date.strip() else start_date.strip()
-            if metric_key.strip():
-                cfg["default_metric_key"] = metric_key.strip()
-            await self._save_event_cfg_pg(conn, event_id, cfg)
+            async with conn.transaction():
+                if title.strip():
+                    await conn.execute(
+                        "UPDATE core.events SET title = $2 WHERE event_id = $1",
+                        event_id,
+                        title.strip()[:200],
+                    )
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                info = cfg.setdefault("info", {})
+                if start_date.strip():
+                    info["start_date"] = start_date.strip()
+                if end_date.strip():
+                    info["end_date"] = end_date.strip()
+                if dates_label.strip():
+                    info["dates"] = dates_label.strip()
+                elif start_date.strip():
+                    info["dates"] = f"{start_date.strip()} — {end_date.strip()}" if end_date.strip() and end_date.strip() != start_date.strip() else start_date.strip()
+                if metric_key.strip():
+                    cfg["default_metric_key"] = metric_key.strip()
+                await self._save_event_cfg_pg(conn, event_id, cfg)
         return True
 
     async def get_work_tasks_and_scores(self, event_id: UUID) -> dict[str, Any]:
@@ -3986,27 +4082,29 @@ class PostgresCoreStore:
     async def save_work_tasks(self, event_id: UUID, tasks: list[dict[str, Any]], metric_key: str = "") -> None:
         """Persist task definitions and optional metric_key in Postgres event config_json."""
         async with self._pool.acquire() as conn:
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            cfg["tasks"] = tasks
-            if metric_key.strip():
-                cfg["default_metric_key"] = metric_key.strip()
-            await self._save_event_cfg_pg(conn, event_id, cfg)
+            async with conn.transaction():
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                cfg["tasks"] = tasks
+                if metric_key.strip():
+                    cfg["default_metric_key"] = metric_key.strip()
+                await self._save_event_cfg_pg(conn, event_id, cfg)
 
     async def add_work_task(self, event_id: UUID, label: str = "", max_score: float = 10.0) -> dict[str, Any]:
         """Append a single task column to a work event in Postgres config_json."""
         async with self._pool.acquire() as conn:
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            tasks = list(cfg.get("tasks") or [])
-            idx = len(tasks) + 1
-            lbl = label.strip() or f"З{idx}"
-            try:
-                mx = max(0.0, float(max_score))
-            except (TypeError, ValueError):
-                mx = 10.0
-            task = {"task_id": f"t_{uuid4().hex[:6]}", "label": lbl, "max_score": mx}
-            tasks.append(task)
-            cfg["tasks"] = tasks
-            await self._save_event_cfg_pg(conn, event_id, cfg)
+            async with conn.transaction():
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                tasks = list(cfg.get("tasks") or [])
+                idx = len(tasks) + 1
+                lbl = label.strip() or f"З{idx}"
+                try:
+                    mx = max(0.0, float(max_score))
+                except (TypeError, ValueError):
+                    mx = 10.0
+                task = {"task_id": f"t_{uuid4().hex[:6]}", "label": lbl, "max_score": mx}
+                tasks.append(task)
+                cfg["tasks"] = tasks
+                await self._save_event_cfg_pg(conn, event_id, cfg)
         return task
 
     async def set_work_task_score(
@@ -4023,23 +4121,26 @@ class PostgresCoreStore:
         metric_key = ""
         gid_val: UUID | None = None
         async with self._pool.acquire() as conn:
-            row = await conn.fetchrow("SELECT module_id, config_json FROM core.events WHERE event_id = $1", event_id)
-            if row is None:
-                return {"total": 0.0, "metric_key": ""}
-            cfg = json.loads(row["config_json"]) if isinstance(row["config_json"], str) else dict(row["config_json"] or {})
-            tscores = cfg.setdefault("task_scores", {})
-            st = tscores.setdefault(local_id, {})
-            if score is None:
-                st.pop(task_id, None)
-            else:
-                st[task_id] = round(float(score), 2)
-            total = round(sum(float(v) for v in st.values()), 2)
-            metric_key = str(cfg.get("default_metric_key") or f"mod.{row['module_id']}.ev_{str(event_id)[:8]}_score")
-            cfg["default_metric_key"] = metric_key
-            await self._save_event_cfg_pg(conn, event_id, cfg)
-            gid_val = await conn.fetchval(
-                "SELECT gid FROM core.id_map WHERE event_id = $1 AND local_id = $2", event_id, local_id
-            )
+            async with conn.transaction():
+                row = await conn.fetchrow(
+                    "SELECT module_id, config_json FROM core.events WHERE event_id = $1 FOR UPDATE", event_id
+                )
+                if row is None:
+                    return {"total": 0.0, "metric_key": ""}
+                cfg = json.loads(row["config_json"]) if isinstance(row["config_json"], str) else dict(row["config_json"] or {})
+                tscores = cfg.setdefault("task_scores", {})
+                st = tscores.setdefault(local_id, {})
+                if score is None:
+                    st.pop(task_id, None)
+                else:
+                    st[task_id] = round(float(score), 2)
+                total = round(sum(float(v) for v in st.values()), 2)
+                metric_key = str(cfg.get("default_metric_key") or f"mod.{row['module_id']}.ev_{str(event_id)[:8]}_score")
+                cfg["default_metric_key"] = metric_key
+                await self._save_event_cfg_pg(conn, event_id, cfg)
+                gid_val = await conn.fetchval(
+                    "SELECT gid FROM core.id_map WHERE event_id = $1 AND local_id = $2", event_id, local_id
+                )
         if gid_val is not None:
             await self.write_fact(
                 gid=gid_val,
@@ -4073,10 +4174,11 @@ class PostgresCoreStore:
             "rows": _build_default_timetable_rows(pairs_count=pairs_count, pair_times=pair_times),
         }
         async with self._pool.acquire() as conn:
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            tt = cfg.setdefault("timetable", {"days": {}})
-            tt.setdefault("days", {})[dk] = day_obj
-            await self._save_event_cfg_pg(conn, event_id, cfg)
+            async with conn.transaction():
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                tt = cfg.setdefault("timetable", {"days": {}})
+                tt.setdefault("days", {})[dk] = day_obj
+                await self._save_event_cfg_pg(conn, event_id, cfg)
         return day_obj
 
     async def update_camp_timetable_cell(
@@ -4094,15 +4196,16 @@ class PostgresCoreStore:
         sp = max(1, min(20, int(span or 1)))
         cell = {"subject": subject.strip(), "teacher": teacher.strip(), "room": room.strip(), "span": sp}
         async with self._pool.acquire() as conn:
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            days = cfg.setdefault("timetable", {"days": {}}).setdefault("days", {})
-            day_obj = days.get(day_key)
-            if day_obj:
-                for r in day_obj.get("rows") or []:
-                    if r.get("row_id") == row_id:
-                        r.setdefault("cells", {})[group_name.strip()] = cell
-                        break
-                await self._save_event_cfg_pg(conn, event_id, cfg)
+            async with conn.transaction():
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                days = cfg.setdefault("timetable", {"days": {}}).setdefault("days", {})
+                day_obj = days.get(day_key)
+                if day_obj:
+                    for r in day_obj.get("rows") or []:
+                        if r.get("row_id") == row_id:
+                            r.setdefault("cells", {})[group_name.strip()] = cell
+                            break
+                    await self._save_event_cfg_pg(conn, event_id, cfg)
         return cell
 
     async def update_camp_timetable_row(
@@ -4120,41 +4223,42 @@ class PostgresCoreStore:
     ) -> bool:
         """Add, reorder, update, or delete a row in a camp timetable day in Postgres."""
         async with self._pool.acquire() as conn:
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            days = cfg.setdefault("timetable", {"days": {}}).setdefault("days", {})
-            day_obj = days.get(day_key)
-            if not day_obj:
-                return False
-            rows = day_obj.setdefault("rows", [])
-            if delete and row_id:
-                day_obj["rows"] = [r for r in rows if r.get("row_id") != row_id]
-            elif action in {"move_up", "move_down"} and row_id:
-                idx = next((i for i, r in enumerate(rows) if r.get("row_id") == row_id), -1)
-                if action == "move_up" and idx > 0:
-                    rows[idx - 1], rows[idx] = rows[idx], rows[idx - 1]
-                elif action == "move_down" and 0 <= idx < len(rows) - 1:
-                    rows[idx], rows[idx + 1] = rows[idx + 1], rows[idx]
-            elif row_id:
-                for r in rows:
-                    if r.get("row_id") == row_id:
-                        r["label"] = label.strip()
-                        r["time"] = time_str.strip()
-                        r["title"] = title.strip()
-                        break
-            else:
-                new_row = {
-                    "row_id": f"r_{uuid4().hex[:6]}",
-                    "kind": "common" if kind == "common" else "pair",
-                    "label": label.strip(),
-                    "time": time_str.strip(),
-                    "title": title.strip(),
-                    "cells": {},
-                }
-                if insert_at is not None and 0 <= int(insert_at) <= len(rows):
-                    rows.insert(int(insert_at), new_row)
+            async with conn.transaction():
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                days = cfg.setdefault("timetable", {"days": {}}).setdefault("days", {})
+                day_obj = days.get(day_key)
+                if not day_obj:
+                    return False
+                rows = day_obj.setdefault("rows", [])
+                if delete and row_id:
+                    day_obj["rows"] = [r for r in rows if r.get("row_id") != row_id]
+                elif action in {"move_up", "move_down"} and row_id:
+                    idx = next((i for i, r in enumerate(rows) if r.get("row_id") == row_id), -1)
+                    if action == "move_up" and idx > 0:
+                        rows[idx - 1], rows[idx] = rows[idx], rows[idx - 1]
+                    elif action == "move_down" and 0 <= idx < len(rows) - 1:
+                        rows[idx], rows[idx + 1] = rows[idx + 1], rows[idx]
+                elif row_id:
+                    for r in rows:
+                        if r.get("row_id") == row_id:
+                            r["label"] = label.strip()
+                            r["time"] = time_str.strip()
+                            r["title"] = title.strip()
+                            break
                 else:
-                    rows.append(new_row)
-            await self._save_event_cfg_pg(conn, event_id, cfg)
+                    new_row = {
+                        "row_id": f"r_{uuid4().hex[:6]}",
+                        "kind": "common" if kind == "common" else "pair",
+                        "label": label.strip(),
+                        "time": time_str.strip(),
+                        "title": title.strip(),
+                        "cells": {},
+                    }
+                    if insert_at is not None and 0 <= int(insert_at) <= len(rows):
+                        rows.insert(int(insert_at), new_row)
+                    else:
+                        rows.append(new_row)
+                await self._save_event_cfg_pg(conn, event_id, cfg)
         return True
 
     async def get_camp_plusnik(self, event_id: UUID) -> dict[str, Any]:
@@ -4191,25 +4295,26 @@ class PostgresCoreStore:
         except (TypeError, ValueError):
             dmax = 1.0
         async with self._pool.acquire() as conn:
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            pl = cfg.setdefault("plusnik", {"sheets": [], "marks": {}})
-            sg_list = _normalize_plusnik_sheet_groups(pl)
-            pl["sheet_groups"] = sg_list
-            valid_sg = {g["group_id"] for g in sg_list}
-            sgid = sheet_group_id.strip() if sheet_group_id.strip() in valid_sg else _default_plusnik_sheet_group_id(pl)
-            sheet = {
-                "sheet_id": sid,
-                "title": title.strip() or "Листок",
-                "group_name": group_name.strip(),
-                "sheet_group_id": sgid,
-                "date": date_str.strip() or datetime.now(timezone.utc).strftime("%d.%m.%Y"),
-                "default_max": dmax,
-                "problem_max": {},
-                "problems": probs,
-            }
-            pl.setdefault("sheets", []).append(sheet)
-            pl.setdefault("marks", {})[sid] = {}
-            await self._save_event_cfg_pg(conn, event_id, cfg)
+            async with conn.transaction():
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                pl = cfg.setdefault("plusnik", {"sheets": [], "marks": {}})
+                sg_list = _normalize_plusnik_sheet_groups(pl)
+                pl["sheet_groups"] = sg_list
+                valid_sg = {g["group_id"] for g in sg_list}
+                sgid = sheet_group_id.strip() if sheet_group_id.strip() in valid_sg else _default_plusnik_sheet_group_id(pl)
+                sheet = {
+                    "sheet_id": sid,
+                    "title": title.strip() or "Листок",
+                    "group_name": group_name.strip(),
+                    "sheet_group_id": sgid,
+                    "date": date_str.strip() or datetime.now(timezone.utc).strftime("%d.%m.%Y"),
+                    "default_max": dmax,
+                    "problem_max": {},
+                    "problems": probs,
+                }
+                pl.setdefault("sheets", []).append(sheet)
+                pl.setdefault("marks", {})[sid] = {}
+                await self._save_event_cfg_pg(conn, event_id, cfg)
         return sheet
 
     async def add_camp_plusnik_problem(
@@ -4221,30 +4326,31 @@ class PostgresCoreStore:
     ) -> dict[str, Any] | None:
         """Append a new problem column to an existing plusnik sheet in Postgres config_json."""
         async with self._pool.acquire() as conn:
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            pl = cfg.setdefault("plusnik", {"sheets": [], "marks": {}})
-            target = None
-            for sh in pl.get("sheets") or []:
-                if sh.get("sheet_id") == sheet_id:
-                    target = sh
-                    break
-            if target is None:
-                return None
-            probs = list(target.get("problems") or [])
-            lbl = label.strip() or str(len(probs) + 1)
-            while lbl in probs:
-                lbl = f"{lbl}'"
-            probs.append(lbl)
-            target["problems"] = probs
-            pmax = dict(target.get("problem_max") or {})
-            try:
-                mx = max(0.1, float(max_score))
-            except (TypeError, ValueError):
-                mx = float(target.get("default_max") or 1.0)
-            pmax[lbl] = mx
-            target["problem_max"] = pmax
-            await self._save_event_cfg_pg(conn, event_id, cfg)
-            return target
+            async with conn.transaction():
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                pl = cfg.setdefault("plusnik", {"sheets": [], "marks": {}})
+                target = None
+                for sh in pl.get("sheets") or []:
+                    if sh.get("sheet_id") == sheet_id:
+                        target = sh
+                        break
+                if target is None:
+                    return None
+                probs = list(target.get("problems") or [])
+                lbl = label.strip() or str(len(probs) + 1)
+                while lbl in probs:
+                    lbl = f"{lbl}'"
+                probs.append(lbl)
+                target["problems"] = probs
+                pmax = dict(target.get("problem_max") or {})
+                try:
+                    mx = max(0.1, float(max_score))
+                except (TypeError, ValueError):
+                    mx = float(target.get("default_max") or 1.0)
+                pmax[lbl] = mx
+                target["problem_max"] = pmax
+                await self._save_event_cfg_pg(conn, event_id, cfg)
+                return target
 
     async def set_camp_plusnik_mark(
         self,
@@ -4264,32 +4370,33 @@ class PostgresCoreStore:
         val = 0.0
         gid_val: UUID | None = None
         async with self._pool.acquire() as conn:
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            pl = cfg.setdefault("plusnik", {"sheets": [], "marks": {}})
-            target_sh: dict[str, Any] = {}
-            for sh in pl.get("sheets") or []:
-                if sh.get("sheet_id") == sheet_id:
-                    target_sh = sh
-                    sheet_title = str(sh.get("title") or sheet_id)
-                    break
-            clean_mark, val = _parse_plusnik_mark_value(mark, _sheet_problem_max(target_sh, problem))
-            sheet_marks = pl.setdefault("marks", {}).setdefault(sheet_id, {})
-            stu_marks = sheet_marks.setdefault(local_id, {})
-            if clean_mark:
-                stu_marks[problem] = {"mark": clean_mark, "by": graded_by, "at": now_iso}
-            else:
-                stu_marks.pop(problem, None)
-            total = round(
-                sum(_parse_plusnik_mark_value(str(v.get("mark", "")), _sheet_problem_max(target_sh, str(pk)))[1] for pk, v in stu_marks.items()),
-                2,
-            )
-            max_total = round(sum(_sheet_problem_max(target_sh, str(p)) for p in (target_sh.get("problems") or [])), 2)
-            await self._save_event_cfg_pg(conn, event_id, cfg)
-            gid_val = await conn.fetchval(
-                "SELECT gid FROM core.id_map WHERE event_id = $1 AND local_id = $2",
-                event_id,
-                local_id,
-            )
+            async with conn.transaction():
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                pl = cfg.setdefault("plusnik", {"sheets": [], "marks": {}})
+                target_sh: dict[str, Any] = {}
+                for sh in pl.get("sheets") or []:
+                    if sh.get("sheet_id") == sheet_id:
+                        target_sh = sh
+                        sheet_title = str(sh.get("title") or sheet_id)
+                        break
+                clean_mark, val = _parse_plusnik_mark_value(mark, _sheet_problem_max(target_sh, problem))
+                sheet_marks = pl.setdefault("marks", {}).setdefault(sheet_id, {})
+                stu_marks = sheet_marks.setdefault(local_id, {})
+                if clean_mark:
+                    stu_marks[problem] = {"mark": clean_mark, "by": graded_by, "at": now_iso}
+                else:
+                    stu_marks.pop(problem, None)
+                total = round(
+                    sum(_parse_plusnik_mark_value(str(v.get("mark", "")), _sheet_problem_max(target_sh, str(pk)))[1] for pk, v in stu_marks.items()),
+                    2,
+                )
+                max_total = round(sum(_sheet_problem_max(target_sh, str(p)) for p in (target_sh.get("problems") or [])), 2)
+                await self._save_event_cfg_pg(conn, event_id, cfg)
+                gid_val = await conn.fetchval(
+                    "SELECT gid FROM core.id_map WHERE event_id = $1 AND local_id = $2",
+                    event_id,
+                    local_id,
+                )
         det_totals = _compute_plusnik_totals_detailed(pl)
         ev_hex = str(event_id).replace("-", "")[:12]
         if gid_val is not None:
@@ -4336,28 +4443,29 @@ class PostgresCoreStore:
         k_norm = "student" if kind == "student" else "staff"
         d_clean = day_iso.strip()[:10]
         async with self._pool.acquire() as conn:
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            hc = dict(cfg.get("headcount") or {})
-            ov = dict(hc.get("daily_overrides") or {})
-            bucket = dict(ov.get(k_norm) or {})
-            person_days = dict(bucket.get(person_key) or {})
-            if event_type in {"depart", "arrive"}:
-                pos = meal_pos if meal_pos in MEAL_POS_LABELS else "before_breakfast"
-                person_days[d_clean] = {"present": event_type == "arrive", "event": event_type, "meal_pos": pos}
-                new_val = event_type == "arrive"
-            else:
-                if present is None:
-                    cur_entry = person_days.get(d_clean, True)
-                    _, _, _, cur_p, _ = _meals_from_override(cur_entry)
-                    new_val = not cur_p
+            async with conn.transaction():
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                hc = dict(cfg.get("headcount") or {})
+                ov = dict(hc.get("daily_overrides") or {})
+                bucket = dict(ov.get(k_norm) or {})
+                person_days = dict(bucket.get(person_key) or {})
+                if event_type in {"depart", "arrive"}:
+                    pos = meal_pos if meal_pos in MEAL_POS_LABELS else "before_breakfast"
+                    person_days[d_clean] = {"present": event_type == "arrive", "event": event_type, "meal_pos": pos}
+                    new_val = event_type == "arrive"
                 else:
-                    new_val = bool(present)
-                person_days[d_clean] = new_val
-            bucket[person_key] = person_days
-            ov[k_norm] = bucket
-            hc["daily_overrides"] = ov
-            cfg["headcount"] = hc
-            await self._save_event_cfg_pg(conn, event_id, cfg)
+                    if present is None:
+                        cur_entry = person_days.get(d_clean, True)
+                        _, _, _, cur_p, _ = _meals_from_override(cur_entry)
+                        new_val = not cur_p
+                    else:
+                        new_val = bool(present)
+                    person_days[d_clean] = new_val
+                bucket[person_key] = person_days
+                ov[k_norm] = bucket
+                hc["daily_overrides"] = ov
+                cfg["headcount"] = hc
+                await self._save_event_cfg_pg(conn, event_id, cfg)
         return {"day": d_clean, "present": new_val}
 
     async def record_camp_presence_event(
@@ -4397,36 +4505,37 @@ class PostgresCoreStore:
             "created_at": now_iso,
         }
         async with self._pool.acquire() as conn:
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            hc = dict(cfg.get("headcount") or {})
-            info_cfg = cfg.get("info") if isinstance(cfg.get("info"), dict) else {}
-            camp_end = _parse_iso_date(hc.get("end_date")) or _parse_iso_date(info_cfg.get("end_date")) or (d_start + timedelta(days=14))
-            if camp_end < d_start:
-                camp_end = d_start
-            ov = dict(hc.get("daily_overrides") or {})
-            bucket = dict(ov.get(k_norm) or {})
-            person_days = dict(bucket.get(person_key) or {})
-            person_days[d_start.isoformat()] = {"present": ev_t == "arrive", "event": ev_t, "meal_pos": pos}
-            cur = d_start + timedelta(days=1)
-            while cur <= camp_end:
-                if ev_t == "depart":
-                    if d_ret and cur == d_ret:
-                        person_days[cur.isoformat()] = {"present": True, "event": "arrive", "meal_pos": ret_pos}
-                    elif d_ret and cur > d_ret:
-                        person_days[cur.isoformat()] = True
+            async with conn.transaction():
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                hc = dict(cfg.get("headcount") or {})
+                info_cfg = cfg.get("info") if isinstance(cfg.get("info"), dict) else {}
+                camp_end = _parse_iso_date(hc.get("end_date")) or _parse_iso_date(info_cfg.get("end_date")) or (d_start + timedelta(days=14))
+                if camp_end < d_start:
+                    camp_end = d_start
+                ov = dict(hc.get("daily_overrides") or {})
+                bucket = dict(ov.get(k_norm) or {})
+                person_days = dict(bucket.get(person_key) or {})
+                person_days[d_start.isoformat()] = {"present": ev_t == "arrive", "event": ev_t, "meal_pos": pos}
+                cur = d_start + timedelta(days=1)
+                while cur <= camp_end:
+                    if ev_t == "depart":
+                        if d_ret and cur == d_ret:
+                            person_days[cur.isoformat()] = {"present": True, "event": "arrive", "meal_pos": ret_pos}
+                        elif d_ret and cur > d_ret:
+                            person_days[cur.isoformat()] = True
+                        else:
+                            person_days[cur.isoformat()] = False
                     else:
-                        person_days[cur.isoformat()] = False
-                else:
-                    person_days[cur.isoformat()] = True
-                cur += timedelta(days=1)
-            bucket[person_key] = person_days
-            ov[k_norm] = bucket
-            hc["daily_overrides"] = ov
-            logs = list(hc.get("presence_log") or [])
-            logs.append(log_entry)
-            hc["presence_log"] = logs[-200:]
-            cfg["headcount"] = hc
-            await self._save_event_cfg_pg(conn, event_id, cfg)
+                        person_days[cur.isoformat()] = True
+                    cur += timedelta(days=1)
+                bucket[person_key] = person_days
+                ov[k_norm] = bucket
+                hc["daily_overrides"] = ov
+                logs = list(hc.get("presence_log") or [])
+                logs.append(log_entry)
+                hc["presence_log"] = logs[-200:]
+                cfg["headcount"] = hc
+                await self._save_event_cfg_pg(conn, event_id, cfg)
         return log_entry
 
     async def save_camp_plusnik_sheet_group(
@@ -4439,34 +4548,35 @@ class PostgresCoreStore:
     ) -> list[dict[str, Any]]:
         """Create, rename, set default, or delete a configurable plusnik sheet group in Postgres."""
         async with self._pool.acquire() as conn:
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            pl = cfg.setdefault("plusnik", {"sheets": [], "marks": {}})
-            groups = _normalize_plusnik_sheet_groups(pl)
-            if delete and group_id and len(groups) > 1:
-                groups = [g for g in groups if g["group_id"] != group_id]
-                if not any(g["is_default"] for g in groups):
-                    groups[0]["is_default"] = True
-                fallback_id = groups[0]["group_id"]
-                for sh in pl.get("sheets") or []:
-                    if sh.get("sheet_group_id") == group_id:
-                        sh["sheet_group_id"] = fallback_id
-            elif group_id:
-                for g in groups:
-                    if g["group_id"] == group_id:
-                        if name.strip():
-                            g["name"] = name.strip()
-                        if is_default:
-                            for gg in groups:
-                                gg["is_default"] = gg["group_id"] == group_id
-                        break
-            elif name.strip():
-                new_id = f"sg_{uuid4().hex[:6]}"
-                if is_default:
-                    for gg in groups:
-                        gg["is_default"] = False
-                groups.append({"group_id": new_id, "name": name.strip(), "is_default": bool(is_default)})
-            pl["sheet_groups"] = groups
-            await self._save_event_cfg_pg(conn, event_id, cfg)
+            async with conn.transaction():
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                pl = cfg.setdefault("plusnik", {"sheets": [], "marks": {}})
+                groups = _normalize_plusnik_sheet_groups(pl)
+                if delete and group_id and len(groups) > 1:
+                    groups = [g for g in groups if g["group_id"] != group_id]
+                    if not any(g["is_default"] for g in groups):
+                        groups[0]["is_default"] = True
+                    fallback_id = groups[0]["group_id"]
+                    for sh in pl.get("sheets") or []:
+                        if sh.get("sheet_group_id") == group_id:
+                            sh["sheet_group_id"] = fallback_id
+                elif group_id:
+                    for g in groups:
+                        if g["group_id"] == group_id:
+                            if name.strip():
+                                g["name"] = name.strip()
+                            if is_default:
+                                for gg in groups:
+                                    gg["is_default"] = gg["group_id"] == group_id
+                            break
+                elif name.strip():
+                    new_id = f"sg_{uuid4().hex[:6]}"
+                    if is_default:
+                        for gg in groups:
+                            gg["is_default"] = False
+                    groups.append({"group_id": new_id, "name": name.strip(), "is_default": bool(is_default)})
+                pl["sheet_groups"] = groups
+                await self._save_event_cfg_pg(conn, event_id, cfg)
         return groups
 
     async def update_camp_plusnik_sheet(
@@ -4481,30 +4591,31 @@ class PostgresCoreStore:
     ) -> dict[str, Any] | None:
         """Edit an existing plusnik sheet's title, sheet group, study group, date, or default max in Postgres."""
         async with self._pool.acquire() as conn:
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            pl = cfg.setdefault("plusnik", {"sheets": [], "marks": {}})
-            target = None
-            for sh in pl.get("sheets") or []:
-                if sh.get("sheet_id") == sheet_id:
-                    target = sh
-                    break
-            if target is None:
-                return None
-            if title is not None and title.strip():
-                target["title"] = title.strip()
-            if sheet_group_id is not None and sheet_group_id.strip():
-                target["sheet_group_id"] = sheet_group_id.strip()
-            if study_group is not None:
-                target["group_name"] = study_group.strip()
-            if date_str is not None and date_str.strip():
-                target["date"] = date_str.strip()
-            if default_max is not None:
-                try:
-                    target["default_max"] = max(0.1, float(default_max))
-                except (TypeError, ValueError):
-                    pass
-            await self._save_event_cfg_pg(conn, event_id, cfg)
-            return dict(target)
+            async with conn.transaction():
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                pl = cfg.setdefault("plusnik", {"sheets": [], "marks": {}})
+                target = None
+                for sh in pl.get("sheets") or []:
+                    if sh.get("sheet_id") == sheet_id:
+                        target = sh
+                        break
+                if target is None:
+                    return None
+                if title is not None and title.strip():
+                    target["title"] = title.strip()
+                if sheet_group_id is not None and sheet_group_id.strip():
+                    target["sheet_group_id"] = sheet_group_id.strip()
+                if study_group is not None:
+                    target["group_name"] = study_group.strip()
+                if date_str is not None and date_str.strip():
+                    target["date"] = date_str.strip()
+                if default_max is not None:
+                    try:
+                        target["default_max"] = max(0.1, float(default_max))
+                    except (TypeError, ValueError):
+                        pass
+                await self._save_event_cfg_pg(conn, event_id, cfg)
+                return dict(target)
 
     async def update_camp_plusnik_problem(
         self,
@@ -4516,40 +4627,41 @@ class PostgresCoreStore:
     ) -> dict[str, Any] | None:
         """Rename a problem column or update its max score inside a plusnik sheet in Postgres."""
         async with self._pool.acquire() as conn:
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            pl = cfg.setdefault("plusnik", {"sheets": [], "marks": {}})
-            target = None
-            for sh in pl.get("sheets") or []:
-                if sh.get("sheet_id") == sheet_id:
-                    target = sh
-                    break
-            if target is None:
-                return None
-            probs = list(target.get("problems") or [])
-            if problem_id not in probs:
-                return None
-            pmax = dict(target.get("problem_max") or {})
-            lbl_clean = new_label.strip() or problem_id
-            if lbl_clean != problem_id and lbl_clean not in probs:
-                idx = probs.index(problem_id)
-                probs[idx] = lbl_clean
-                target["problems"] = probs
-                if problem_id in pmax:
-                    pmax[lbl_clean] = pmax.pop(problem_id)
-                smarks = pl.setdefault("marks", {}).setdefault(sheet_id, {})
-                for lid, stu_m in smarks.items():
-                    if isinstance(stu_m, dict) and problem_id in stu_m:
-                        stu_m[lbl_clean] = stu_m.pop(problem_id)
-            else:
-                lbl_clean = problem_id
-            if max_score is not None:
-                try:
-                    pmax[lbl_clean] = max(0.1, float(max_score))
-                except (TypeError, ValueError):
-                    pass
-            target["problem_max"] = pmax
-            await self._save_event_cfg_pg(conn, event_id, cfg)
-            return dict(target)
+            async with conn.transaction():
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                pl = cfg.setdefault("plusnik", {"sheets": [], "marks": {}})
+                target = None
+                for sh in pl.get("sheets") or []:
+                    if sh.get("sheet_id") == sheet_id:
+                        target = sh
+                        break
+                if target is None:
+                    return None
+                probs = list(target.get("problems") or [])
+                if problem_id not in probs:
+                    return None
+                pmax = dict(target.get("problem_max") or {})
+                lbl_clean = new_label.strip() or problem_id
+                if lbl_clean != problem_id and lbl_clean not in probs:
+                    idx = probs.index(problem_id)
+                    probs[idx] = lbl_clean
+                    target["problems"] = probs
+                    if problem_id in pmax:
+                        pmax[lbl_clean] = pmax.pop(problem_id)
+                    smarks = pl.setdefault("marks", {}).setdefault(sheet_id, {})
+                    for lid, stu_m in smarks.items():
+                        if isinstance(stu_m, dict) and problem_id in stu_m:
+                            stu_m[lbl_clean] = stu_m.pop(problem_id)
+                else:
+                    lbl_clean = problem_id
+                if max_score is not None:
+                    try:
+                        pmax[lbl_clean] = max(0.1, float(max_score))
+                    except (TypeError, ValueError):
+                        pass
+                target["problem_max"] = pmax
+                await self._save_event_cfg_pg(conn, event_id, cfg)
+                return dict(target)
 
     async def bulk_assign_camp_group(
         self,
@@ -4561,24 +4673,25 @@ class PostgresCoreStore:
         grp = group_name.strip()
         cnt = 0
         async with self._pool.acquire() as conn:
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            vals = cfg.setdefault("sheet_values", {})
-            hist = cfg.setdefault("group_history", {})
-            for lid in local_ids:
-                lid_s = str(lid).strip()
-                if not lid_s:
-                    continue
-                row = vals.setdefault(lid_s, {})
-                prev = str(row.get("study_group") or "").strip()
-                hlist = list(hist.get(lid_s) or [])
-                if prev and prev not in hlist:
-                    hlist.append(prev)
-                if grp and grp not in hlist:
-                    hlist.append(grp)
-                hist[lid_s] = hlist
-                row["study_group"] = grp
-                cnt += 1
-            await self._save_event_cfg_pg(conn, event_id, cfg)
+            async with conn.transaction():
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                vals = cfg.setdefault("sheet_values", {})
+                hist = cfg.setdefault("group_history", {})
+                for lid in local_ids:
+                    lid_s = str(lid).strip()
+                    if not lid_s:
+                        continue
+                    row = vals.setdefault(lid_s, {})
+                    prev = str(row.get("study_group") or "").strip()
+                    hlist = list(hist.get(lid_s) or [])
+                    if prev and prev not in hlist:
+                        hlist.append(prev)
+                    if grp and grp not in hlist:
+                        hlist.append(grp)
+                    hist[lid_s] = hlist
+                    row["study_group"] = grp
+                    cnt += 1
+                await self._save_event_cfg_pg(conn, event_id, cfg)
         return cnt
 
     async def get_camp_group_history(self, event_id: UUID) -> dict[str, list[str]]:
@@ -4613,11 +4726,12 @@ class PostgresCoreStore:
         """Mark or unmark physical original document receipt for a camp participant in Postgres."""
         now_iso = datetime.now(timezone.utc).isoformat()
         async with self._pool.acquire() as conn:
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            orig = cfg.setdefault("doc_originals", {})
-            stu = orig.setdefault(local_id, {})
-            stu[doc_key] = {"received": bool(received), "at": now_iso}
-            await self._save_event_cfg_pg(conn, event_id, cfg)
+            async with conn.transaction():
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                orig = cfg.setdefault("doc_originals", {})
+                stu = orig.setdefault(local_id, {})
+                stu[doc_key] = {"received": bool(received), "at": now_iso}
+                await self._save_event_cfg_pg(conn, event_id, cfg)
         return {"local_id": local_id, "doc_key": doc_key, "received": bool(received)}
 
     async def get_camp_doc_originals(self, event_id: UUID) -> dict[str, dict[str, Any]]:
@@ -4646,9 +4760,10 @@ class PostgresCoreStore:
             "responses": {},
         }
         async with self._pool.acquire() as conn:
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            cfg.setdefault("surveys", []).append(s_obj)
-            await self._save_event_cfg_pg(conn, event_id, cfg)
+            async with conn.transaction():
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                cfg.setdefault("surveys", []).append(s_obj)
+                await self._save_event_cfg_pg(conn, event_id, cfg)
         return s_obj
 
     async def update_camp_survey_questions(
@@ -4656,12 +4771,13 @@ class PostgresCoreStore:
     ) -> dict[str, Any] | None:
         """Replace questions list in an additional camp survey in Postgres config_json."""
         async with self._pool.acquire() as conn:
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            for s in cfg.get("surveys") or []:
-                if s.get("survey_id") == survey_id:
-                    s["questions"] = questions
-                    await self._save_event_cfg_pg(conn, event_id, cfg)
-                    return dict(s)
+            async with conn.transaction():
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                for s in cfg.get("surveys") or []:
+                    if s.get("survey_id") == survey_id:
+                        s["questions"] = questions
+                        await self._save_event_cfg_pg(conn, event_id, cfg)
+                        return dict(s)
         return None
 
     async def send_camp_survey(self, event_id: UUID, survey_id: str) -> int:
@@ -4671,26 +4787,27 @@ class PostgresCoreStore:
         sheet = await self.get_camp_sheet(event_id)
         grp_by_lid = {r["local_id"]: str((r.get("cells") or {}).get("study_group") or "") for r in sheet["rows"]}
         async with self._pool.acquire() as conn:
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            target = None
-            for s in cfg.get("surveys") or []:
-                if s.get("survey_id") == survey_id:
-                    target = s
-                    break
-            if target is None:
-                return 0
-            aud = str(target.get("audience") or "all")
-            cnt = 0
-            for a in apps:
-                lid = str(a["local_id"])
-                if aud == "confirmed" and a.get("status") not in {"CONFIRMED", "CHECKED_IN"}:
-                    continue
-                if aud.startswith("group:") and grp_by_lid.get(lid, "") != aud[6:]:
-                    continue
-                cnt += 1
-            target["sent_at"] = now_iso
-            target["sent_count"] = cnt
-            await self._save_event_cfg_pg(conn, event_id, cfg)
+            async with conn.transaction():
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                target = None
+                for s in cfg.get("surveys") or []:
+                    if s.get("survey_id") == survey_id:
+                        target = s
+                        break
+                if target is None:
+                    return 0
+                aud = str(target.get("audience") or "all")
+                cnt = 0
+                for a in apps:
+                    lid = str(a["local_id"])
+                    if aud == "confirmed" and a.get("status") not in {"CONFIRMED", "CHECKED_IN"}:
+                        continue
+                    if aud.startswith("group:") and grp_by_lid.get(lid, "") != aud[6:]:
+                        continue
+                    cnt += 1
+                target["sent_at"] = now_iso
+                target["sent_count"] = cnt
+                await self._save_event_cfg_pg(conn, event_id, cfg)
         return cnt
 
     async def submit_camp_survey_response(
@@ -4699,12 +4816,13 @@ class PostgresCoreStore:
         """Save a participant's response to an additional camp survey in Postgres."""
         now_iso = datetime.now(timezone.utc).isoformat()
         async with self._pool.acquire() as conn:
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            for s in cfg.get("surveys") or []:
-                if s.get("survey_id") == survey_id:
-                    s.setdefault("responses", {})[local_id] = {"answers": answers, "at": now_iso}
-                    await self._save_event_cfg_pg(conn, event_id, cfg)
-                    return True
+            async with conn.transaction():
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                for s in cfg.get("surveys") or []:
+                    if s.get("survey_id") == survey_id:
+                        s.setdefault("responses", {})[local_id] = {"answers": answers, "at": now_iso}
+                        await self._save_event_cfg_pg(conn, event_id, cfg)
+                        return True
         return False
 
     async def list_camp_social_entries(
@@ -4743,9 +4861,10 @@ class PostgresCoreStore:
             "cancelled_by": "",
         }
         async with self._pool.acquire() as conn:
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            cfg.setdefault("social_entries", []).append(entry)
-            await self._save_event_cfg_pg(conn, event_id, cfg)
+            async with conn.transaction():
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                cfg.setdefault("social_entries", []).append(entry)
+                await self._save_event_cfg_pg(conn, event_id, cfg)
         return entry
 
     async def cancel_camp_social_entry(
@@ -4753,17 +4872,18 @@ class PostgresCoreStore:
     ) -> bool:
         """Soft-cancel or restore a social rating entry in Postgres config_json."""
         async with self._pool.acquire() as conn:
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            for e in cfg.get("social_entries") or []:
-                if e.get("entry_id") == entry_id:
-                    if restore:
-                        e["cancelled_at"] = ""
-                        e["cancelled_by"] = ""
-                    else:
-                        e["cancelled_at"] = datetime.now(timezone.utc).isoformat()
-                        e["cancelled_by"] = str(actor_login or "")
-                    await self._save_event_cfg_pg(conn, event_id, cfg)
-                    return True
+            async with conn.transaction():
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                for e in cfg.get("social_entries") or []:
+                    if e.get("entry_id") == entry_id:
+                        if restore:
+                            e["cancelled_at"] = ""
+                            e["cancelled_by"] = ""
+                        else:
+                            e["cancelled_at"] = datetime.now(timezone.utc).isoformat()
+                            e["cancelled_by"] = str(actor_login or "")
+                        await self._save_event_cfg_pg(conn, event_id, cfg)
+                        return True
         return False
 
     async def update_camp_social_delta(
@@ -4771,16 +4891,17 @@ class PostgresCoreStore:
     ) -> bool:
         """Update numeric delta on an existing social rating/remark entry in Postgres."""
         async with self._pool.acquire() as conn:
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            for e in cfg.get("social_entries") or []:
-                if e.get("entry_id") == entry_id:
-                    e["delta"] = int(delta)
-                    if int(delta) < 0:
-                        e["kind"] = "PENALTY"
-                    elif int(delta) > 0:
-                        e["kind"] = "BONUS"
-                    await self._save_event_cfg_pg(conn, event_id, cfg)
-                    return True
+            async with conn.transaction():
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                for e in cfg.get("social_entries") or []:
+                    if e.get("entry_id") == entry_id:
+                        e["delta"] = int(delta)
+                        if int(delta) < 0:
+                            e["kind"] = "PENALTY"
+                        elif int(delta) > 0:
+                            e["kind"] = "BONUS"
+                        await self._save_event_cfg_pg(conn, event_id, cfg)
+                        return True
         return False
 
     async def list_delivery_tickets(self, limit: int = 30) -> list[dict[str, Any]]:
@@ -5034,9 +5155,10 @@ class PostgresCoreStore:
         """Save updated camp section-by-role permissions matrix in Postgres config_json."""
         norm = _normalize_camp_permissions(perms)
         async with self._pool.acquire() as conn:
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            cfg["permissions"] = norm
-            await self._save_event_cfg_pg(conn, event_id, cfg)
+            async with conn.transaction():
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                cfg["permissions"] = norm
+                await self._save_event_cfg_pg(conn, event_id, cfg)
         return norm
 
     async def get_camp_base_token(self, event_id: UUID) -> str:
@@ -5049,9 +5171,10 @@ class PostgresCoreStore:
         """Generate a new (or disable) anonymous base-view share token in Postgres."""
         tok = "" if disable else secrets.token_urlsafe(18)
         async with self._pool.acquire() as conn:
-            cfg = await self._get_event_cfg_pg(conn, event_id)
-            cfg["base_share_token"] = tok
-            await self._save_event_cfg_pg(conn, event_id, cfg)
+            async with conn.transaction():
+                cfg = await self._get_event_cfg_pg(conn, event_id, for_update=True)
+                cfg["base_share_token"] = tok
+                await self._save_event_cfg_pg(conn, event_id, cfg)
         return tok
 
     async def resolve_camp_by_base_token(self, token: str) -> dict[str, Any] | None:
@@ -5865,6 +5988,10 @@ class InMemoryCoreStore:
         if not entry or entry[1] <= datetime.now(timezone.utc):
             return None
         return entry[0]
+
+    async def revoke_session(self, session_id: UUID) -> None:
+        """Remove an active session from in-memory sessions store."""
+        self.sessions.pop(session_id, None)
 
     async def authenticate_module(self, module_id: str, api_key: str) -> ModulePrincipal | None:
         """Verify module API key against in-memory module_registry."""
@@ -6846,6 +6973,45 @@ class InMemoryCoreStore:
         self.delivery_ticket_rows.append({"gid": gid, "event_id": event_id, "template_id": tpl, "flat_vars": vars_map})
         return {"local_id": local_id, "status": new_status}
 
+    async def request_camp_status_change(
+        self, event_id: UUID, gid: UUID, requested_action: str, reason: str
+    ) -> dict[str, Any] | None:
+        """Store an explicit participation status-change request in memory."""
+        app = self.camp_applications.get((event_id, gid))
+        if not app:
+            return None
+        act = "restore" if requested_action == "restore" else "decline"
+        q = dict(app.get("questionnaire") or {})
+        q["_status_change_request"] = {
+            "requested_action": act,
+            "reason": (reason or "").strip(),
+            "from_status": app["status"],
+            "requested_at": datetime.now(timezone.utc).isoformat(),
+        }
+        app["questionnaire"] = q
+        app["updated_at"] = datetime.now(timezone.utc)
+        return await self.get_my_camp_application(event_id, gid)
+
+    async def resolve_camp_status_change(
+        self, event_id: UUID, local_id: str, decision: str, comment: str = ""
+    ) -> dict[str, Any] | None:
+        """Approve or reject a pending in-memory status change request."""
+        gid = await self.resolve_gid(event_id, local_id)
+        if gid is None or (event_id, gid) not in self.camp_applications:
+            return None
+        app = self.camp_applications[(event_id, gid)]
+        q = dict(app.get("questionnaire") or {})
+        req = q.pop("_status_change_request", None)
+        if decision == "approve" and isinstance(req, dict):
+            if req.get("requested_action") == "decline":
+                app["status"] = "DECLINED"
+            elif req.get("requested_action") == "restore":
+                app["status"] = "INVITED"
+        app["questionnaire"] = q
+        if comment.strip():
+            app["moderator_comment"] = comment.strip()
+        app["updated_at"] = datetime.now(timezone.utc)
+        return {"local_id": local_id, "status": app["status"], "decision": decision}
 
     async def promote_academic_year(self) -> dict[str, int]:
         """Advance in-memory active student grades by +1 and graduate 11th graders."""

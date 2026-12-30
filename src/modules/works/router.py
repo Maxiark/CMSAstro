@@ -184,8 +184,9 @@ def build_works_router(deps: UiPortalDeps) -> APIRouter:
         res = await store.set_work_task_score(
             event_id, local_id=local_id, task_id=task_id, score=val, actor=f"user:{human.user_id}"
         )
+        safe_lid = html.escape(str(local_id), quote=True)
         return HTMLResponse(
-            f'<span id="work-total-{local_id}" hx-swap-oob="true" style="font-weight:700;">{res["total"]}</span>'
+            f'<span id="work-total-{safe_lid}" hx-swap-oob="true" style="font-weight:700;">{res["total"]}</span>'
             f'<span style="color:var(--green);font-size:11px;">✓</span>'
         )
 

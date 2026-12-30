@@ -6,6 +6,9 @@ import csv
 import io
 from html import escape as html_escape
 import json
+import os
+import time
+from collections import defaultdict
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -85,6 +88,25 @@ def build_ui_router(
     )
     rejected_batches: dict[str, bytes] = {}
     credentials_batches: dict[str, bytes] = {}
+    auth_rate_buckets: dict[str, list[float]] = defaultdict(list)
+
+    def _check_auth_rate_limit(request: Request, action: str) -> bool:
+        """Sliding-window rate limiter (default 20 req / 60s per client IP) for /login and /register."""
+        if os.environ.get("RATE_LIMIT_ENABLED", "true").lower() not in {"1", "true", "yes"}:
+            return True
+        max_attempts = max(5, int(os.environ.get("RATE_LIMIT_MAX_ATTEMPTS", "20")))
+        client_ip = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "local")).split(",")[0].strip()
+        if client_ip in {"testclient", ""}:
+            return True
+        key = f"{action}:{client_ip}"
+        now = time.monotonic()
+        bucket = [ts for ts in auth_rate_buckets[key] if now - ts < 60.0]
+        if len(bucket) >= max_attempts:
+            auth_rate_buckets[key] = bucket
+            return False
+        bucket.append(now)
+        auth_rate_buckets[key] = bucket
+        return True
 
     current_human_optional = deps.current_human_optional
     require_ui_human = deps.require_ui_human
@@ -115,6 +137,13 @@ def build_ui_router(
         password: str = Form(...),
     ) -> Any:
         """Authenticate via CoreStore and set HttpOnly session cookie."""
+        if not _check_auth_rate_limit(request, "login"):
+            log_port.emit(f"login:{login}", "auth.login_ui", "core.users", "DENY", {"reason": "rate_limited"})
+            return _render(
+                "login.html",
+                await _ctx(request, None, active_nav="login", error="Слишком много попыток входа. Подождите минуту и попробуйте снова."),
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
         res = await store.authenticate_human(login, password)
         if res is None:
             log_port.emit(f"login:{login}", "auth.login_ui", "core.users", "DENY")
@@ -143,8 +172,16 @@ def build_ui_router(
         return resp
 
     @router.post("/logout")
-    async def logout() -> RedirectResponse:
-        """Clear session cookie and redirect to /login."""
+    async def logout(request: Request) -> RedirectResponse:
+        """Revoke server-side session in CoreStore, clear cookie, and redirect to /login."""
+        raw_sid = request.cookies.get("olympiad_session")
+        if raw_sid:
+            try:
+                sid = UUID(raw_sid)
+                await store.revoke_session(sid)
+                log_port.emit(f"session:{sid}", "auth.logout_ui", "core.sessions", "ALLOW")
+            except Exception:
+                pass
         resp = RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
         resp.delete_cookie("olympiad_session", domain=cookie_domain)
         return resp
@@ -167,6 +204,13 @@ def build_ui_router(
         invite_code: str = Form(default=""),
     ) -> HTMLResponse:
         """Process registration form obeying site registration_mode and invite constraints."""
+        if not _check_auth_rate_limit(request, "register"):
+            log_port.emit(f"login:{login}", "auth.register", "core.users", "DENY", {"reason": "rate_limited"})
+            return _render(
+                "register.html",
+                await _ctx(request, None, active_nav="register", invite_code=invite_code.strip(), error="Слишком много попыток регистрации. Подождите минуту.", success=None),
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
         parsed_grade: int | None = None
         if grade.strip():
             try:
@@ -1067,7 +1111,7 @@ def build_ui_router(
             "ALLOW",
             {"role": preset_global_role, "max_uses": max_u},
         )
-        return _flash_redirect("/admin/users", "Инвайт создан")
+        return _flash_redirect("/admin/users?tab=invites", "Инвайт создан")
 
     @router.post("/admin/invites/{code}/revoke")
     async def admin_revoke_invite(code: str, human: HumanPrincipal = Depends(require_ui_human)) -> RedirectResponse:

@@ -99,6 +99,31 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
             eff[sec] = best
         return eff
 
+    async def _require_camp_perm(human: HumanPrincipal, event_id: UUID, section: str, mode: str = "edit") -> None:
+        """Enforce granular camp section permissions on backend endpoints (prevents bypassing UI tab visibility)."""
+        if not await _can_manage_event(human, event_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
+        if _is_admin(human):
+            return
+        perms = await _camp_user_perms(human, event_id)
+        lvl = perms.get(section, "none")
+        if mode == "view" and lvl not in {"view", "edit"}:
+            log_port.emit(f"user:{human.user_id}", f"camp.perm.{section}", str(event_id), "DENY", {"mode": mode, "level": lvl})
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав для просмотра этого раздела сборов")
+        if mode == "edit" and lvl != "edit":
+            log_port.emit(f"user:{human.user_id}", f"camp.perm.{section}", str(event_id), "DENY", {"mode": mode, "level": lvl})
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав для редактирования этого раздела сборов")
+
+    def _validate_scan_magic_bytes(ext: str, content: bytes) -> bool:
+        """Verify file header magic bytes match the declared extension (PDF, JPEG, PNG)."""
+        if ext == ".pdf":
+            return content.startswith(b"%PDF-")
+        if ext in {".jpg", ".jpeg"}:
+            return content.startswith(b"\xff\xd8\xff")
+        if ext == ".png":
+            return content.startswith(b"\x89PNG\r\n\x1a\n")
+        return False
+
     @router.get("/admin/camps/{event_id}", response_class=HTMLResponse)
     async def admin_camp_page(
         request: Request,
@@ -163,7 +188,16 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         form_config = await store.get_camp_form_config(event_id)
         announcements = await store.list_camp_announcements(event_id)
         hc_report = await store.get_camp_headcount(event_id, pii_cipher=pii_cipher)
-        headcount_now = hc_report["now"]
+        headcount_now = dict(hc_report["now"])
+        if headcount_now.get("total", 0) == 0:
+            hc_days = hc_report.get("days") or []
+            hc_students = hc_report.get("students") or []
+            if hc_days:
+                first_d = hc_days[0]
+                day1_cnt = sum(1 for st in hc_students if (st.get("presence") or {}).get(first_d))
+                if day1_cnt > 0:
+                    headcount_now["students"] = day1_cnt
+                    headcount_now["total"] = day1_cnt
         _person_labels: dict[str, str] = {}
         for _st in hc_report.get("students") or []:
             _lk = str(_st.get("local_id") or "")
@@ -825,8 +859,7 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> HTMLResponse:
         """HTMX endpoint: record a plusnik mark (symbol or numeric) and OOB-update sheet sum, %, and overall rating."""
-        if not await _can_manage_event(human, event_id):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
+        await _require_camp_perm(human, event_id, "plusnik", mode="edit")
         res = await store.set_camp_plusnik_mark(
             event_id, sheet_id=sheet_id, local_id=local_id, problem=problem, mark=mark, graded_by=str(human.user_id)
         )
@@ -840,13 +873,15 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         ov_bg = row_info["overall_bg"] if row_info else _plusnik_pct_bg(ov_pct)
         sh_view = next((s for s in mat["sheets"] if s["sheet_id"] == sheet_id), None)
         sh_avg = sh_view["avg_pct"] if sh_view else 0.0
+        s_sid = html.escape(str(sheet_id), quote=True)
+        s_lid = html.escape(str(local_id), quote=True)
         return HTMLResponse(
-            f'<span id="pl-pct-{sheet_id}-{local_id}" hx-swap-oob="true" style="display:block;padding:4px 6px;border-radius:4px;font-weight:700;background:{sh_info["bg"]};color:#0f172a;">{sh_info["pct"]}%</span>'
-            f'<span id="pl-sum-{sheet_id}-{local_id}" hx-swap-oob="true" style="font-weight:700;">{sh_info["total"]:g}</span>'
-            f'<span id="pl-shavg-{sheet_id}" hx-swap-oob="true">{sh_avg}%</span>'
-            f'<span id="pl-total-{local_id}" hx-swap-oob="true" style="font-weight:700;">{sh_info["total"]:g}</span>'
-            f'<span id="pl-ov-pct-{local_id}" hx-swap-oob="true" style="display:block;padding:4px 6px;border-radius:4px;font-weight:700;background:{ov_bg};color:#0f172a;">{ov_pct}%</span>'
-            f'<span id="pl-ov-sum-{local_id}" hx-swap-oob="true" style="font-weight:700;">{ov_total:g}</span>'
+            f'<span id="pl-pct-{s_sid}-{s_lid}" hx-swap-oob="true" style="display:block;padding:4px 6px;border-radius:4px;font-weight:700;background:{sh_info["bg"]};color:#0f172a;">{sh_info["pct"]}%</span>'
+            f'<span id="pl-sum-{s_sid}-{s_lid}" hx-swap-oob="true" style="font-weight:700;">{sh_info["total"]:g}</span>'
+            f'<span id="pl-shavg-{s_sid}" hx-swap-oob="true">{float(sh_avg):.1f}%</span>'
+            f'<span id="pl-total-{s_lid}" hx-swap-oob="true" style="font-weight:700;">{sh_info["total"]:g}</span>'
+            f'<span id="pl-ov-pct-{s_lid}" hx-swap-oob="true" style="display:block;padding:4px 6px;border-radius:4px;font-weight:700;background:{ov_bg};color:#0f172a;">{ov_pct}%</span>'
+            f'<span id="pl-ov-sum-{s_lid}" hx-swap-oob="true" style="font-weight:700;">{ov_total:g}</span>'
         )
 
     @router.post("/admin/camps/{event_id}/plusnik/sheet-group")
@@ -949,18 +984,17 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> HTMLResponse:
         """HTMX endpoint: toggle physical original document receipt checkbox without page reload."""
-        if not await _can_manage_event(human, event_id):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
+        await _require_camp_perm(human, event_id, "docs_originals", mode="edit")
         rec = received in {"1", "true", "True", "on"}
         await store.toggle_camp_doc_original(event_id, local_id=local_id, doc_key=doc_key, received=rec)
         next_v = "0" if rec else "1"
         bg = "#16a34a" if rec else "#f1f5f9"
         fg = "#fff" if rec else "#64748b"
         lbl = "✓ Ориг." if rec else "○ Ориг."
-        vals_j = json.dumps({"local_id": local_id, "doc_key": doc_key, "received": next_v})
+        vals_j = html.escape(json.dumps({"local_id": local_id, "doc_key": doc_key, "received": next_v}), quote=True)
         return HTMLResponse(
             f'<button type="button" hx-post="/admin/camps/{event_id}/docs/toggle-original" '
-            f"hx-vals='{vals_j}' hx-swap='outerHTML' "
+            f'hx-vals="{vals_j}" hx-swap="outerHTML" ' 
             f'title="Нажмите, чтобы отметить/снять очную сдачу оригинала" '
             f'style="padding:2px 6px;font-size:11px;border:1px solid #cbd5e1;border-radius:6px;background:{bg};color:{fg};font-weight:700;cursor:pointer;">{lbl}</button>'
         )
@@ -1211,8 +1245,7 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> JSONResponse:
         """Instant Day-1 bus arrival toggle without comments/modals; returns updated presence and meal forecast."""
-        if not await _can_manage_event(human, event_id):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
+        await _require_camp_perm(human, event_id, "headcount", mode="edit")
         is_pres = present.strip().lower() in {"1", "true", "yes", "on"}
         hc_cur = await store.get_camp_headcount(event_id, pii_cipher=pii_cipher)
         days = hc_cur.get("days") or []
@@ -1333,9 +1366,10 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
         """Import room assignments from an uploaded Excel (.xlsx) or CSV file."""
-        if not await _can_manage_event(human, event_id):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN required")
+        await _require_camp_perm(human, event_id, "housing", mode="edit")
         raw = await file.read()
+        if len(raw) > 10 * 1024 * 1024:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Файл расселения превышает лимит 10 МБ.")
         fname = (file.filename or "").lower()
         apps = await store.list_camp_applications(event_id, pii_cipher=pii_cipher)
         by_lid = {str(a["local_id"]): str(a["local_id"]) for a in apps}
@@ -1385,8 +1419,9 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
         """Save camp calendar dates & participant memo into event config_json (synced with calendar and headcount)."""
-        if not await _can_manage_event(human, event_id):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
+        mapped_r = await _camp_mapped_roles(human, event_id)
+        if not (mapped_r & {"ADMIN", "CURATOR"}):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Настройки сборов доступны только куратору или администратору")
         sd = start_date.strip()[:10]
         ed = end_date.strip()[:10]
         dates_label = dates.strip() or (f"{sd} — {ed}" if sd and ed else sd)
@@ -2053,11 +2088,11 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
                 f'<span id="hc-meal-l-{fc["date"]}" hx-swap-oob="true">{fc["total_lunch"]}</span>'
                 f'<span id="hc-meal-d-{fc["date"]}" hx-swap-oob="true">{fc["total_dinner"]}</span>'
             )
-        vals_json = json.dumps({"kind": kind, "person_key": person_key, "day_iso": res["day"], "next_present": next_val})
+        vals_json = html.escape(json.dumps({"kind": kind, "person_key": person_key, "day_iso": res["day"], "next_present": next_val}), quote=True)
         return HTMLResponse(
             f'<button type="button" '
             f'hx-post="/admin/camps/{event_id}/headcount/toggle-day" '
-            f"hx-vals='{vals_json}' "
+            f'hx-vals="{vals_json}" ' 
             f'hx-swap="outerHTML" '
             f'title="{res["day"]}: {"на базе" if is_pres else "отсутствует"} (нажмите для переключения)" '
             f'style="width:30px;height:28px;border:none;border-radius:6px;background:{bg};color:{fg};font-weight:800;cursor:pointer;">{sym}</button>'
@@ -2388,8 +2423,7 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
         """Approve (CONFIRMED) or reject (DOCS_REJECTED) camp documents by local_id."""
-        if not await _can_manage_event(human, event_id):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
+        await _require_camp_perm(human, event_id, "docs_scans", mode="edit")
         portal_url = f"{str(request.base_url).rstrip('/')}/me/camps/{event_id}"
         res = await store.moderate_camp_application(event_id, local_id, decision, comment, portal_url)
         if res is None:
@@ -2401,7 +2435,30 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
             "ALLOW",
             {"local_id": local_id, "status": res["status"]},
         )
-        return _flash_redirect(f"/admin/camps/{event_id}", f"Статус обновлён: {res['status']}")
+        return _flash_redirect(f"/admin/camps/{event_id}?tab=docs", f"Статус обновлён: {res['status']}")
+
+    @router.post("/admin/camps/{event_id}/status-change/resolve")
+    async def admin_camp_resolve_status_change(
+        event_id: UUID,
+        local_id: str = Form(...),
+        decision: str = Form(...),
+        comment: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Approve or reject a student's explicit participation status-change request."""
+        await _require_camp_perm(human, event_id, "docs_scans", mode="edit")
+        res = await store.resolve_camp_status_change(event_id, local_id=local_id, decision=decision, comment=comment)
+        if res is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Camp application not found")
+        log_port.emit(
+            f"user:{human.user_id}",
+            "camp.status_change_resolve",
+            str(event_id),
+            "ALLOW",
+            {"local_id": local_id, "decision": decision, "status": res["status"]},
+        )
+        msg_txt = "Заявка на изменение статуса одобрена" if decision == "approve" else "Заявка на изменение статуса отклонена"
+        return _flash_redirect(f"/admin/camps/{event_id}?tab=docs", msg_txt)
 
     @router.get("/admin/camps/{event_id}/export.csv")
     async def admin_camp_export_csv(
@@ -2441,6 +2498,7 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         request: Request,
         event_id: UUID,
         msg: str = "",
+        warn: str = "",
         err: str = "",
         human: HumanPrincipal | None = Depends(current_human_optional),
     ) -> Any:
@@ -2548,6 +2606,7 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
                 unready_future_days=unready_future_days,
                 my_group=my_group,
                 msg=msg,
+                warn=warn,
                 err=err,
             ),
         )
@@ -2559,9 +2618,7 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> Response:
         """Decrypt and stream a student's Class 1 scan from FileVaultDriver for authorized camp staff."""
-        if not await _can_manage_event(human, event_id):
-            log_port.emit(f"user:{human.user_id}", "camp.file_view", str(file_id), "DENY", {"event_id": str(event_id)})
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Staff or ADMIN role on this event required")
+        await _require_camp_perm(human, event_id, "docs_scans", mode="view")
         rec = await store.get_file_record(file_id)
         if rec is None or rec.get("event_id") != event_id:
             log_port.emit(f"user:{human.user_id}", "camp.file_view", str(file_id), "DENY", {"reason": "not_found_or_wrong_event"})
@@ -2581,6 +2638,7 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
             headers={
                 "Cache-Control": "no-store",
                 "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "sandbox",
                 "Content-Disposition": f'inline; filename="doc_{str(file_id)[:8]}{ext}"',
             },
         )
@@ -2600,9 +2658,60 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
 
         form = await request.form()
         action = str(form.get("action", "submit") or "submit").strip()
+        cur_status = str(existing.get("status") or "")
         form_cfg = existing.get("form_config") or await store.get_camp_form_config(event_id)
 
+        if action == "request_status_change":
+            req_act = str(form.get("requested_action", "") or "").strip()
+            reason = str(form.get("status_change_reason", "") or "").strip()
+            if len(reason) < 5:
+                return _flash_redirect(
+                    f"/me/camps/{event_id}",
+                    "Укажите причину обращения (не менее 5 символов).",
+                    param="err",
+                )
+            if cur_status in {"CONFIRMED", "CHECKED_IN", "DEPARTED"}:
+                req_act = "decline"
+            elif cur_status == "DECLINED":
+                req_act = "restore"
+            else:
+                return _flash_redirect(
+                    f"/me/camps/{event_id}",
+                    "Для текущего статуса отдельная заявка на смену статуса не требуется.",
+                    param="err",
+                )
+            await store.request_camp_status_change(event_id, human.subject_gid, req_act, reason)
+            log_port.emit(
+                f"user:{human.user_id}",
+                "camp.status_change_request",
+                str(event_id),
+                "ALLOW",
+                {"requested_action": req_act},
+            )
+            return _flash_redirect(
+                f"/me/camps/{event_id}",
+                "Отправлена заявка на изменение статуса участия. Организаторы рассмотрят её в ближайшее время.",
+                param="warn",
+            )
+
+        if cur_status in {"CONFIRMED", "CHECKED_IN", "DEPARTED"} and action == "decline":
+            return _flash_redirect(
+                f"/me/camps/{event_id}",
+                "Ваше участие уже подтверждено. Простая отмена невозможна — отправьте заявку на изменение статуса участия.",
+                param="err",
+            )
+
+        if cur_status == "DECLINED":
+            return _flash_redirect(
+                f"/me/camps/{event_id}",
+                "Вы отказались от участия. Чтобы вернуть заявку, отправьте запрос на изменение статуса участия.",
+                param="err",
+            )
+
         questionnaire: dict[str, Any] = dict(existing.get("questionnaire") or {})
+        inc_comment = str(form.get("incomplete_docs_comment", "") or "").strip()
+        if inc_comment:
+            questionnaire["_incomplete_docs_comment"] = inc_comment
         pii_sync_updates: dict[str, str] = {}
         custom_val_errs: list[str] = []
         for q in form_cfg.get("questions", []):
@@ -2662,6 +2771,11 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
                         status_code=status.HTTP_400_BAD_REQUEST,
                         detail=f"Файл '{orig_name}' превышает лимит 10 МБ.",
                     )
+                if not _validate_scan_magic_bytes(ext, content):
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"Содержимое файла '{orig_name}' не соответствует формату {ext.upper()}.",
+                    )
                 fid = uuid4()
                 mime = ALLOWED_SCAN_EXTS[ext]
                 storage_cls = dspec.get("storage_class", "pii_vault")
@@ -2706,8 +2820,9 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
             "ALLOW",
             {"status": res["status"], "uploaded_files": uploaded_count},
         )
-        note = "Вы отказались от участия." if res["status"] == "DECLINED" else "Анкета и документы отправлены на проверку."
-        return _flash_redirect(f"/me/camps/{event_id}", note)
+        if res["status"] == "DECLINED":
+            return _flash_redirect(f"/me/camps/{event_id}", "Вы отказались от участия в сборах.", param="warn")
+        return _flash_redirect(f"/me/camps/{event_id}", "Анкета и документы отправлены на проверку.")
 
     @router.get("/admin/camps/{event_id}/attendance.html", response_class=HTMLResponse)
     async def admin_camp_attendance_sheet(
