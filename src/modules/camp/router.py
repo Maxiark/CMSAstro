@@ -42,6 +42,8 @@ from src.ui.shared import (
     _plusnik_pct_bg,
     _slugify_key,
     _slugify_metric,
+    get_meal_cutoffs,
+    get_site_now,
     validate_profile_fields,
 )
 from src.modules.camp import schedule as camp_schedule
@@ -187,17 +189,14 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         rating_metrics = await store.list_available_rating_metrics()
         form_config = await store.get_camp_form_config(event_id)
         announcements = await store.list_camp_announcements(event_id)
-        hc_report = await store.get_camp_headcount(event_id, pii_cipher=pii_cipher)
+        _site_hc = await store.get_site_settings()
+        hc_report = await store.get_camp_headcount(
+            event_id,
+            pii_cipher=pii_cipher,
+            now_local=get_site_now(_site_hc),
+            meal_cutoffs=get_meal_cutoffs(_site_hc),
+        )
         headcount_now = dict(hc_report["now"])
-        if headcount_now.get("total", 0) == 0:
-            hc_days = hc_report.get("days") or []
-            hc_students = hc_report.get("students") or []
-            if hc_days:
-                first_d = hc_days[0]
-                day1_cnt = sum(1 for st in hc_students if (st.get("presence") or {}).get(first_d))
-                if day1_cnt > 0:
-                    headcount_now["students"] = day1_cnt
-                    headcount_now["total"] = day1_cnt
         _person_labels: dict[str, str] = {}
         for _st in hc_report.get("students") or []:
             _lk = str(_st.get("local_id") or "")
@@ -1990,7 +1989,13 @@ def build_camp_router(deps: UiPortalDeps) -> APIRouter:
         ev = next((e for e in events if e["event_id"] == event_id), None)
         if ev is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found")
-        hc = await store.get_camp_headcount(event_id, pii_cipher=pii_cipher)
+        _site_hc = await store.get_site_settings()
+        hc = await store.get_camp_headcount(
+            event_id,
+            pii_cipher=pii_cipher,
+            now_local=get_site_now(_site_hc),
+            meal_cutoffs=get_meal_cutoffs(_site_hc),
+        )
         return _render(
             "admin_camp_headcount.html",
             await _ctx(

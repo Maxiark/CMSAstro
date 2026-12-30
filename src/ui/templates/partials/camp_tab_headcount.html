@@ -68,9 +68,10 @@
                 <input type="checkbox"
                        class="hc-quick-cb"
                        {% if arrived_day1 %}checked{% endif %}
+                       {% if not hc.is_day1 %}disabled{% endif %}
                        onchange="toggleQuickCheckin(this, '{{ event.event_id }}', '{{ s.local_id }}')"
-                       title="Быстрая отметка: заехал в 1-й день (с автобусом)"
-                       style="width:16px;height:16px;margin-top:2px;accent-color:#16a34a;cursor:pointer;flex-shrink:0;">
+                       title="{% if hc.is_day1 %}Быстрая отметка: заехал в 1-й день (с автобусом){% else %}Доступно только в 1-й день сборов ({{ hc.dates.start_date }}); далее используйте кнопки Заехал / Уехал{% endif %}"
+                       style="width:16px;height:16px;margin-top:2px;accent-color:{% if hc.is_day1 %}#16a34a{% else %}#94a3b8{% endif %};cursor:{% if hc.is_day1 %}pointer{% else %}not-allowed{% endif %};{% if not hc.is_day1 %}opacity:0.45;filter:grayscale(1);{% endif %}flex-shrink:0;">
                 <div>
                   <strong>{{ s.full_name }}</strong>
                   {% if s.grade %}<span class="muted" style="font-size:11px;">({{ s.grade }})</span>{% endif %}
@@ -88,10 +89,17 @@
           {% for d in hc.days %}
             {% set is_p = s.day_presence.get(d, False) %}
             {% set meta = s.day_meta.get(d, '') %}
+            {% set evk = s.day_event.get(d, '') %}
             <td style="text-align:center;padding:3px;" title="{{ d }}{% if meta %}: {{ meta }}{% else %}: {% if is_p %}на базе{% else %}отсутствует{% endif %}{% endif %}">
-              <span id="hc-st-{{ s.local_id }}-{{ d }}" style="display:inline-flex;align-items:center;justify-content:center;width:28px;height:26px;border-radius:6px;font-weight:800;font-size:12px;background:{% if is_p %}#22c55e{% else %}#fca5a5{% endif %};color:{% if is_p %}#fff{% else %}#7f1d1d{% endif %};">
-                {% if is_p %}✓{% else %}×{% endif %}{% if meta %}<sup style="font-size:8px;">•</sup>{% endif %}
-              </span>
+              {% if evk == 'arrive' %}
+                <span id="hc-st-{{ s.local_id }}-{{ d }}" style="display:inline-flex;align-items:center;justify-content:center;width:28px;height:26px;border-radius:6px;font-weight:900;font-size:15px;background:#dcfce7;color:#15803d;border:1px solid #86efac;">↘</span>
+              {% elif evk == 'depart' %}
+                <span id="hc-st-{{ s.local_id }}-{{ d }}" style="display:inline-flex;align-items:center;justify-content:center;width:28px;height:26px;border-radius:6px;font-weight:900;font-size:15px;background:#fee2e2;color:#b91c1c;border:1px solid #fca5a5;">↗</span>
+              {% else %}
+                <span id="hc-st-{{ s.local_id }}-{{ d }}" style="display:inline-flex;align-items:center;justify-content:center;width:28px;height:26px;border-radius:6px;font-weight:800;font-size:12px;background:{% if is_p %}#22c55e{% else %}#fca5a5{% endif %};color:{% if is_p %}#fff{% else %}#7f1d1d{% endif %};">
+                  {% if is_p %}✓{% else %}×{% endif %}
+                </span>
+              {% endif %}
             </td>
           {% endfor %}
         </tr>
@@ -128,6 +136,7 @@
             {% set is_p = st.day_presence.get(d, False) %}
             {% set prev_p = st.day_presence.get(hc.days[loop.index0 - 1], is_p) if loop.index0 > 0 else is_p %}
             {% set meta = st.day_meta.get(d, '') %}
+            {% set evk = st.day_event.get(d, '') %}
             <td style="text-align:center;padding:3px;">
               <button type="button"
                       id="st-cell-{{ st.user_id }}-{{ d }}"
@@ -137,8 +146,8 @@
                       data-prev="{{ '1' if prev_p else '0' }}"
                       onclick="handleStaffDayClick(this, '{{ event.event_id }}')"
                       title="{{ d }}{% if meta %}: {{ meta }}{% else %}: {% if is_p %}на базе{% else %}отсутствует{% endif %}{% endif %}"
-                      style="width:30px;height:28px;border:none;border-radius:6px;background:{% if is_p %}#22c55e{% else %}#fca5a5{% endif %};color:{% if is_p %}#fff{% else %}#7f1d1d{% endif %};font-weight:800;cursor:pointer;">
-                {% if is_p %}✓{% else %}×{% endif %}{% if meta %}<sup style="font-size:8px;">•</sup>{% endif %}
+                      style="width:30px;height:28px;border-radius:6px;cursor:pointer;{% if evk == 'arrive' %}border:1px solid #86efac;background:#dcfce7;color:#15803d;font-weight:900;font-size:15px;{% elif evk == 'depart' %}border:1px solid #fca5a5;background:#fee2e2;color:#b91c1c;font-weight:900;font-size:15px;{% else %}border:none;background:{% if is_p %}#22c55e{% else %}#fca5a5{% endif %};color:{% if is_p %}#fff{% else %}#7f1d1d{% endif %};font-weight:800;{% endif %}">
+                {% if evk == 'arrive' %}↘{% elif evk == 'depart' %}↗{% elif is_p %}✓{% else %}×{% endif %}
               </button>
             </td>
           {% endfor %}
@@ -195,7 +204,7 @@
       </div>
       <div>
         <label class="muted" style="font-size:11.5px;">Дата</label>
-        <input type="date" name="day_iso" id="pmDate" value="{{ hc.days[0] if hc.days else '' }}" required>
+        <input type="date" name="day_iso" id="pmDate" value="{{ hc.today_iso or (hc.days[0] if hc.days else '') }}" required>
       </div>
     </div>
     <div>
@@ -244,6 +253,7 @@
 
 <script>
 function openPresenceModal(kind, personKey, name, evType) {
+  document.getElementById('pmDate').value = '{{ hc.today_iso or "" }}';
   document.getElementById('pmKind').value = kind;
   document.getElementById('pmPerson').value = personKey;
   document.getElementById('pmType').value = evType;
@@ -306,9 +316,25 @@ function postStaffToggle(btn, eventId, person, day, nextPresent, eventType, meal
       });
       var isNow = nextPresent === '1';
       btn.dataset.pres = isNow ? '1' : '0';
-      btn.style.background = isNow ? '#22c55e' : '#fca5a5';
-      btn.style.color = isNow ? '#fff' : '#7f1d1d';
-      btn.innerHTML = (isNow ? '✓' : '×') + (eventType ? '<sup style="font-size:8px;">•</sup>' : '');
+      if (eventType === 'arrive') {
+        btn.style.background = '#dcfce7';
+        btn.style.color = '#15803d';
+        btn.style.border = '1px solid #86efac';
+        btn.style.fontSize = '15px';
+        btn.textContent = '↘';
+      } else if (eventType === 'depart') {
+        btn.style.background = '#fee2e2';
+        btn.style.color = '#b91c1c';
+        btn.style.border = '1px solid #fca5a5';
+        btn.style.fontSize = '15px';
+        btn.textContent = '↗';
+      } else {
+        btn.style.background = isNow ? '#22c55e' : '#fca5a5';
+        btn.style.color = isNow ? '#fff' : '#7f1d1d';
+        btn.style.border = 'none';
+        btn.style.fontSize = '12px';
+        btn.textContent = isNow ? '✓' : '×';
+      }
     });
 }
 

@@ -24,7 +24,7 @@ from fastapi.templating import Jinja2Templates
 
 from src.core.crypto import hash_api_key, mask_secret_hint
 from src.drivers.notifier_worker import NotifierConfig, build_notifier_from_config
-from src.core.db import CoreStore, HumanPrincipal, PROFILE_LINKED_FIELDS
+from src.core.db import CoreStore, DEFAULT_CAMP_FORM_CONFIG, HumanPrincipal, PROFILE_LINKED_FIELDS, _normalize_camp_form_config
 from src.core.importer import (
     build_credentials_csv,
     build_rejected_csv,
@@ -44,6 +44,10 @@ from src.ui.shared import (
     MODULE_LABELS,
     REPO_ROOT,
     ROLE_LABELS,
+    SITE_TIMEZONES,
+    get_meal_cutoffs,
+    get_site_now,
+    get_site_timezone_name,
     STAFF_MANAGE_ROLES,
     TEMPLATES_DIR,
     UiPortalDeps,
@@ -63,6 +67,57 @@ from src.ui.shared import (
     _visible_nav_apps,
     validate_profile_fields,
 )
+
+
+_ONE_TIME_PW_RESETS: dict[str, tuple[UUID, str, str, int, float]] = {}
+
+
+def _store_one_time_pw_reset(actor_id: UUID, login: str, temp_password: str, sessions_revoked: int, ttl_sec: int = 120) -> str:
+    """Store a temporary reset password in memory for single-read display (never put passwords in URLs)."""
+    now = time.monotonic()
+    expired = [k for k, v in _ONE_TIME_PW_RESETS.items() if v[4] <= now]
+    for k in expired:
+        _ONE_TIME_PW_RESETS.pop(k, None)
+    nonce = secrets.token_urlsafe(16)
+    _ONE_TIME_PW_RESETS[nonce] = (actor_id, login, temp_password, sessions_revoked, now + ttl_sec)
+    return nonce
+
+
+def _pop_one_time_pw_reset(nonce: str, actor_id: UUID) -> dict[str, Any] | None:
+    """Pop and return temporary password once for the same admin who initiated the reset."""
+    if not nonce:
+        return None
+    entry = _ONE_TIME_PW_RESETS.get(nonce)
+    if not entry:
+        return None
+    saved_actor, login, temp_pw, revoked, exp = entry
+    if saved_actor != actor_id:
+        return None
+    _ONE_TIME_PW_RESETS.pop(nonce, None)
+    if exp <= time.monotonic():
+        return None
+    return {"login": login, "password": temp_pw, "sessions_revoked": revoked}
+
+
+def _extract_users_tab(request: Request, explicit_tab: str = "", default: str = "") -> str:
+    """Extract active /admin/users tab from explicit form field or Referer query string."""
+    allowed = {"search", "staff", "import", "invites"}
+    t = (explicit_tab or "").strip().lower()
+    if t in allowed:
+        return t
+    ref = str(request.headers.get("referer") or "")
+    if ref:
+        from urllib.parse import parse_qs, urlparse
+        qs = parse_qs(urlparse(ref).query)
+        rt = str((qs.get("tab") or [""])[0]).strip().lower()
+        if rt in allowed:
+            return rt
+    return default if default in allowed else ""
+
+
+def _admin_users_url(request: Request, explicit_tab: str = "", default: str = "") -> str:
+    t = _extract_users_tab(request, explicit_tab, default)
+    return f"/admin/users?tab={t}" if t else "/admin/users"
 
 
 def build_ui_router(
@@ -359,6 +414,55 @@ def build_ui_router(
         log_port.emit(f"user:{human.user_id}", "profile.self_edit", str(human.subject_gid), "ALLOW")
         return RedirectResponse("/me?msg=Личные+данные+сохранены", status_code=status.HTTP_303_SEE_OTHER)
 
+    @router.post("/me/password")
+    async def me_change_password(
+        request: Request,
+        current_password: str = Form(...),
+        new_password: str = Form(...),
+        confirm_password: str = Form(...),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Allow any authenticated user to change their own password and revoke all other active sessions."""
+        if len(new_password) < 8:
+            return _flash_redirect("/me", "Новый пароль должен содержать не менее 8 символов", param="err")
+        if len(new_password) > 256:
+            return _flash_redirect("/me", "Пароль слишком длинный", param="err")
+        if new_password != confirm_password:
+            return _flash_redirect("/me", "Новый пароль и подтверждение не совпадают", param="err")
+        if new_password == current_password:
+            return _flash_redirect("/me", "Новый пароль должен отличаться от текущего", param="err")
+        cur_sid: UUID | None = None
+        raw_sid = request.cookies.get("olympiad_session")
+        if raw_sid:
+            try:
+                cur_sid = UUID(raw_sid)
+            except ValueError:
+                cur_sid = None
+        ok, revoked = await store.change_own_password(
+            human.user_id,
+            current_password,
+            new_password,
+            keep_session_id=cur_sid,
+        )
+        if not ok:
+            log_port.emit(
+                f"user:{human.user_id}",
+                "users.password_change",
+                str(human.user_id),
+                "DENY",
+                {"reason": "invalid_current_password"},
+            )
+            return _flash_redirect("/me", "Текущий пароль указан неверно", param="err")
+        log_port.emit(
+            f"user:{human.user_id}",
+            "users.password_change",
+            str(human.user_id),
+            "ALLOW",
+            {"sessions_revoked": revoked},
+        )
+        suffix = f" (других активных сессий завершено: {revoked})" if revoked else ""
+        return _flash_redirect("/me", f"Пароль успешно изменён{suffix}")
+
     @router.post("/me/parent-invite", response_class=HTMLResponse)
     async def me_create_parent_invite(human: HumanPrincipal = Depends(require_ui_human)) -> HTMLResponse:
         """HTMX endpoint: generate a 24h single-use invite link to bind a parent account automatically."""
@@ -612,6 +716,15 @@ def build_ui_router(
                 notifier_view=notifier_view,
                 ticket_stats=ticket_stats,
                 recent_tickets=recent_tickets,
+                site_timezones=SITE_TIMEZONES,
+                site_tz=get_site_timezone_name(_site_s),
+                server_local_now=get_site_now(_site_s).strftime("%d.%m.%Y %H:%M:%S %Z"),
+                server_utc_now=datetime.now(timezone.utc).strftime("%d.%m.%Y %H:%M:%S UTC"),
+                meal_cutoffs=get_meal_cutoffs(_site_s),
+                default_camp_form=_normalize_camp_form_config(
+                    _site_s.get("default_camp_form") if isinstance(_site_s.get("default_camp_form"), dict) else None
+                ),
+                profile_linked_fields=PROFILE_LINKED_FIELDS,
             ),
         )
 
@@ -765,13 +878,30 @@ def build_ui_router(
         support_contact: str = Form(default=""),
         registration_mode: str = Form(default="closed"),
         announcement_banner: str = Form(default=""),
+        site_timezone: str = Form(default="Europe/Moscow"),
+        cutoff_breakfast: str = Form(default="09:00"),
+        cutoff_lunch: str = Form(default="14:00"),
+        cutoff_dinner: str = Form(default="19:00"),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
-        """Persist core portal settings (SYSTEM_ADMIN only)."""
+        """Persist core portal settings including server timezone and meal cutoffs (SYSTEM_ADMIN only)."""
         if not _is_sysadmin(human):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="SYSTEM_ADMIN required")
         if registration_mode not in {"closed", "invite_only", "open"}:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid registration_mode")
+        from zoneinfo import ZoneInfo
+        tz_clean = site_timezone.strip() or "Europe/Moscow"
+        try:
+            ZoneInfo(tz_clean)
+        except Exception:
+            tz_clean = "Europe/Moscow"
+        cutoffs = get_meal_cutoffs({
+            "meal_cutoffs": {
+                "breakfast": cutoff_breakfast.strip(),
+                "lunch": cutoff_lunch.strip(),
+                "dinner": cutoff_dinner.strip(),
+            }
+        })
         await store.update_site_settings(
             {
                 "site_title": site_title.strip() or "Олимпиадная система",
@@ -779,6 +909,8 @@ def build_ui_router(
                 "support_contact": support_contact.strip(),
                 "registration_mode": registration_mode,
                 "announcement_banner": announcement_banner.strip(),
+                "site_timezone": tz_clean,
+                "meal_cutoffs": cutoffs,
             }
         )
         log_port.emit(
@@ -789,6 +921,69 @@ def build_ui_router(
             {"registration_mode": registration_mode},
         )
         return RedirectResponse("/admin/settings?saved=1", status_code=status.HTTP_303_SEE_OTHER)
+
+    @router.post("/admin/settings/default-camp-form")
+    async def admin_settings_default_camp_form(
+        action: str = Form(...),
+        key: str = Form(default=""),
+        label: str = Form(default=""),
+        q_type: str = Form(default="text"),
+        options_raw: str = Form(default=""),
+        required: str = Form(default=""),
+        profile_key: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Manage global default camp questionnaire & required document slots (SYSTEM_ADMIN only)."""
+        if not _is_sysadmin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="SYSTEM_ADMIN required")
+        site_s = await store.get_site_settings()
+        cur = _normalize_camp_form_config(
+            site_s.get("default_camp_form") if isinstance(site_s.get("default_camp_form"), dict) else None
+        )
+        act = action.strip()
+        if act == "reset":
+            cur = _normalize_camp_form_config(None)
+            msg_txt = "Дефолтная анкета сброшена к стандартной"
+        elif act == "add_question":
+            lbl = label.strip()
+            if not lbl:
+                return _flash_redirect("/admin/settings?tab=camp_form", "Укажите название вопроса", param="error")
+            qk = _slugify_metric(key.strip() or lbl, default="q_field")
+            qs = [q for q in cur["questions"] if q.get("key") != qk]
+            q_entry: dict[str, Any] = {
+                "key": qk,
+                "label": lbl,
+                "type": q_type if q_type in {"text", "select", "email", "phone", "date", "number"} else "text",
+                "required": bool(required),
+            }
+            if q_entry["type"] == "select":
+                opts = [o.strip() for o in options_raw.split(",") if o.strip()]
+                q_entry["options"] = opts or ["Да", "Нет"]
+            if profile_key.strip() in PROFILE_LINKED_FIELDS:
+                q_entry["profile_key"] = profile_key.strip()
+            qs.append(q_entry)
+            cur["questions"] = qs
+            msg_txt = f"Вопрос «{lbl}» добавлен в дефолтную анкету"
+        elif act == "delete_question":
+            cur["questions"] = [q for q in cur["questions"] if q.get("key") != key.strip()]
+            msg_txt = "Вопрос удалён из дефолтной анкеты"
+        elif act == "add_document":
+            lbl = label.strip()
+            if not lbl:
+                return _flash_redirect("/admin/settings?tab=camp_form", "Укажите название документа", param="error")
+            dk = _slugify_metric(key.strip() or lbl, default="doc_slot")
+            ds = [d for d in cur["documents"] if d.get("key") != dk]
+            ds.append({"key": dk, "label": lbl, "required": bool(required)})
+            cur["documents"] = ds
+            msg_txt = f"Документ «{lbl}» добавлен в дефолтный комплект"
+        elif act == "delete_document":
+            cur["documents"] = [d for d in cur["documents"] if d.get("key") != key.strip()]
+            msg_txt = "Документ удалён из дефолтного комплекта"
+        else:
+            return _flash_redirect("/admin/settings?tab=camp_form", "Неизвестное действие", param="error")
+        await store.update_site_settings({"default_camp_form": cur})
+        log_port.emit(f"user:{human.user_id}", "settings.default_camp_form", act, "ALLOW")
+        return _flash_redirect("/admin/settings?tab=camp_form", msg_txt)
 
     @router.post("/admin/settings/notifier")
     async def admin_settings_notifier_save(
@@ -969,6 +1164,8 @@ def build_ui_router(
     async def admin_users_page(
         request: Request,
         msg: str = "",
+        err: str = "",
+        reset_ref: str = "",
         tab: str = "",
         q: str = "",
         role_filter: str = "",
@@ -1027,6 +1224,8 @@ def build_ui_router(
                 grade_filter=grade_filter.strip(),
                 region_filter=region_filter.strip(),
                 msg=msg,
+                err=err,
+                reset_password_once=_pop_one_time_pw_reset(reset_ref.strip(), human.user_id) if reset_ref.strip() else None,
             ),
         )
 
@@ -1120,12 +1319,14 @@ def build_ui_router(
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
         await store.revoke_invite(code)
         log_port.emit(f"user:{human.user_id}", "invites.revoke", code, "ALLOW")
-        return _flash_redirect("/admin/users", "Инвайт отозван")
+        return _flash_redirect("/admin/users?tab=invites", "Инвайт отозван")
 
     @router.post("/admin/users/{user_id}/status")
     async def admin_set_user_status(
+        request: Request,
         user_id: UUID,
         status_val: str = Form(...),
+        tab: str = Form(default=""),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
         """Approve (ACTIVE) or block (BLOCKED) a user account."""
@@ -1141,13 +1342,15 @@ def build_ui_router(
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only SYSTEM_ADMIN can modify SYSTEM_ADMIN status")
         await store.set_user_status(user_id, status_val)
         log_port.emit(f"user:{human.user_id}", "users.status", str(user_id), "ALLOW", {"status": status_val})
-        return _flash_redirect("/admin/users", "Статус обновлён")
+        return _flash_redirect(_admin_users_url(request, tab), "Статус обновлён")
 
     @router.post("/admin/users/{user_id}/role")
     async def admin_update_user_role(
+        request: Request,
         user_id: UUID,
         role_code: str = Form(...),
         action: str = Form(default="add"),
+        tab: str = Form(default=""),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
         """Add or remove a global role for a user."""
@@ -1157,7 +1360,7 @@ def build_ui_router(
         if clean_role == "SYSTEM_ADMIN" and not _is_sysadmin(human):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only SYSTEM_ADMIN can grant or revoke SYSTEM_ADMIN")
         if action == "remove" and user_id == human.user_id and clean_role == "SYSTEM_ADMIN":
-            return _flash_redirect("/admin/users", "Нельзя снять с себя роль SYSTEM_ADMIN")
+            return _flash_redirect(_admin_users_url(request, tab), "Нельзя снять с себя роль SYSTEM_ADMIN")
         await store.set_user_global_role(user_id, clean_role, action)
         log_port.emit(
             f"user:{human.user_id}",
@@ -1166,11 +1369,13 @@ def build_ui_router(
             "ALLOW",
             {"role_code": role_code, "action": action},
         )
-        return _flash_redirect("/admin/users", "Роли обновлены")
+        return _flash_redirect(_admin_users_url(request, tab), "Роли обновлены")
 
     @router.post("/admin/users/{user_id}/delete")
     async def admin_delete_user(
+        request: Request,
         user_id: UUID,
+        tab: str = Form(default=""),
         human: HumanPrincipal = Depends(require_ui_human),
     ) -> RedirectResponse:
         """Delete a clean user account with zero facts/files (otherwise instruct to BLOCK)."""
@@ -1184,7 +1389,49 @@ def build_ui_router(
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only SYSTEM_ADMIN can delete SYSTEM_ADMIN")
         ok, info = await store.delete_user_if_clean(user_id)
         log_port.emit(f"user:{human.user_id}", "users.delete", str(user_id), "ALLOW" if ok else "DENY")
-        return _flash_redirect("/admin/users", info)
+        return _flash_redirect(_admin_users_url(request, tab), info)
+
+    @router.post("/admin/users/{user_id}/reset-password")
+    async def admin_reset_user_password(
+        request: Request,
+        user_id: UUID,
+        tab: str = Form(default=""),
+        human: HumanPrincipal = Depends(require_ui_human),
+    ) -> RedirectResponse:
+        """Generate a one-time temporary password for a user, revoke all their active sessions, and audit-log it."""
+        if not _is_admin(human):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ADMIN required")
+        if user_id == human.user_id:
+            return _flash_redirect(
+                "/admin/users",
+                "Собственный пароль можно сменить в личном кабинете (/me)",
+                param="err",
+            )
+        target_u = next((u for u in await store.list_users_admin() if u["user_id"] == user_id), None)
+        if not target_u:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+        if not _is_sysadmin(human) and (
+            "SYSTEM_ADMIN" in (target_u.get("global_roles") or []) or target_u.get("role") == "ADMIN"
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only SYSTEM_ADMIN can reset SYSTEM_ADMIN password",
+            )
+        temp_password = secrets.token_urlsafe(10)
+        target_login, revoked = await store.admin_reset_user_password(user_id, temp_password)
+        if target_login is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+        log_port.emit(
+            f"user:{human.user_id}",
+            "users.password_reset",
+            str(user_id),
+            "ALLOW",
+            {"target_login": target_login, "sessions_revoked": revoked},
+        )
+        nonce = _store_one_time_pw_reset(human.user_id, target_login, temp_password, revoked)
+        base_u = _admin_users_url(request, tab)
+        sep = "&" if "?" in base_u else "?"
+        return RedirectResponse(f"{base_u}{sep}reset_ref={nonce}", status_code=status.HTTP_303_SEE_OTHER)
 
     @router.post("/admin/events/create")
     async def admin_create_event(

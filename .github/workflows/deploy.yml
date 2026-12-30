@@ -37,7 +37,7 @@ jobs:
           pip install --upgrade pip
           pip install ".[dev]" httpx
 
-      - name: Apply PostgreSQL migrations (and verify idempotency of 003..006)
+      - name: Apply PostgreSQL migrations (and verify idempotency)
         env:
           PGPASSWORD: ci_password
         run: |
@@ -45,7 +45,7 @@ jobs:
             echo "Applying $f"
             psql -h 127.0.0.1 -U ci_user -d ci_olympiad -v ON_ERROR_STOP=1 -f "$f"
           done
-          for f in db/migrations/003_*.sql db/migrations/004_*.sql db/migrations/005_*.sql db/migrations/006_*.sql; do
+          for f in db/migrations/*.sql; do
             echo "Re-applying $f (idempotency check)"
             psql -h 127.0.0.1 -U ci_user -d ci_olympiad -v ON_ERROR_STOP=1 -f "$f"
           done

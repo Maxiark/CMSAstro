@@ -91,6 +91,8 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `authenticate_human(self, login: str, password: str) -> tuple[HumanPrincipal, UUID, datetime] | None` — Verify credentials and create a new session.
   - `resolve_session(self, session_id: UUID) -> HumanPrincipal | None` — Look up an active, non-expired human session.
   - `revoke_session(self, session_id: UUID) -> None` — Revoke an active human session on logout.
+  - `change_own_password(self, user_id: UUID, current_password: str, new_password: str) -> tuple[bool, int]` — Verify current password, update hash, and revoke other active sessions. Returns (ok, revoked_count).
+  - `admin_reset_user_password(self, user_id: UUID, new_password: str) -> tuple[str | None, int]` — Replace password hash for user_id and revoke all active sessions. Returns (login, revoked_count).
   - `authenticate_module(self, module_id: str, api_key: str) -> ModulePrincipal | None` — Verify module API key and return its registered manifest.
   - `list_field_catalog(self) -> list[FieldCatalogItem]` — Return all registered fields from core.field_registry.
   - `event_belongs_to_module(self, event_id: UUID, module_id: str) -> bool` — Confirm that event_id is owned by module_id.
@@ -249,6 +251,8 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `authenticate_human(self, login: str, password: str) -> tuple[HumanPrincipal, UUID, datetime] | None` — Check scrypt password hash and insert a session row.
   - `resolve_session(self, session_id: UUID) -> HumanPrincipal | None` — Fetch active human principal for an HttpOnly session cookie.
   - `revoke_session(self, session_id: UUID) -> None` — Mark a session as revoked in PostgreSQL core.sessions.
+  - `change_own_password(self, user_id: UUID, current_password: str, new_password: str) -> tuple[bool, int]` — Verify current scrypt hash, update password, and revoke other active sessions in Postgres.
+  - `admin_reset_user_password(self, user_id: UUID, new_password: str) -> tuple[str | None, int]` — Overwrite user password hash and revoke all active sessions in Postgres.
   - `authenticate_module(self, module_id: str, api_key: str) -> ModulePrincipal | None` — Verify module API key against active core.module_registry entry.
   - `list_field_catalog(self) -> list[FieldCatalogItem]` — List all registered fields ordered by field_key.
   - `event_belongs_to_module(self, event_id: UUID, module_id: str) -> bool` — Check event ownership in core.events.
@@ -317,7 +321,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `register_file_record(self, file_id: UUID, file_class: str, owner_gid: UUID, event_id: UUID, storage_key: str, mime_type: str, size_bytes: int, is_encrypted: bool, key_version: int | None, ttl_days: int | None) -> UUID` — Persist a FileVaultDriver object record in core.file_registry.
   - `get_file_record(self, file_id: UUID) -> dict[str, Any] | None` — Fetch a file record from core.file_registry by file_id.
   - `get_field_descriptions(self) -> dict[str, str]` — Return field_key -> description map from core.field_registry.
-  - `list_available_rating_metrics(self) -> list[dict[str, Any]]` — List conducted numeric metrics ordered by recency with human-readable labels.
+  - `list_available_rating_metrics(self) -> list[dict[str, Any]]` — List all selectable score columns: per-event works/probniks, camp plusniks (live counts), ratings, and standalone numeric facts.
   - `preview_camp_by_rating(self, session_id: UUID, event_id: UUID, metric_key: str, min_score: float, grade_filter: int | None, pii_cipher: Any) -> list[dict[str, Any]]` — Preview candidates meeting metric_key >= min_score (excluding existing camp members).
   - `get_camp_headcount(self, event_id: UUID, pii_cipher: Any) -> dict[str, Any]` — Compute on-site headcount (students + staff) and day-by-day meal forecast.
   - `update_camp_headcount_dates(self, event_id: UUID, start_date: str, end_date: str) -> bool` — Update forecast start/end dates for camp headcount and meals.
@@ -394,17 +398,19 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `toggle_pin_camp_announcement(self, event_id: UUID, ann_id: str) -> bool` — Toggle pinned status on a camp announcement.
   - `delete_camp_announcement(self, event_id: UUID, ann_id: str) -> bool` — Delete a camp announcement by ID.
   - `list_my_camp_announcements(self, gid: UUID, event_id: UUID | None) -> list[dict[str, Any]]` — List camp announcements visible to a student by their application status.
-  - `get_camp_form_config(self, event_id: UUID) -> dict[str, Any]` — Read customizable camp form_schema from core.events.config_json.
+  - `get_camp_form_config(self, event_id: UUID) -> dict[str, Any]` — Read customizable camp form_schema from event config_json, falling back to site default_camp_form.
   - `update_camp_form_config(self, event_id: UUID, form_config: dict[str, Any]) -> dict[str, Any] | None` — Persist customized camp form_schema in core.events.config_json.
   - `list_event_participants(self, event_id: UUID, pii_cipher: Any) -> list[dict[str, Any]]` — List all participants enrolled in any event (via id_map) with their recorded facts/scores.
   - `record_event_score(self, event_id: UUID, local_id: str, field_key: str, score: float, actor_user_id: UUID | None, description: str) -> dict[str, Any] | None` — Record a numeric score fact for an event participant by local_id.
   - `get_rating_config(self, event_id: UUID) -> dict[str, Any]` — Return weighted rating configuration stored in core.events.config_json['weights'].
   - `update_rating_config(self, event_id: UUID, rating_cfg: dict[str, Any]) -> dict[str, Any] | None` — Persist weighted rating configuration in core.events.config_json['weights'].
-  - `compute_weighted_rating(self, event_id: UUID, actor_user_id: UUID | None, pii_cipher: Any, persist: bool) -> dict[str, Any] | None` — Compute weighted rating leaderboard in Postgres and optionally persist into core.facts.
+  - `compute_weighted_rating(self, event_id: UUID, actor_user_id: UUID | None, pii_cipher: Any, persist: bool) -> dict[str, Any] | None` — Compute weighted rating leaderboard in Postgres (supporting event-scoped keys, live plusnik scores, and participant filters).
 - **class `InMemoryCoreStore`** — Deterministic in-memory CoreStore for fast security & API unit testing without Postgres.
   - `authenticate_human(self, login: str, password: str) -> tuple[HumanPrincipal, UUID, datetime] | None` — Verify scrypt password against in-memory users table.
   - `resolve_session(self, session_id: UUID) -> HumanPrincipal | None` — Return principal if session exists and has not expired.
   - `revoke_session(self, session_id: UUID) -> None` — Remove an active session from in-memory sessions store.
+  - `change_own_password(self, user_id: UUID, current_password: str, new_password: str) -> tuple[bool, int]` — Verify current scrypt hash, update password, and revoke other sessions in memory.
+  - `admin_reset_user_password(self, user_id: UUID, new_password: str) -> tuple[str | None, int]` — Overwrite user password hash and revoke all active sessions in memory.
   - `authenticate_module(self, module_id: str, api_key: str) -> ModulePrincipal | None` — Verify module API key against in-memory module_registry.
   - `list_field_catalog(self) -> list[FieldCatalogItem]` — Return sorted field catalog entries.
   - `event_belongs_to_module(self, event_id: UUID, module_id: str) -> bool` — Check whether event_id is registered under module_id.
@@ -473,7 +479,7 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `register_file_record(self, file_id: UUID, file_class: str, owner_gid: UUID, event_id: UUID, storage_key: str, mime_type: str, size_bytes: int, is_encrypted: bool, key_version: int | None, ttl_days: int | None) -> UUID` — Persist a FileVaultDriver object record in memory.
   - `get_file_record(self, file_id: UUID) -> dict[str, Any] | None` — Fetch an in-memory file record by file_id.
   - `get_field_descriptions(self) -> dict[str, str]` — Return field_key -> description map from in-memory field_registry.
-  - `list_available_rating_metrics(self) -> list[dict[str, Any]]` — List conducted numeric metrics in memory ordered newest first.
+  - `list_available_rating_metrics(self) -> list[dict[str, Any]]` — List all selectable score columns in memory: per-event works/probniks, camp plusniks (live counts), ratings, and standalone facts.
   - `preview_camp_by_rating(self, session_id: UUID, event_id: UUID, metric_key: str, min_score: float, grade_filter: int | None, pii_cipher: Any) -> list[dict[str, Any]]` — Preview in-memory candidates meeting metric_key >= min_score.
   - `get_camp_headcount(self, event_id: UUID, pii_cipher: Any) -> dict[str, Any]` — Compute on-site headcount (students + staff) and day-by-day meal forecast.
   - `update_camp_headcount_dates(self, event_id: UUID, start_date: str, end_date: str) -> bool` — Update forecast start/end dates for camp headcount and meals.
@@ -550,13 +556,13 @@ Narrow CoreStore protocol, PostgreSQL asyncpg adapter, and InMemory store for te
   - `toggle_pin_camp_announcement(self, event_id: UUID, ann_id: str) -> bool` — Toggle pinned status on a camp announcement.
   - `delete_camp_announcement(self, event_id: UUID, ann_id: str) -> bool` — Delete a camp announcement by ID.
   - `list_my_camp_announcements(self, gid: UUID, event_id: UUID | None) -> list[dict[str, Any]]` — List camp announcements visible to a student by their application status.
-  - `get_camp_form_config(self, event_id: UUID) -> dict[str, Any]` — Read customizable camp form_schema from in-memory event config_json.
+  - `get_camp_form_config(self, event_id: UUID) -> dict[str, Any]` — Read customizable camp form_schema from event config_json, falling back to site default_camp_form.
   - `update_camp_form_config(self, event_id: UUID, form_config: dict[str, Any]) -> dict[str, Any] | None` — Persist customized camp form_schema in memory.
   - `list_event_participants(self, event_id: UUID, pii_cipher: Any) -> list[dict[str, Any]]` — List all participants enrolled in any event (in-memory) with their recorded facts/scores.
   - `record_event_score(self, event_id: UUID, local_id: str, field_key: str, score: float, actor_user_id: UUID | None, description: str) -> dict[str, Any] | None` — Record a numeric score fact for an event participant in memory.
   - `get_rating_config(self, event_id: UUID) -> dict[str, Any]` — Return weighted rating configuration from in-memory event config_json['weights'].
   - `update_rating_config(self, event_id: UUID, rating_cfg: dict[str, Any]) -> dict[str, Any] | None` — Persist weighted rating configuration in in-memory event config_json['weights'].
-  - `compute_weighted_rating(self, event_id: UUID, actor_user_id: UUID | None, pii_cipher: Any, persist: bool) -> dict[str, Any] | None` — Compute weighted rating leaderboard in memory and optionally persist into facts & field_registry.
+  - `compute_weighted_rating(self, event_id: UUID, actor_user_id: UUID | None, pii_cipher: Any, persist: bool) -> dict[str, Any] | None` — Compute weighted rating leaderboard in memory (supporting event-scoped keys, live plusnik scores, and participant filters).
 
 ## `src/core/importer.py`
 Tabular results importer (CSV/XLSX) with FIO/login matching and safe rejected-rows CSV export.
@@ -745,6 +751,9 @@ Core Unified Web Portal router (auth, profile, admin, users, invites, import, do
 ## `src/ui/shared.py`
 Shared UI portal dependencies, constants, auth helpers, and Jinja2 context builders.
 
+- **`get_site_timezone_name(site: dict[str, Any] | None) -> str`** — Return configured IANA timezone name (defaults to Europe/Moscow).
+- **`get_site_now(site: dict[str, Any] | None) -> datetime`** — Return current timezone-aware datetime in the configured site timezone.
+- **`get_meal_cutoffs(site: dict[str, Any] | None) -> dict[str, str]`** — Return normalized HH:MM meal cutoff times for headcount calculation.
 - **class `UiPortalDeps`** — Shared dependency container passed from Core UI router to modular feature routers.
   - `current_human_optional(self, olympiad_session: str | None) -> HumanPrincipal | None` — Resolve optional human principal from HttpOnly session cookie.
   - `require_ui_human(self, olympiad_session: str | None) -> HumanPrincipal` — Require authenticated human session for portal routes.

@@ -75,6 +75,16 @@ def build_rating_router(deps: UiPortalDeps) -> APIRouter:
         rcfg = await store.get_rating_config(event_id)
         all_metrics = await store.list_available_rating_metrics()
         avail = [m for m in all_metrics if m["field_key"] != rcfg["output_field_key"]]
+        metric_by_key = {m["field_key"]: m for m in avail}
+        selected_components = []
+        for c in rcfg["components"]:
+            m_info = metric_by_key.get(c["field_key"])
+            selected_components.append({
+                "field_key": c["field_key"],
+                "label": (m_info["label"] if m_info else c.get("label") or c["field_key"]),
+                "weight": c["weight"],
+                "participants_count": (m_info["participants_count"] if m_info else 0),
+            })
         weights_map = {c["field_key"]: c["weight"] for c in rcfg["components"]}
         calc = await store.compute_weighted_rating(event_id, pii_cipher=pii_cipher, persist=False)
         leaderboard = calc["leaderboard"] if calc else []
@@ -88,6 +98,7 @@ def build_rating_router(deps: UiPortalDeps) -> APIRouter:
                 ev=ev,
                 rating_cfg=rcfg,
                 available_metrics=avail,
+                selected_components=selected_components,
                 weights_map=weights_map,
                 active_components=active_components,
                 leaderboard=leaderboard,
@@ -121,9 +132,14 @@ def build_rating_router(deps: UiPortalDeps) -> APIRouter:
                 w = 0.0
             if abs(w) > 1e-12:
                 components.append({"field_key": fk, "weight": w, "label": label_by_key.get(fk, fk)})
+        filters = {
+            "grades": str(form.get("filter_grades", "") or "").strip(),
+            "region": str(form.get("filter_region", "") or "").strip(),
+            "school": str(form.get("filter_school", "") or "").strip(),
+        }
         await store.update_rating_config(
             event_id,
-            {"output_field_key": rcfg["output_field_key"], "components": components},
+            {"output_field_key": rcfg["output_field_key"], "components": components, "filters": filters},
         )
         res = await store.compute_weighted_rating(event_id, actor_user_id=human.user_id, pii_cipher=pii_cipher, persist=True)
         cnt = len(res["leaderboard"]) if res else 0

@@ -1,6 +1,12 @@
 {% extends "base.html" %}
 {% block title %}Настройки портала — {{ site.site_title }}{% endblock %}
 {% block content %}
+{% set meal_cutoffs = meal_cutoffs if meal_cutoffs is defined else {'breakfast':'09:00','lunch':'14:00','dinner':'19:00'} %}
+{% set site_timezones = site_timezones if site_timezones is defined else [] %}
+{% set site_tz = site_tz if site_tz is defined else 'Europe/Moscow' %}
+{% set server_local_now = server_local_now if server_local_now is defined else '' %}
+{% set server_utc_now = server_utc_now if server_utc_now is defined else '' %}
+{% set default_camp_form = default_camp_form if default_camp_form is defined else {'questions':[],'documents':[]} %}
 {% set cur_tab = active_tab or ('modules' if (open_modules or issued_module_key) else 'portal') %}
 {% if issued_module_key %}{% set cur_tab = 'modules' %}{% endif %}
 {% set is_sys_tab = cur_tab in ['modules', 'manifest', 'catalog', 'apps'] %}
@@ -16,6 +22,7 @@
       {'label': 'Портал и бренд', 'href': '/admin/settings?tab=portal', 'active': cur_tab == 'portal', 'data_pane': 'pane-portal', 'onclick': "return switchWsPane('settings-ws','pane-portal',this,'portal')"},
       {'label': 'Рассылатор и боты', 'href': '/admin/settings?tab=notifier', 'active': cur_tab == 'notifier', 'data_pane': 'pane-notifier', 'onclick': "return switchWsPane('settings-ws','pane-notifier',this,'notifier')"},
       {'label': 'Учебный год', 'href': '/admin/settings?tab=calendar', 'active': cur_tab == 'calendar', 'data_pane': 'pane-calendar', 'onclick': "return switchWsPane('settings-ws','pane-calendar',this,'calendar')"},
+      {'label': 'Дефолтная анкета сборов', 'href': '/admin/settings?tab=camp_form', 'active': cur_tab == 'camp_form', 'data_pane': 'pane-camp-form', 'onclick': "return switchWsPane('settings-ws','pane-camp-form',this,'camp_form')"},
       {'label': 'Дедлайны (в Мероприятиях) →', 'href': '/admin#deadlines-card', 'active': false}
     ]
   },
@@ -76,9 +83,147 @@
             Контакт техподдержки (в подвале)
             <input type="text" name="support_contact" value="{{ site.support_contact }}" placeholder="@astro_support_bot или support@example.org">
           </label>
+          <div style="border-top:1px solid var(--border);padding-top:12px;margin-top:4px;">
+            <strong style="font-size:13.5px;display:block;margin-bottom:6px;">Часовой пояс и время сервера</strong>
+            <div style="background:var(--soft);border:1px solid var(--border);border-radius:8px;padding:8px 12px;font-size:12.5px;margin-bottom:10px;">
+              Время портала сейчас: <strong>{{ server_local_now }}</strong>
+              <span class="muted" style="margin-left:8px;">(UTC сервера: {{ server_utc_now }})</span>
+            </div>
+            <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+              Часовой пояс портала (для явок, питания и дат по умолчанию)
+              <select name="site_timezone">
+                {% for tz_val, tz_lbl in site_timezones %}
+                  <option value="{{ tz_val }}" {% if site_tz == tz_val %}selected{% endif %}>{{ tz_lbl }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:10px;">
+              <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px;font-weight:600;">
+                Отсечка: Завтрак
+                <input type="time" name="cutoff_breakfast" value="{{ meal_cutoffs.breakfast }}" required>
+              </label>
+              <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px;font-weight:600;">
+                Отсечка: Обед
+                <input type="time" name="cutoff_lunch" value="{{ meal_cutoffs.lunch }}" required>
+              </label>
+              <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px;font-weight:600;">
+                Отсечка: Ужин
+                <input type="time" name="cutoff_dinner" value="{{ meal_cutoffs.dinner }}" required>
+              </label>
+            </div>
+            <p class="muted" style="font-size:11.5px;margin:4px 0 0;">
+              Используется для автоматического пересчёта счётчика «На базе» в шапке сборов в течение дня (например, если участник уехал после обеда, после 14:00 он перестаёт считаться на базе).
+            </p>
+          </div>
           <div>
             <button type="submit" class="btn btn--primary">Сохранить настройки</button>
           </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Pane: Default Camp Questionnaire -->
+    <div id="pane-camp-form" class="ws-pane {% if cur_tab == 'camp_form' %}is-active{% endif %}">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+          <div>
+            <h2 style="margin:0;">Дефолтная анкета для новых сборов</h2>
+            <p class="muted" style="margin:4px 0 0;font-size:12.5px;">
+              Применяется ко всем новым сборам (и к существующим, у которых не настраивалась индивидуальная анкета).
+            </p>
+          </div>
+          <form method="post" action="/admin/settings/default-camp-form" style="margin:0;" onsubmit="return confirm('Сбросить дефолтную анкету к заводским значениям?');">
+            <input type="hidden" name="action" value="reset">
+            <button type="submit" class="btn btn--sm btn-outline">Сбросить к стандартной</button>
+          </form>
+        </div>
+
+        <h3 style="margin:12px 0 6px;font-size:14px;">Вопросы анкеты ({{ default_camp_form.questions|length }})</h3>
+        <table>
+          <thead><tr><th>Поле / Ключ</th><th>Тип</th><th>Обязательный</th><th style="width:90px;">Действия</th></tr></thead>
+          <tbody>
+            {% for q in default_camp_form.questions %}
+              <tr>
+                <td>
+                  <strong>{{ q.label }}</strong>
+                  <code style="font-size:11px;margin-left:4px;">{{ q.key }}</code>
+                  {% if q.profile_key %}<span class="badge b-core" style="font-size:10px;margin-left:4px;">профиль: {{ q.profile_key }}</span>{% endif %}
+                </td>
+                <td>{{ q.type }}{% if q.options %} ({{ q.options|join(', ') }}){% endif %}</td>
+                <td>{% if q.required %}<span class="badge b-ok">Да</span>{% else %}<span class="badge b-muted">Нет</span>{% endif %}</td>
+                <td>
+                  <form method="post" action="/admin/settings/default-camp-form" style="margin:0;">
+                    <input type="hidden" name="action" value="delete_question">
+                    <input type="hidden" name="key" value="{{ q.key }}">
+                    <button type="submit" class="btn btn--sm btn--danger">Удалить</button>
+                  </form>
+                </td>
+              </tr>
+            {% else %}
+              <tr><td colspan="4" class="muted">Вопросов нет.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+
+        <form method="post" action="/admin/settings/default-camp-form" style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:10px;padding:10px;background:var(--soft);border-radius:8px;">
+          <input type="hidden" name="action" value="add_question">
+          <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;flex:1;min-width:180px;">
+            Текст вопроса
+            <input type="text" name="label" placeholder="Например: Размер футболки" required>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;width:130px;">
+            Тип поля
+            <select name="q_type">
+              <option value="text">Текст</option>
+              <option value="select">Список</option>
+              <option value="email">Email</option>
+              <option value="phone">Телефон</option>
+              <option value="date">Дата</option>
+              <option value="number">Число</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;width:170px;">
+            Варианты (через запятую)
+            <input type="text" name="options_raw" placeholder="XS, S, M, L, XL">
+          </label>
+          <label style="display:flex;align-items:center;gap:5px;font-size:12px;font-weight:600;padding-bottom:8px;">
+            <input type="checkbox" name="required" value="1" checked> Обязательный
+          </label>
+          <button type="submit" class="btn btn--sm btn--primary">+ Добавить вопрос</button>
+        </form>
+
+        <h3 style="margin:18px 0 6px;font-size:14px;">Комплект документов ({{ default_camp_form.documents|length }})</h3>
+        <table>
+          <thead><tr><th>Документ / Ключ</th><th>Обязательный</th><th style="width:90px;">Действия</th></tr></thead>
+          <tbody>
+            {% for d in default_camp_form.documents %}
+              <tr>
+                <td><strong>{{ d.label }}</strong> <code style="font-size:11px;margin-left:4px;">{{ d.key }}</code></td>
+                <td>{% if d.required %}<span class="badge b-ok">Да</span>{% else %}<span class="badge b-muted">Нет</span>{% endif %}</td>
+                <td>
+                  <form method="post" action="/admin/settings/default-camp-form" style="margin:0;">
+                    <input type="hidden" name="action" value="delete_document">
+                    <input type="hidden" name="key" value="{{ d.key }}">
+                    <button type="submit" class="btn btn--sm btn--danger">Удалить</button>
+                  </form>
+                </td>
+              </tr>
+            {% else %}
+              <tr><td colspan="3" class="muted">Документов нет.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+
+        <form method="post" action="/admin/settings/default-camp-form" style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:10px;padding:10px;background:var(--soft);border-radius:8px;">
+          <input type="hidden" name="action" value="add_document">
+          <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;flex:1;min-width:220px;">
+            Название документа
+            <input type="text" name="label" placeholder="Например: Справка 079/у" required>
+          </label>
+          <label style="display:flex;align-items:center;gap:5px;font-size:12px;font-weight:600;padding-bottom:8px;">
+            <input type="checkbox" name="required" value="1" checked> Обязательный
+          </label>
+          <button type="submit" class="btn btn--sm btn--primary">+ Добавить документ</button>
         </form>
       </div>
     </div>

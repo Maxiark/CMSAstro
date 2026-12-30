@@ -10,7 +10,7 @@
     'title': 'Рейтинг',
     'items': [
       {'label': 'Таблица лидеров', 'href': '#rating-leaderboard', 'active': true, 'badge': leaderboard|length},
-      {'label': 'Веса и формула', 'href': '#rating-weights', 'active': false, 'badge': available_metrics|length}
+      {'label': 'Веса и фильтры', 'href': '#rating-weights', 'active': false, 'badge': selected_components|length}
     ]
   }
 ] %}
@@ -44,43 +44,111 @@
     </div>
 
     <div class="card" id="rating-weights">
-      <h2>1. Настройка весов (интерактивная формула)</h2>
+      <h2>1. Столбцы баллов, веса и фильтры участников</h2>
       <p style="font-size:13px;color:var(--muted);margin:0 0 12px;">
-        Укажите вес для каждого проведённого пробника, тура или плюсника (<code>0</code> — не учитывать, можно дробные числа, например <code>0.5</code> или <code>1.5</code>).
-        После нажатия «Пересчитать и сохранить» итоговые баллы запишутся в базу и сразу появятся в выборе рейтинга для авто-отбора на сборы.
+        Выберите нужные пробники, плюсики сборов или другие рейтинги кнопкой «Добавить столбец баллов», задайте им веса и (при необходимости) ограничьте выборку по классу, региону или школе.
       </p>
-      <form method="post" action="/admin/ratings/{{ ev.event_id }}/compute">
-        <table>
+
+      {% if not ev.frozen %}
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px;padding:10px 12px;background:var(--soft);border:1px solid var(--border);border-radius:10px;">
+        <select id="rating-add-metric-select" style="flex:1;min-width:260px;">
+          <option value="">— Выберите мероприятие или метрику —</option>
+          {% set works_m = available_metrics | selectattr('category', 'equalto', 'works') | list %}
+          {% set camp_m = available_metrics | selectattr('category', 'equalto', 'camp') | list %}
+          {% set rating_m = available_metrics | selectattr('category', 'equalto', 'rating') | list %}
+          {% set other_m = available_metrics | selectattr('category', 'equalto', 'other') | list %}
+          {% if works_m %}
+            <optgroup label="Пробники и работы">
+              {% for m in works_m %}
+                <option value="{{ m.field_key }}" data-label="{{ m.label }}" data-count="{{ m.participants_count }}">{{ m.label }}</option>
+              {% endfor %}
+            </optgroup>
+          {% endif %}
+          {% if camp_m %}
+            <optgroup label="Плюсники сборов">
+              {% for m in camp_m %}
+                <option value="{{ m.field_key }}" data-label="{{ m.label }}" data-count="{{ m.participants_count }}">{{ m.label }}</option>
+              {% endfor %}
+            </optgroup>
+          {% endif %}
+          {% if rating_m %}
+            <optgroup label="Другие рейтинги">
+              {% for m in rating_m %}
+                <option value="{{ m.field_key }}" data-label="{{ m.label }}" data-count="{{ m.participants_count }}">{{ m.label }}</option>
+              {% endfor %}
+            </optgroup>
+          {% endif %}
+          {% if other_m %}
+            <optgroup label="Прочие числовые метрики">
+              {% for m in other_m %}
+                <option value="{{ m.field_key }}" data-label="{{ m.label }}" data-count="{{ m.participants_count }}">{{ m.label }}</option>
+              {% endfor %}
+            </optgroup>
+          {% endif %}
+        </select>
+        <button type="button" class="btn btn--sm btn--primary" onclick="addRatingMetricRow()">+ Добавить столбец баллов</button>
+      </div>
+      {% endif %}
+
+      <form method="post" action="/admin/ratings/{{ ev.event_id }}/compute" id="rating-compute-form">
+        <table data-no-sort="1">
           <thead>
             <tr>
-              <th>Проведённое мероприятие / метрика</th>
-              <th>Участников с баллами</th>
-              <th style="width:160px;" data-no-sort="1">Вес (коэффициент)</th>
+              <th>Добавленный столбец баллов</th>
+              <th style="width:150px;">Участников с баллами</th>
+              <th style="width:150px;">Вес (коэффициент)</th>
+              {% if not ev.frozen %}<th style="width:80px;">Удалить</th>{% endif %}
             </tr>
           </thead>
-          <tbody>
-            {% for m in available_metrics %}
-              <tr>
+          <tbody id="rating-selected-tbody">
+            {% for m in selected_components %}
+              <tr data-metric-key="{{ m.field_key }}">
                 <td>
                   <strong>{{ m.label }}</strong><br>
                   <code style="font-size:11px;color:var(--muted);">{{ m.field_key }}</code>
                 </td>
-                <td>{{ m.participants_count }}</td>
+                <td><strong>{{ m.participants_count }}</strong></td>
                 <td>
                   <input type="hidden" name="metric_keys" value="{{ m.field_key }}">
-                  <input type="number" step="0.05" name="weight_{{ m.field_key }}" value="{{ weights_map.get(m.field_key, 0) }}" style="width:120px;">
+                  <input type="number" step="0.05" name="weight_{{ m.field_key }}" value="{{ m.weight }}" style="width:110px;">
                 </td>
+                {% if not ev.frozen %}
+                <td>
+                  <button type="button" class="btn btn--sm btn--danger" onclick="removeRatingMetricRow(this)" title="Убрать столбец">×</button>
+                </td>
+                {% endif %}
               </tr>
             {% else %}
-              <tr>
-                <td colspan="3" style="color:var(--muted);">
-                  Пока нет проведённых пробников или загруженных баллов. Сначала внесите баллы на странице мероприятия или через импорт.
+              <tr id="rating-empty-row">
+                <td colspan="{% if not ev.frozen %}4{% else %}3{% endif %}" style="color:var(--muted);">
+                  Столбцы баллов ещё не добавлены. Выберите мероприятие выше и нажмите «+ Добавить столбец баллов».
                 </td>
               </tr>
             {% endfor %}
           </tbody>
         </table>
-        {% if available_metrics and not ev.frozen %}
+
+        <!-- Participant Filters -->
+        {% set flt = rating_cfg.filters if rating_cfg.filters is defined else {} %}
+        <div style="margin-top:14px;padding:12px;background:var(--soft);border:1px solid var(--border);border-radius:10px;">
+          <strong style="font-size:13px;display:block;margin-bottom:8px;">Фильтры участников (необязательно — если пусто, участвуют все с баллами)</strong>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;">
+            <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;">
+              Класс (напр. 9, 10 или 9-11)
+              <input type="text" name="filter_grades" value="{{ flt.grades or '' }}" placeholder="Все классы">
+            </label>
+            <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;">
+              Регион (подстрока)
+              <input type="text" name="filter_region" value="{{ flt.region or '' }}" placeholder="Например: Москва">
+            </label>
+            <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;">
+              Школа (подстрока)
+              <input type="text" name="filter_school" value="{{ flt.school or '' }}" placeholder="Например: 179 или Лицей">
+            </label>
+          </div>
+        </div>
+
+        {% if not ev.frozen %}
           <div style="margin-top:12px;">
             <button type="submit" class="btn btn--primary">Пересчитать и сохранить рейтинг</button>
           </div>
@@ -91,11 +159,20 @@
     <div class="card" id="rating-leaderboard">
       <h2>2. Таблица лидеров ({{ leaderboard|length }})</h2>
       {% if active_components %}
-        <p style="font-size:12.5px;color:var(--muted);margin:0 0 10px;">
+        <p style="font-size:12.5px;color:var(--muted);margin:0 0 8px;">
           Активная формула:
           {% for c in active_components %}
             <span class="badge b-core" style="margin:2px;">{{ c.weight }} × {{ c.label }}</span>{% if not loop.last %} + {% endif %}
           {% endfor %}
+        </p>
+      {% endif %}
+      {% set flt = rating_cfg.filters if rating_cfg.filters is defined else {} %}
+      {% if flt.grades or flt.region or flt.school %}
+        <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">
+          Активные фильтры:
+          {% if flt.grades %}<span class="badge b-warn">Класс: {{ flt.grades }}</span>{% endif %}
+          {% if flt.region %}<span class="badge b-warn">Регион: {{ flt.region }}</span>{% endif %}
+          {% if flt.school %}<span class="badge b-warn">Школа: {{ flt.school }}</span>{% endif %}
         </p>
       {% endif %}
       <table>
@@ -103,7 +180,7 @@
           <tr>
             <th style="width:55px;">#</th>
             <th>Участник / Код</th>
-            <th>Класс / Регион</th>
+            <th>Класс / Регион / Школа</th>
             {% for c in active_components %}
               <th>{{ c.label }} (×{{ c.weight }})</th>
             {% endfor %}
@@ -118,16 +195,26 @@
                 <strong>{{ row.display_label }}</strong><br>
                 <code style="font-size:11px;color:var(--muted);">{{ row.local_id }}</code>
               </td>
-              <td>{{ row.grade or "—" }} кл. · {{ row.region or "—" }}</td>
+              <td style="font-size:12.5px;color:var(--muted);">
+                {% if row.grade %}{{ row.grade }} кл.{% else %}—{% endif %}
+                {% if row.region %} · {{ row.region }}{% endif %}
+                {% if row.school %}<br><span>{{ row.school }}</span>{% endif %}
+              </td>
               {% for c in active_components %}
-                <td>{{ row.components.get(c.field_key, "—") }}</td>
+                <td>
+                  {% if c.field_key in row.components %}
+                    {{ row.components[c.field_key] }}
+                  {% else %}
+                    <span class="muted">—</span>
+                  {% endif %}
+                </td>
               {% endfor %}
-              <td><span class="badge b-ok" style="font-size:13px;"><strong>{{ row.total }}</strong></span></td>
+              <td><span class="badge b-ok" style="font-size:13px;">{{ row.total }}</span></td>
             </tr>
           {% else %}
             <tr>
-              <td colspan="{{ 4 + active_components|length }}" style="color:var(--muted);">
-                Рейтинг ещё не рассчитан. Задайте веса выше и нажмите «Пересчитать и сохранить рейтинг».
+              <td colspan="{{ 4 + (active_components|length) }}" style="color:var(--muted);">
+                Нет участников, удовлетворяющих формуле и фильтрам. Добавьте столбцы баллов выше и нажмите «Пересчитать и сохранить рейтинг».
               </td>
             </tr>
           {% endfor %}
@@ -136,4 +223,81 @@
     </div>
   </div>
 </div>
+
+<script>
+function addRatingMetricRow() {
+  var sel = document.getElementById('rating-add-metric-select');
+  if (!sel || !sel.value) return;
+  var fk = sel.value;
+  var opt = sel.options[sel.selectedIndex];
+  var label = opt.getAttribute('data-label') || opt.textContent || fk;
+  var cnt = opt.getAttribute('data-count') || '0';
+  var tbody = document.getElementById('rating-selected-tbody');
+  if (!tbody) return;
+  // Prevent duplicates
+  var existing = tbody.querySelector('tr[data-metric-key="' + CSS.escape(fk) + '"]');
+  if (existing) {
+    var inp = existing.querySelector('input[type="number"]');
+    if (inp) inp.focus();
+    return;
+  }
+  var emptyRow = document.getElementById('rating-empty-row');
+  if (emptyRow) emptyRow.remove();
+
+  var tr = document.createElement('tr');
+  tr.setAttribute('data-metric-key', fk);
+
+  var td1 = document.createElement('td');
+  var st = document.createElement('strong');
+  st.textContent = label;
+  var br = document.createElement('br');
+  var cd = document.createElement('code');
+  cd.style.fontSize = '11px';
+  cd.style.color = 'var(--muted)';
+  cd.textContent = fk;
+  td1.appendChild(st);
+  td1.appendChild(br);
+  td1.appendChild(cd);
+
+  var td2 = document.createElement('td');
+  var st2 = document.createElement('strong');
+  st2.textContent = cnt;
+  td2.appendChild(st2);
+
+  var td3 = document.createElement('td');
+  var hid = document.createElement('input');
+  hid.type = 'hidden';
+  hid.name = 'metric_keys';
+  hid.value = fk;
+  var num = document.createElement('input');
+  num.type = 'number';
+  num.step = '0.05';
+  num.name = 'weight_' + fk;
+  num.value = '1.0';
+  num.style.width = '110px';
+  td3.appendChild(hid);
+  td3.appendChild(num);
+
+  var td4 = document.createElement('td');
+  var btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'btn btn--sm btn--danger';
+  btn.title = 'Убрать столбец';
+  btn.textContent = '×';
+  btn.onclick = function() { removeRatingMetricRow(btn); };
+  td4.appendChild(btn);
+
+  tr.appendChild(td1);
+  tr.appendChild(td2);
+  tr.appendChild(td3);
+  tr.appendChild(td4);
+  tbody.appendChild(tr);
+  sel.value = '';
+}
+
+function removeRatingMetricRow(btn) {
+  var tr = btn.closest('tr');
+  if (tr) tr.remove();
+}
+</script>
 {% endblock %}

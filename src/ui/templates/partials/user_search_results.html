@@ -39,6 +39,7 @@
                 {{ r }}
                 {% if not (r == 'SYSTEM_ADMIN' and (not is_sysadmin or u.user_id == human.user_id)) %}
                   <form method="post" action="/admin/users/{{ u.user_id }}/role" style="display:inline;margin:0;">
+                    <input type="hidden" name="tab" value="{{ users_tab if users_tab is defined else '' }}">
                     <input type="hidden" name="role_code" value="{{ r }}">
                     <input type="hidden" name="action" value="remove">
                     <button type="submit" title="Снять роль {{ r }}" style="background:none;border:none;color:inherit;cursor:pointer;padding:0;font-weight:700;font-size:12px;line-height:1;">×</button>
@@ -54,6 +55,7 @@
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
             {% if u.status != 'ACTIVE' %}
               <form method="post" action="/admin/users/{{ u.user_id }}/status" style="margin:0;">
+                    <input type="hidden" name="tab" value="{{ users_tab if users_tab is defined else '' }}">
                 <input type="hidden" name="status_val" value="ACTIVE">
                 <button type="submit" class="btn btn--sm btn--primary">Одобрить</button>
               </form>
@@ -65,6 +67,7 @@
                   <a href="/admin/students/gid/{{ u.subject_gid }}" class="btn btn--sm" style="text-align:center;">Открыть карточку</a>
                 {% endif %}
                 <form method="post" action="/admin/users/{{ u.user_id }}/role" style="display:flex;gap:4px;margin:0;">
+                    <input type="hidden" name="tab" value="{{ users_tab if users_tab is defined else '' }}">
                   <select name="role_code" style="padding:3px 6px;font-size:12px;flex:1;">
                     {% for r in known_roles %}<option value="{{ r }}">{{ r }}</option>{% endfor %}
                   </select>
@@ -73,6 +76,7 @@
                 </form>
                 {% if u.global_roles %}
                   <form method="post" action="/admin/users/{{ u.user_id }}/role" style="display:flex;gap:4px;margin:0;">
+                    <input type="hidden" name="tab" value="{{ users_tab if users_tab is defined else '' }}">
                     <select name="role_code" style="padding:3px 6px;font-size:12px;flex:1;">
                       {% for r in u.global_roles %}
                         {% if not (r == 'SYSTEM_ADMIN' and (not is_sysadmin or u.user_id == human.user_id)) %}
@@ -86,12 +90,21 @@
                 {% endif %}
                 {% if u.status != 'BLOCKED' and u.user_id != human.user_id %}
                   <form method="post" action="/admin/users/{{ u.user_id }}/status" style="margin:0;">
+                    <input type="hidden" name="tab" value="{{ users_tab if users_tab is defined else '' }}">
                     <input type="hidden" name="status_val" value="BLOCKED">
                     <button type="submit" class="btn btn--sm btn--danger" style="width:100%;">Заблокировать</button>
                   </form>
                 {% endif %}
+                {% if u.user_id != human.user_id and (is_sysadmin or ('SYSTEM_ADMIN' not in (u.global_roles or []) and u.role != 'ADMIN')) %}
+                  <form method="post" action="/admin/users/{{ u.user_id }}/reset-password" style="margin:0;"
+                        onsubmit="return confirm('Сбросить пароль для {{ u.login }} и завершить все его активные сессии?');">
+                    <input type="hidden" name="tab" value="{{ users_tab if users_tab is defined else '' }}">
+                    <button type="submit" class="btn btn--sm" style="width:100%;">Сбросить пароль</button>
+                  </form>
+                {% endif %}
                 {% if u.user_id != human.user_id %}
                   <form method="post" action="/admin/users/{{ u.user_id }}/delete" style="margin:0;">
+                    <input type="hidden" name="tab" value="{{ users_tab if users_tab is defined else '' }}">
                     <button type="submit" class="btn btn--sm" style="width:100%;">Удалить (если нет данных)</button>
                   </form>
                 {% endif %}

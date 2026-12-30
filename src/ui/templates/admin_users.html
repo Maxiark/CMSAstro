@@ -26,6 +26,25 @@
     {% if msg %}
       <div class="alert-ok" style="margin-bottom:0;">{{ msg }}</div>
     {% endif %}
+    {% if err %}
+      <div class="alert-err" style="margin-bottom:0;">{{ err }}</div>
+    {% endif %}
+    {% if reset_password_once %}
+      <div class="alert-warn" style="margin-bottom:0;display:flex;flex-direction:column;gap:6px;">
+        <div>
+          <strong>Временный пароль для <code>{{ reset_password_once.login }}</code>:</strong>
+          <code id="once-reset-pw" style="font-size:14px;padding:3px 8px;background:#fff;border:1px solid #f59e0b;">{{ reset_password_once.password }}</code>
+          <button type="button" class="btn btn--sm" style="margin-left:6px;"
+                  onclick="navigator.clipboard && navigator.clipboard.writeText(document.getElementById('once-reset-pw').textContent);this.textContent='Скопировано ✓';">
+            Скопировать
+          </button>
+        </div>
+        <div style="font-size:12.5px;">
+          Сохраните или передайте этот пароль пользователю сейчас — он показан <strong>один раз</strong> и при обновлении страницы исчезнет.
+          Все активные сессии пользователя отозваны ({{ reset_password_once.sessions_revoked }}).
+        </div>
+      </div>
+    {% endif %}
 
     {% if pending_users %}
     <div class="card" style="border-left:4px solid #f59e0b;">
@@ -92,6 +111,7 @@
         <div id="users-search-results" style="margin-top:8px;">
           {% if initial_search_users is not none %}
             {% set users = initial_search_users %}
+            {% set users_tab = 'search' %}
             {% include "partials/user_search_results.html" %}
           {% else %}
             <p style="margin:4px 0 0;color:var(--muted);font-size:13px;">
@@ -114,6 +134,7 @@
           </div>
         </div>
         {% set users = staff_users %}
+        {% set users_tab = 'staff' %}
         {% include "partials/user_search_results.html" %}
       </div>
     </div>

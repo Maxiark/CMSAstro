@@ -55,7 +55,7 @@ CAMP_DOC_SLOTS: list[tuple[str, str, str]] = [
     ("parent_consent", "file_consent", "Согласие родителя на участие и ПДн"),
 ]
 
-EVENT_STAFF_ROLES: tuple[str, ...] = ("EVENT_ORGANIZER", "CAMP_CURATOR", "TEAM_LEADER", "COUNSELOR", "TEACHER", "JURY", "JURY_CHAIR", "JURY_MEMBER", "PROCTOR", "GRADER")
+EVENT_STAFF_ROLES: tuple[str, ...] = ("CAMP_CURATOR", "EVENT_ORGANIZER", "TEAM_LEADER", "TEACHER", "JURY")
 
 
 def _build_default_file_vault() -> FileVaultDriver:
@@ -221,18 +221,62 @@ def _build_admin_calendar(events: list[dict[str, Any]], cal_month: str = "") -> 
 KNOWN_GLOBAL_ROLES: list[str] = [
     "STUDENT",
     "PARENT",
+    "TEACHER",
     "TEAM_LEADER",
     "JURY",
-    "JURY_CHAIR",
+    "CAMP_CURATOR",
     "EVENT_ORGANIZER",
-    "LEADER_MODERATOR",
-    "VENUE_ADMIN",
-    "DOSSIER_VIEWER",
-    "FULL_DOSSIER_ACCESS",
-    "SUPPORT",
     "SITE_ADMIN",
     "SYSTEM_ADMIN",
 ]
+
+SITE_TIMEZONES: list[tuple[str, str]] = [
+    ("Europe/Kaliningrad", "UTC+2 — Калининград (Europe/Kaliningrad)"),
+    ("Europe/Moscow", "UTC+3 — Москва / СПб (Europe/Moscow)"),
+    ("Europe/Samara", "UTC+4 — Самара (Europe/Samara)"),
+    ("Asia/Yekaterinburg", "UTC+5 — Екатеринбург (Asia/Yekaterinburg)"),
+    ("Asia/Omsk", "UTC+6 — Омск (Asia/Omsk)"),
+    ("Asia/Krasnoyarsk", "UTC+7 — Красноярск / Новосибирск (Asia/Krasnoyarsk)"),
+    ("Asia/Irkutsk", "UTC+8 — Иркутск (Asia/Irkutsk)"),
+    ("Asia/Yakutsk", "UTC+9 — Якутск (Asia/Yakutsk)"),
+    ("Asia/Vladivostok", "UTC+10 — Владивосток (Asia/Vladivostok)"),
+    ("UTC", "UTC+0 — Всемирное время (UTC)"),
+]
+
+DEFAULT_MEAL_CUTOFFS: dict[str, str] = {
+    "breakfast": "09:00",
+    "lunch": "14:00",
+    "dinner": "19:00",
+}
+
+
+def get_site_timezone_name(site: dict[str, Any] | None = None) -> str:
+    """Return configured IANA timezone name (defaults to Europe/Moscow)."""
+    raw = str((site or {}).get("site_timezone") or "Europe/Moscow").strip()
+    return raw or "Europe/Moscow"
+
+
+def get_site_now(site: dict[str, Any] | None = None) -> datetime:
+    """Return current timezone-aware datetime in the configured site timezone."""
+    from zoneinfo import ZoneInfo
+    tz_name = get_site_timezone_name(site)
+    try:
+        tz = ZoneInfo(tz_name)
+    except Exception:
+        tz = ZoneInfo("Europe/Moscow")
+    return datetime.now(timezone.utc).astimezone(tz)
+
+
+def get_meal_cutoffs(site: dict[str, Any] | None = None) -> dict[str, str]:
+    """Return normalized HH:MM meal cutoff times for headcount calculation."""
+    raw = (site or {}).get("meal_cutoffs")
+    out = dict(DEFAULT_MEAL_CUTOFFS)
+    if isinstance(raw, dict):
+        for k in ("breakfast", "lunch", "dinner"):
+            v = str(raw.get(k) or "").strip()
+            if len(v) == 5 and v[2] == ":" and v[:2].isdigit() and v[3:].isdigit():
+                out[k] = v
+    return out
 
 
 

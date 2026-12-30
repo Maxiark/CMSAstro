@@ -88,7 +88,7 @@ class Wave11Tests(unittest.TestCase):
         adm.post(f"/admin/events/{ev_p}/import-scores", data={"metric_suffix": "score"}, files={"file": ("p.csv", csv_b, "text/csv")})
 
         r_camp = adm.get(f"/admin/camps/{ev_camp}")
-        mkey = re.search(r'value="(mod\.probnik[^"]+)"', r_camp.text).group(1)
+        mkey = re.search(r'value="((?:ev:[0-9a-f-]+:)?mod\.probnik[^"]+)"', r_camp.text).group(1)
         r_prev = adm.post(f"/admin/camps/{ev_camp}/select-rating/preview", data={"metric_key": mkey, "min_score": "80", "grade": ""})
         self.assertIn("Соколова Елена", r_prev.text)
         self.assertIn("Иванов Дмитрий", r_prev.text)
@@ -174,7 +174,7 @@ class Wave11Tests(unittest.TestCase):
         adm.post("/admin/settings/sync-builtin-modules")
         r = adm.post("/admin/events/create", data={"module_ref": "probnik|1.0.0", "title": "Пробник RBAC"})
         ev_id = re.search(r"/admin/events/([0-9a-f-]{36})", r.text).group(1)
-        adm.post(f"/admin/events/{ev_id}/staff/add", data={"user_id": str(self.teacher_uid), "role_code": "JURY_CHAIR"})
+        adm.post(f"/admin/events/{ev_id}/staff/add", data={"user_id": str(self.teacher_uid), "role_code": "JURY"})
 
         t_ok = self._login("teacher_ok", "Tch1!")
         t_no = self._login("teacher_no", "Tch2!")
@@ -197,7 +197,7 @@ class Wave11Tests(unittest.TestCase):
         ev_rat = re.search(r"/admin/ratings/([0-9a-f-]{36})", r_rat.text).group(1)
 
         page = adm.get(f"/admin/ratings/{ev_rat}").text
-        keys = re.findall(r'name="metric_keys"\s+value="([^"]+)"', page)
+        keys = re.findall(r'(?:name="metric_keys"\s+value|<option\s+value)="([^"]+)"', page)
         ka = [k for k in keys if k.endswith("_a")][0]
         kb = [k for k in keys if k.endswith("_b")][0]
 

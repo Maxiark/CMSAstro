@@ -77,6 +77,32 @@
         Пригласить родителя (ссылка на 24ч)
       </button>
     {% endif %}
+    <button type="button" class="btn btn--sm btn-outline" onclick="var f=document.getElementById('me-change-password-box');f.style.display=(f.style.display==='none'?'block':'none');">
+      Сменить пароль
+    </button>
+  </div>
+  <div id="me-change-password-box" style="display:none;margin-top:14px;padding-top:14px;border-top:1px solid var(--border);max-width:460px;">
+    <form method="post" action="/me/password" style="display:flex;flex-direction:column;gap:10px;">
+      <strong style="font-size:13.5px;">Смена пароля</strong>
+      <p style="margin:0;font-size:12px;color:var(--muted);">
+        После смены пароля все ваши остальные активные сессии на других устройствах будут автоматически завершены.
+      </p>
+      <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+        Текущий пароль
+        <input type="password" name="current_password" required autocomplete="current-password">
+      </label>
+      <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+        Новый пароль (не менее 8 символов)
+        <input type="password" name="new_password" required minlength="8" autocomplete="new-password">
+      </label>
+      <label style="display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:600;">
+        Повторите новый пароль
+        <input type="password" name="confirm_password" required minlength="8" autocomplete="new-password">
+      </label>
+      <div>
+        <button type="submit" class="btn btn--sm btn--primary">Сохранить новый пароль</button>
+      </div>
+    </form>
   </div>
   <div id="parent-invite-box" style="margin-top:8px;font-size:12.5px;color:var(--core);"></div>
 
